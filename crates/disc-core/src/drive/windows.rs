@@ -249,7 +249,7 @@ impl WinDrive {
                     if Instant::now() >= deadline {
                         return Err(f.text(0x00));
                     }
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(1000));
                 }
                 Err(f) => return Err(f.text(0x00)),
             }
@@ -687,23 +687,46 @@ impl Drop for DaoTrayLock<'_> {
     }
 }
 
-struct VolumeLock(Option<WinDrive>);
-
-impl VolumeLock {
-    fn acquire(drive_id: &str) -> Self {
-        let Some(letter) = drive_letter(drive_id) else {
-            return Self(None);
-        };
-        let Ok(vol) = open_handle(&format!(r"\\.\{letter}"), DEVICE_ACCESS) else {
-            return Self(None);
-        };
-        let mut got = 0u32;
-        unsafe {
-            DeviceIoControl(vol.h, FSCTL_LOCK_VOLUME, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut());
-            DeviceIoControl(vol.h, FSCTL_DISMOUNT_VOLUME, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut());
+fn open_locked_for_burn(drive_id: &str) -> Result<WinDrive, String> {
+    if let Some(letter) = drive_letter(drive_id) {
+        if let Ok(vol) = open_handle(&format!(r"\\.\{letter}"), DEVICE_ACCESS) {
+            let mut got = 0u32;
+            for attempt in 0..3 {
+                let locked = unsafe {
+                    DeviceIoControl(
+                        vol.h,
+                        FSCTL_LOCK_VOLUME,
+                        std::ptr::null(),
+                        0,
+                        std::ptr::null_mut(),
+                        0,
+                        &mut got,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if locked != 0 {
+                    break;
+                }
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+            unsafe {
+                DeviceIoControl(
+                    vol.h,
+                    FSCTL_DISMOUNT_VOLUME,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut got,
+                    std::ptr::null_mut(),
+                );
+            }
+            return Ok(vol);
         }
-        Self(Some(vol))
     }
+    open_rw(drive_id)
 }
 
 fn pick_dao_speed(d: &mut WinDrive, speed: u8, nominal_end_lba: u32) -> (u8, u32, u32, u32) {
@@ -781,17 +804,19 @@ pub fn burn_dvdr_dao(
     const DAO_CHUNK_SECTORS: u32 = 32;
     const WRITE_TIMEOUT_S: u32 = 180;
 
-    let mut d = open_rw(drive_id).map_err(DaoBurnError::Failed)?;
-    for _ in 0..3 {
-        if d.exec(&TEST_UNIT_READY, None).is_ok() {
-            break;
+    {
+        let mut probe = open_rw(drive_id).map_err(DaoBurnError::Failed)?;
+        for _ in 0..3 {
+            if probe.exec(&TEST_UNIT_READY, None).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        if probe.current_profile() != Some(mmc::PROFILE_DVDR_SEQ) || probe.disc_status() != Some(0) {
+            return Err(DaoBurnError::Unsupported);
+        }
     }
-    if d.current_profile() != Some(mmc::PROFILE_DVDR_SEQ) || d.disc_status() != Some(0) {
-        return Err(DaoBurnError::Unsupported);
-    }
-    let _volume_lock = VolumeLock::acquire(drive_id);
+    let mut d = open_locked_for_burn(drive_id).map_err(DaoBurnError::Failed)?;
 
     let file = File::open(iso).map_err(|e| DaoBurnError::Failed(format!("无法打开镜像：{e}")))?;
     let file_len = file.metadata().map_err(|e| DaoBurnError::Failed(format!("读取镜像信息失败：{e}")))?.len();
@@ -852,6 +877,16 @@ pub fn burn_dvdr_dao(
         .is_some_and(|v| (v & 0x10) == 0 && (v & 0x0F) == 2);
     if !dao_ok {
         return Err(DaoBurnError::Unsupported);
+    }
+
+    on_progress(0.0, "校准激光功率");
+    match lock.0.exec_with_timeout(&mmc::send_opc(true), None, 60) {
+        Ok(()) => {}
+        Err(f) if f.in_progress() => lock.0.wait_ready(cancel, true, Duration::from_secs(60)).map_err(DaoBurnError::Failed)?,
+        Err(f) if f.win32.is_none() && f.sense_key == 0x03 && f.asc == 0x73 => {
+            return Err(DaoBurnError::Failed(format!("光驱无法在这张盘上校准激光功率（{}）", f.text(0x54))));
+        }
+        Err(_) => {}
     }
 
     match lock.0.exec_with_timeout(&mmc::reserve_track(reserve_sectors), None, 30) {
@@ -939,19 +974,19 @@ pub fn burn_dvdr_dao(
 
     on_progress(99.0, "封盘");
     match lock.0.exec_with_timeout(&mmc::sync_cache(true), None, 60) {
-        Ok(()) => lock.0.wait_ready(cancel, false, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
+        Ok(()) => lock.0.wait_ready(cancel, true, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
         Err(f) if f.is_invalid_command() => {
             lock.0.exec_with_timeout(&mmc::sync_cache(false), None, 300)
                 .map_err(|e| DaoBurnError::Failed(e.text(0x35)))?;
         }
-        Err(f) if f.in_progress() => lock.0.wait_ready(cancel, false, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
+        Err(f) if f.in_progress() => lock.0.wait_ready(cancel, true, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
         Err(f) => return Err(DaoBurnError::Failed(f.text(0x35))),
     }
 
     if lock.0.disc_status() != Some(2) {
         match lock.0.exec_with_timeout(&mmc::close_session(true), None, 60) {
-            Ok(()) => lock.0.wait_ready(cancel, false, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
-            Err(f) if f.in_progress() => lock.0.wait_ready(cancel, false, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
+            Ok(()) => lock.0.wait_ready(cancel, true, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
+            Err(f) if f.in_progress() => lock.0.wait_ready(cancel, true, Duration::from_secs(300)).map_err(DaoBurnError::Failed)?,
             Err(f) if f.is_invalid_command() || (f.win32.is_none() && f.sense_key == 0x05 && matches!(f.asc, 0x2C | 0x72)) => {}
             Err(f) => return Err(DaoBurnError::Failed(f.text(0x5B))),
         }
