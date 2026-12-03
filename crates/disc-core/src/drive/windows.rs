@@ -447,6 +447,16 @@ impl TimedDrive for WinDrive {
         self.exec(&mmc::set_speed(kbps), None).map_err(|f| f.text(0xBB))
     }
 
+    fn wake_cav(&mut self, target_kbps: u16, total_sectors: u32, cancel: &AtomicBool) -> Result<bool, String> {
+        super::wake_cav_sequence(target_kbps, total_sectors, true, cancel, |cdb, data_out, data| {
+            if data_out {
+                data.is_some_and(|d| self.exec_out(cdb, d, TIMEOUT_S).is_ok())
+            } else {
+                self.exec(cdb, data).is_ok()
+            }
+        })
+    }
+
     fn host_wait(&mut self, ns: u64) {
         std::thread::sleep(Duration::from_nanos(ns));
     }

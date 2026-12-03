@@ -178,6 +178,16 @@ pub trait TimedDrive: Send {
     fn supports_fua(&self) -> bool;
     /// Best effort. Drives may ignore it.
     fn set_read_speed(&mut self, kbps: u16) -> Result<(), String>;
+    /// Attempts to wake a drive that started in CLV / quiet mode into CAV mode
+    /// and re-apply `target_kbps`. Returns `Ok(true)` if the sequence ran.
+    fn wake_cav(
+        &mut self,
+        _target_kbps: u16,
+        _total_sectors: u32,
+        _cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
     fn host_wait(&mut self, ns: u64);
 }
 
@@ -261,6 +271,76 @@ pub fn eject(id: &str) -> Result<(), String> {
     Err("这个平台没有光驱后端".into())
 }
 
+/// Switches a drive that booted in quiet CLV mode into CAV mode by cycling the spindle,
+/// lifting speed limits, reading sequentially past the 2x CLV threshold, and re-locking
+/// `target_kbps`. `exec` takes `(cdb, data_out, data)`.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
+pub(crate) fn wake_cav_sequence(
+    target_kbps: u16,
+    total_sectors: u32,
+    send_streaming_defaults: bool,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut exec: impl FnMut(&[u8], bool, Option<&mut [u8]>) -> bool,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    const CHUNK: u32 = 32;
+    const BLOCK: u32 = 2048;
+
+    let _ = exec(&mmc::start_stop_unit(false), false, None);
+    for _ in 0..12 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = exec(&mmc::start_stop_unit(true), false, None);
+    let ready_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < ready_deadline {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        if exec(&[0u8; 6], false, None) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = exec(&mmc::set_speed(0xFFFF), false, None);
+    if send_streaming_defaults {
+        let mut rdd = mmc::set_streaming_restore_defaults();
+        let _ = exec(&mmc::set_streaming_cdb(rdd.len() as u16), true, Some(&mut rdd));
+    }
+
+    let max_sec = 24_576u32.min(total_sectors);
+    let threshold_kbps = if target_kbps >= 2500 { 6_000.0 } else { 2_400.0 };
+    let mut buf = vec![0u8; CHUNK as usize * 2048];
+    let mut off = 0u32;
+    let mut block_sectors = 0u32;
+    let mut block_start = Instant::now();
+    while off < max_sec {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        let blocks = CHUNK.min(max_sec - off);
+        let slice = &mut buf[..blocks as usize * 2048];
+        let _ = exec(&mmc::read10(off, blocks as u16), false, Some(slice));
+        off += blocks;
+        block_sectors += blocks;
+        if block_sectors >= BLOCK {
+            let dt = block_start.elapsed().as_secs_f64().max(1e-6);
+            let kbps = (block_sectors as f64 * 2.048) / dt;
+            if off >= 4_096 && kbps >= threshold_kbps {
+                break;
+            }
+            block_sectors = 0;
+            block_start = Instant::now();
+        }
+    }
+    let _ = exec(&mmc::set_speed(target_kbps), false, None);
+    Ok(true)
+}
+
 /// Open a drive to read one disc, leaving the drive to the system where the platform can.
 /// The timing path takes the drive exclusively on macOS, and with it the ability to eject
 /// it, so a read that only decides what the disc is must not go through it.
@@ -313,6 +393,12 @@ pub fn derive_write_speeds(
 /// CDB layouts and reply decoding shared by every transport, so the three backends
 /// cannot drift apart, and so the parsing is testable without a drive.
 pub mod mmc {
+    pub fn read10(lba: u32, blocks: u16) -> [u8; 10] {
+        let l = lba.to_be_bytes();
+        let n = blocks.to_be_bytes();
+        [0x28, 0, l[0], l[1], l[2], l[3], 0, n[0], n[1], 0]
+    }
+
     pub fn read12(lba: u32, sectors: u32, fua: bool) -> [u8; 12] {
         let l = lba.to_be_bytes();
         let n = sectors.to_be_bytes();
@@ -339,6 +425,10 @@ pub mod mmc {
 
     pub fn prevent_medium_removal(prevent: bool) -> [u8; 6] {
         [0x1E, 0, 0, 0, u8::from(prevent), 0]
+    }
+
+    pub fn start_stop_unit(start: bool) -> [u8; 6] {
+        [0x1B, 0, 0, 0, u8::from(start), 0]
     }
 
     pub fn get_performance_write_speeds(max_descriptors: u16) -> [u8; 12] {
@@ -390,6 +480,12 @@ pub mod mmc {
         out[16..20].copy_from_slice(&1000u32.to_be_bytes());
         out[20..24].copy_from_slice(&write_kbps.to_be_bytes());
         out[24..28].copy_from_slice(&1000u32.to_be_bytes());
+        out
+    }
+
+    pub fn set_streaming_restore_defaults() -> [u8; 28] {
+        let mut out = [0u8; 28];
+        out[0] = 0x04;
         out
     }
 
@@ -825,7 +921,13 @@ pub mod mmc {
         }
 
         #[test]
-        fn builds_dao_burn_cdbs_and_streaming_descriptor() {
+        fn builds_dao_burn_and_wakeup_cdbs() {
+            assert_eq!(read10(0x0001_0203, 32), [0x28, 0, 0x00, 0x01, 0x02, 0x03, 0, 0x00, 0x20, 0]);
+            assert_eq!(start_stop_unit(false), [0x1B, 0, 0, 0, 0, 0]);
+            assert_eq!(start_stop_unit(true), [0x1B, 0, 0, 0, 1, 0]);
+            let mut rdd = [0u8; 28];
+            rdd[0] = 0x04;
+            assert_eq!(set_streaming_restore_defaults(), rdd);
             assert_eq!(reserve_track(2_295_104), [0x53, 0, 0, 0, 0, 0x00, 0x23, 0x05, 0x40, 0]);
             assert_eq!(write10(608, 16), [0x2A, 0, 0x00, 0x00, 0x02, 0x60, 0, 0x00, 0x10, 0]);
             assert_eq!(sync_cache(true), [0x35, 0x02, 0, 0, 0, 0, 0, 0, 0, 0]);
