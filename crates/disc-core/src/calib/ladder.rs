@@ -151,9 +151,23 @@ impl Session<'_> {
         Ok(estimate_period(&ts, self.shape.rpm.0, self.shape.rpm.1))
     }
 
+    /// Whether the drive turns at another speed near the hub than at `mid_period_ns`, as
+    /// a drive in CLV does. A probe that cannot read says no: only a cancel stops the run.
     fn is_clv(&mut self, mid_period_ns: f64, probe_lba: u32) -> Result<bool, String> {
-        let fit = self.probe_period(probe_lba)?;
-        Ok(fit.coherence < 0.90 || (fit.period_ns / mid_period_ns - 1.0).abs() > 0.05)
+        match self.probe_period(probe_lba) {
+            Ok(fit) => Ok(fit.coherence < 0.90 || (fit.period_ns / mid_period_ns - 1.0).abs() > 0.05),
+            Err(e) if e == "已取消" => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Asks the drive to leave CLV, then waits for its new speed. The wait runs either way:
+    /// a drive that did not reach CAV was still stopped and started again.
+    fn wake_cav(&mut self, reference: u32, on_status: &mut dyn FnMut(&str)) -> Result<bool, String> {
+        let woke = self.drive.wake_cav(self.shape.read_speed_kbps, self.total, self.cancel)?;
+        on_status("等待光驱转速稳定");
+        self.settle(reference)?;
+        Ok(woke)
     }
 
     /// Waits for the spindle by reading, never by idling: the GUD1N slows down after
@@ -235,10 +249,7 @@ pub fn run_ladder(
     let can_probe_clv = inner_probe.abs_diff(reference) >= total / 5;
     if can_probe_clv && s.is_clv(s.period_ns, inner_probe)? {
         on_status("检测到恒定线速度，正在切换至恒定转速模式");
-        if s.drive.wake_cav(shape.read_speed_kbps, total, cancel)? {
-            on_status("等待光驱转速稳定");
-            s.settle(reference)?;
-        }
+        s.wake_cav(reference, on_status)?;
     }
     let mut cav_period_ns = s.period_ns;
     let mut cav_wakeups = 0usize;
@@ -289,10 +300,9 @@ pub fn run_ladder(
                     if slipped {
                         cav_wakeups += 1;
                         on_status("光驱降速，正在重新切换恒定转速模式");
-                        if s.drive.wake_cav(shape.read_speed_kbps, total, cancel)? {
-                            on_status("等待光驱转速稳定");
-                            s.settle(reference)?;
-                            cav_period_ns = s.period_ns;
+                        let woke = s.wake_cav(reference, on_status)?;
+                        cav_period_ns = s.period_ns;
+                        if woke {
                             continue;
                         }
                     }

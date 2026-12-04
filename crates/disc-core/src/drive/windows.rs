@@ -674,7 +674,7 @@ pub fn list(force: bool) -> Vec<OpticalDriveInfo> {
 /// Reason direct DVD-R DAO could not handle a burn. `Unsupported` only occurs before
 /// any sector is written, so callers can safely hand off to IMAPI2.
 #[derive(Debug)]
-pub enum DaoBurnError {
+enum DaoBurnError {
     Unsupported,
     Failed(String),
 }
@@ -737,15 +737,10 @@ fn pick_dao_speed(d: &mut WinDrive, speed: u8, nominal_end_lba: u32) -> (u8, u32
         Vec::new()
     };
     if listed.is_empty() {
-        let s = if speed == 0 { 4 } else { speed } as u32;
-        return (0, nominal_end_lba, 22_160, s * 1385);
+        return (0, nominal_end_lba, 22_160, speed as u32 * 1385);
     }
     let speeds_kbps: Vec<i64> = listed.iter().map(|x| x.write_kbps as i64).collect();
-    let chosen_kbps = if speed == 0 {
-        *speeds_kbps.iter().min().unwrap_or(&5540) as u32
-    } else {
-        super::burner::pick_speed(speed as i64 * 1385, &speeds_kbps) as u32
-    };
+    let chosen_kbps = super::burner::pick_speed(speed as i64 * 1385, &speeds_kbps) as u32;
     listed
         .iter()
         .find(|x| x.write_kbps == chosen_kbps)
@@ -793,7 +788,7 @@ fn verify_written_spots(
 /// Burns a blank single-layer `DVD-R` via direct SCSI MMC-5 Disc-at-Once (DAO).
 /// Returns `DaoBurnError::Unsupported` only before sending any `WRITE(10)` so callers can fall
 /// back to IMAPI2 safely.
-pub fn burn_dvdr_dao(
+fn burn_dvdr_dao(
     drive_id: &str,
     iso: &str,
     speed: u8,
@@ -845,7 +840,7 @@ pub fn burn_dvdr_dao(
     if lock.0.exec_out(&mmc::set_streaming_cdb(stream_desc.len() as u16), &mut stream_desc, TIMEOUT_S).is_err() {
         let _ = lock.0.exec(&mmc::set_speed(write_kbps.min(u16::MAX as u32) as u16), None);
     }
-    on_progress(0.0, &format!("写入速度 {write_kbps} KB/s"));
+    on_progress(0.0, &format!("写入速度 {}x", (write_kbps as f64 / 138.5).round() / 10.0));
 
     let mut mp_buf = vec![0u8; 64];
     lock.0
@@ -946,9 +941,11 @@ pub fn burn_dvdr_dao(
                     let _ = lock.0.exec_with_timeout(&mmc::sync_cache(true), None, 30);
                     return Err(DaoBurnError::Failed("已取消".into()));
                 }
-                match lock.0.exec_out(&cdb, &mut chunk, WRITE_TIMEOUT_S) {
+                // Sent once, never repeated on UNIT ATTENTION: after a bus reset or a disc
+                // change the drive may have dropped the track it was writing.
+                match lock.0.exec_dir_once(&cdb, SCSI_IOCTL_DATA_OUT, Some(&mut chunk), WRITE_TIMEOUT_S) {
                     Ok(()) => break,
-                    Err(f) if f.in_progress() || f.retryable() => {
+                    Err(f) if f.in_progress() => {
                         if Instant::now() >= retry_deadline {
                             return Err(DaoBurnError::Failed(f.text(0x2A)));
                         }

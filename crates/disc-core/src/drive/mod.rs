@@ -179,7 +179,8 @@ pub trait TimedDrive: Send {
     /// Best effort. Drives may ignore it.
     fn set_read_speed(&mut self, kbps: u16) -> Result<(), String>;
     /// Attempts to wake a drive that started in CLV / quiet mode into CAV mode
-    /// and re-apply `target_kbps`. Returns `Ok(true)` if the sequence ran.
+    /// and re-apply `target_kbps`. Returns `Ok(true)` once the drive read faster than
+    /// CLV allows, `Ok(false)` when it did not or the backend cannot try.
     fn wake_cav(
         &mut self,
         _target_kbps: u16,
@@ -273,7 +274,8 @@ pub fn eject(id: &str) -> Result<(), String> {
 
 /// Switches a drive that booted in quiet CLV mode into CAV mode by cycling the spindle,
 /// lifting speed limits, reading sequentially past the 2x CLV threshold, and re-locking
-/// `target_kbps`. `exec` takes `(cdb, data_out, data)`.
+/// `target_kbps`. `exec` takes `(cdb, data_out, data)`. Returns whether the reads
+/// cleared the CLV ceiling.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 pub(crate) fn wake_cav_sequence(
     target_kbps: u16,
@@ -318,19 +320,24 @@ pub(crate) fn wake_cav_sequence(
     let mut off = 0u32;
     let mut block_sectors = 0u32;
     let mut block_start = Instant::now();
+    let mut cleared = false;
     while off < max_sec {
         if cancel.load(Ordering::Relaxed) {
             return Err("已取消".into());
         }
         let blocks = CHUNK.min(max_sec - off);
         let slice = &mut buf[..blocks as usize * 2048];
-        let _ = exec(&mmc::read10(off, blocks as u16), false, Some(slice));
+        // A read that failed returns at once and would pass for a fast one.
+        if !exec(&mmc::read10(off, blocks as u16), false, Some(slice)) {
+            break;
+        }
         off += blocks;
         block_sectors += blocks;
         if block_sectors >= BLOCK {
             let dt = block_start.elapsed().as_secs_f64().max(1e-6);
             let kbps = (block_sectors as f64 * 2.048) / dt;
             if off >= 4_096 && kbps >= threshold_kbps {
+                cleared = true;
                 break;
             }
             block_sectors = 0;
@@ -338,7 +345,7 @@ pub(crate) fn wake_cav_sequence(
         }
     }
     let _ = exec(&mmc::set_speed(target_kbps), false, None);
-    Ok(true)
+    Ok(cleared)
 }
 
 /// Open a drive to read one disc, leaving the drive to the system where the platform can.
