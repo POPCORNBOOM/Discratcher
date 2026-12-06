@@ -9,6 +9,8 @@ export interface OpticalDriveInfo {
   rewritable?: boolean
   /** The kernel is still probing the inserted disc; burning is not offered until it settles. */
   probing?: boolean
+  /** Sectors an image burned to this disc should have, set by disc-core for the disc and this platform's burner; 0 when it cannot be burned. */
+  imageSectors?: number
 }
 /** `unreadable`: the first sectors did not read — a bad burn, or a drive still settling after one. */
 export type DiscKind = 'none' | 'unsupported' | 'blank' | 'calibration' | 'other' | 'unreadable'

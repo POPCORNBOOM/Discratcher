@@ -847,11 +847,16 @@ pub fn burn(
         return Err("这张光盘不能写入".into());
     }
     // IMAPI refuses an image larger than the free space only once Write starts, and then
-    // as a bare exception; saying it here names both sizes.
+    // as a bare exception; saying it here names both sizes. On a CD the free space has to
+    // hold IMAPI's own postgap after the image as well (issue #92).
     let image_sectors = std::fs::metadata(iso).map(|m| m.len().div_ceil(2048)).unwrap_or(0) as i64;
+    // IMAPI_MEDIA_TYPE_CDROM, _CDR and _CDRW.
+    let cd = matches!(format.number("CurrentPhysicalMediaType"), Ok(1..=3));
+    let overhead = if cd { i64::from(super::burner_overhead(crate::media::Media::Cd)) } else { 0 };
     if let Ok(free) = format.number("FreeSectorsOnMedia") {
-        if free > 0 && image_sectors > free {
-            return Err(format!("镜像有 {image_sectors} 个扇区，光盘只剩 {free} 个"));
+        trace(&format!("free={free} image={image_sectors} overhead={overhead}"));
+        if free > 0 && image_sectors + overhead > free {
+            return Err(format!("镜像有 {image_sectors} 个扇区，光盘只能写 {} 个", free - overhead));
         }
     }
 
@@ -1057,6 +1062,7 @@ pub fn probe(drive: &str) -> Result<String, String> {
     format.put("Recorder", Variant::from_unknown(recorder.0))?;
     let media = bool_of(format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)])?).unwrap_or(false);
     let total = format.number("TotalSectorsOnMedia").unwrap_or(0);
+    let free = format.number("FreeSectorsOnMedia").unwrap_or(0);
     // Attaching the event sink needs no media, so this part of the burn is checked here
     // rather than discovered halfway through a disc.
     let sink = Sink::new(Arc::new(|_percent: f64, _phase: &str| {}), Arc::default());
@@ -1064,5 +1070,5 @@ pub fn probe(drive: &str) -> Result<String, String> {
         Ok(()) => "ok".to_string(),
         Err(e) => e,
     };
-    Ok(format!("recorder=ok media_supported={media} total_sectors={total} events={events}"))
+    Ok(format!("recorder=ok media_supported={media} total_sectors={total} free_sectors={free} events={events}"))
 }

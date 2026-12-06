@@ -345,10 +345,22 @@ impl WinDrive {
         Some(u16::from_be_bytes([b[6], b[7]]))
     }
 
-    fn disc_status(&mut self) -> Option<u8> {
+    fn disc_info(&mut self) -> Option<[u8; 34]> {
         let mut b = [0u8; 34];
         self.exec(&READ_DISC_INFORMATION, Some(&mut b)).ok()?;
-        Some(mmc::disc_status(&b))
+        Some(b)
+    }
+
+    fn disc_status(&mut self) -> Option<u8> {
+        self.disc_info().map(|b| mmc::disc_status(&b))
+    }
+
+    /// Sectors still free on `track`, by READ TRACK INFORMATION. None when the drive
+    /// will not say, or says nothing is free.
+    fn free_blocks(&mut self, track: u32) -> Option<u32> {
+        let mut b = [0u8; 40];
+        self.exec(&mmc::read_track_info(track, b.len() as u16), Some(&mut b[..])).ok()?;
+        mmc::parse_track_free_blocks(&b).filter(|&n| n > 0)
     }
 
     /// The disc's own identification code, out of the structure the drive reads
@@ -394,14 +406,16 @@ impl WinDrive {
         }
         // A disc whose status cannot be read counts as written: never offer to burn
         // over something that may already hold a recording.
-        info.is_blank = self.disc_status().is_some_and(|s| s == 0);
-        // Blank media can report no capacity at all until something is written to it,
-        // and the nominal size at least matches the disc in the tray.
-        let reported = self.read_capacity().unwrap_or(0);
-        info.total_sectors = if reported < 2 || reported > 0x7FFF_FFFF {
-            mmc::nominal_sectors(&info.media_type)
-        } else {
-            reported
+        let disc_info = self.disc_info();
+        info.is_blank = disc_info.as_ref().is_some_and(|b| mmc::disc_status(b) == 0);
+        // A blank disc has nothing written for READ CAPACITY to count, so its room is what
+        // the drive reports free on the track a burn would write: the size it read from the
+        // disc's pregroove, and the size the burner checks the image against (issue #92).
+        let track = disc_info.as_ref().filter(|_| info.is_blank).and_then(|b| mmc::last_track(b));
+        let free = track.and_then(|t| self.free_blocks(t));
+        info.total_sectors = match free {
+            Some(n) => n,
+            None => self.read_capacity().ok().filter(|&n| (2..=0x7FFF_FFFF).contains(&n)).unwrap_or(0),
         };
         // The disc names itself, so the app can tell which disc is in the drive
         // without the user typing a code. A blank disc carries that code just as
@@ -1051,6 +1065,20 @@ mod tests {
             // code in this structure, so it has no code to read.
             if d.media_type.starts_with("DVD") {
                 assert!(!d.media_id.is_empty(), "{} holds a disc whose MID cannot be read", d.product);
+            }
+            // The image sized for a blank disc has to fit what IMAPI itself will accept,
+            // with its own postgap after a CD image (issue #92).
+            if d.is_blank {
+                let said = super::super::imapi::probe(&drive_letter(&d.id).expect("盘符查不到")).expect("IMAPI 无法读取这张盘");
+                eprintln!("{} imapi: {said}", d.media_type);
+                let free: u32 = said.split_whitespace().find_map(|w| w.strip_prefix("free_sectors=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+                if let Some(m) = crate::media::Media::of_type(&d.media_type) {
+                    // This list is the raw one; `list_drives` sizes the image the same way.
+                    let image = super::super::image_sectors_for(m, d.total_sectors);
+                    eprintln!("image_sectors={image} overhead={}", super::super::burner_overhead(m));
+                    assert!(free > 0, "IMAPI 没有报可写扇区");
+                    assert!(image + super::super::burner_overhead(m) <= free, "镜像 {image} 扇区放不进 IMAPI 的 {free}");
+                }
             }
         }
         if !d.media_present {

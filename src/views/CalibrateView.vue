@@ -47,14 +47,9 @@ import { useProcess, type DiscFamily, type ProcessStep, type StepContext } from 
 import { useStudio } from '../stores/studio'
 import type { CalibRungEvent, CalibrationRecord, CalibrationResult, CalibrationRungRecord, DiscCheck, DiscGeometryPreset, DiscKind, OpticalDriveInfo } from '../types'
 
-/** Standard 12 cm DVD capacity, used when the drive does not report the blank's size. */
-const DVD_NOMINAL_SECTORS = 2295104
-const DVD_ECC_SECTORS = 16
-/** Smallest DVD the core accepts as a calibration disc (`Media::ladder().min_sectors`); an 8 cm DVD holds about 714 000. */
-const DVD_MIN_SECTORS = 500000
-/** CD-Rs come in several lengths, so a CD image follows the disc, less a margin for the burner's run-out blocks. */
-const CD_NOMINAL_SECTORS = 359849
-const CD_MARGIN_SECTORS = 64
+/** A typical disc of each kind, for the time estimate alone while no disc says its size. */
+const TYPICAL_DVD_SECTORS = 2295104
+const TYPICAL_CD_SECTORS = 359843
 /** Two seconds apart: a minute for a drive that dropped out to come back. */
 const DRIVE_WAIT_TRIES = 30
 /** Model figures for the short steps after a burn, before any run has been timed here. */
@@ -150,16 +145,14 @@ const line = computed(() => say(action.value, s.drive))
 const cd = computed(() => isCd(s.drive))
 /** Held from the last time the drive showed its disc: it lists none for a moment after each session. */
 const mediaType = ref('DVD-R')
-watch(() => s.drive, (d) => d && d.disc !== 'none' && d.disc !== 'unsupported' && (mediaType.value = d.mediaType), { immediate: true })
-// Mirrors `Media::image_sectors` in `crates/disc-core/src/media.rs` so the ETA updates synchronously.
-const imageSectors = computed(() => {
-  const reported = s.drive?.totalSectors || 0
-  if (cd.value) return (reported > CD_MARGIN_SECTORS ? reported : CD_NOMINAL_SECTORS) - CD_MARGIN_SECTORS
-  // A size left over from a CD the drive held a moment ago is no DVD (issue #8).
-  const raw = reported >= DVD_MIN_SECTORS ? reported : DVD_NOMINAL_SECTORS
-  return Math.floor(raw / DVD_ECC_SECTORS) * DVD_ECC_SECTORS
-})
-const discSectors = computed(() => s.drive?.totalSectors || imageSectors.value)
+/** Held the same way: the image disc-core sized for the last burnable disc the drive showed. */
+const imageSectors = ref(0)
+watch(() => s.drive, (d) => {
+  if (!d || d.disc === 'none' || d.disc === 'unsupported') return
+  mediaType.value = d.mediaType
+  imageSectors.value = d.imageSectors || 0
+}, { immediate: true })
+const discSectors = computed(() => s.drive?.totalSectors || (cd.value ? TYPICAL_CD_SECTORS : TYPICAL_DVD_SECTORS))
 /**
  * How hard to measure, as rungs, reads per rung and the span in percent of the disc. The span
  * stays 2 to 96 % outside Custom: wider helped on one drive only, and the outer edge is where
@@ -258,6 +251,7 @@ function burnCalibration() {
     prepareLabel: () => t('cal.prepare'),
     prepare: (outputPath) => {
       madeFor = isCd(s.drive) ? 'CD' : 'DVD'
+      // Sized by disc-core for this disc and this platform's burner, never guessed here.
       return call('generate_calibration_iso', { outputPath, totalSectors: imageSectors.value })
     },
     family: () => madeFor,

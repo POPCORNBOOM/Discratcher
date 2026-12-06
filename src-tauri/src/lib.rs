@@ -306,6 +306,10 @@ fn remove_cached_iso(app: AppHandle, path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn generate_calibration_iso(app: AppHandle, output_path: String, total_sectors: u32) -> Result<(), String> {
+    // The size comes from the blank disc in the drive (`OpticalDriveInfo::image_sectors`).
+    if total_sectors == 0 {
+        return Err("光驱里没有可以刻录的空白光盘".into());
+    }
     blocking(move || {
         iso9660::generate_calibration_iso(Path::new(&output_path), total_sectors, &|p| {
             let _ = app.emit("carve://progress", p);
@@ -537,11 +541,11 @@ async fn build_carved_iso(
     app: AppHandle,
     state: State<'_, Studio>,
     config: CarveJobConfig,
-    disc_sectors: Option<u32>,
+    disc_image: Option<u32>,
 ) -> Result<BuiltIso, String> {
     let cancel = fresh_cancel(&state);
     blocking(move || {
-        let image_sectors = config.preset.image_sectors(disc_sectors);
+        let image_sectors = config.preset.image_sectors(disc_image);
         let summary = carver::build_iso(&config, image_sectors, &cancel, &|p| {
             let _ = app.emit("carve://progress", p);
         })?;
@@ -669,11 +673,11 @@ async fn holo_build_scene_iso(
     preset: DiscGeometryPreset,
     tone: FlatTone,
     output_iso_path: String,
-    disc_sectors: Option<u32>,
+    disc_image: Option<u32>,
 ) -> Result<disc_core::holo::design::DesignSummary, String> {
     let cancel = fresh_cancel(&state);
     blocking(move || {
-        let image_sectors = preset.image_sectors(disc_sectors);
+        let image_sectors = preset.image_sectors(disc_image);
         let s = solved_scene(&scene, &options, &preset)?;
         let shared = disc_core::holo::design::shared_codebook(preset.channel_bit_length_nm * 1e-3);
         // Flat pictures at full size, as the carve page burns them.

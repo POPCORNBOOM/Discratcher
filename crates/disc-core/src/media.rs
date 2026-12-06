@@ -80,24 +80,34 @@ impl Media {
         lba / self.block() * self.block()
     }
 
-    /// Image length in sectors for a disc of this family: follows `disc_sectors` when the
-    /// drive reports a usable capacity, otherwise falls back to `fallback_sectors`.
-    /// DVD images are rounded down to an ECC block (16 sectors); CD images leave
-    /// `CD_MARGIN_SECTORS` for the burner's run-out blocks when sized from a disc's raw
-    /// capacity. Mirrored in `src/views/CalibrateView.vue` for the synchronous ETA estimate.
-    pub fn image_sectors(self, fallback_sectors: u32, disc_sectors: Option<u32>) -> u32 {
+    /// Room a blank disc of this family offers when the drive will not say how much is
+    /// free. CD: what a blank 80-minute CD-R reported free on the GUD1N. DVD: a
+    /// single-layer DVD+R, the smaller of the two single-layer formats.
+    pub const fn nominal_room(self) -> u32 {
         match self {
-            Self::Dvd => {
-                // A size left over from a CD the drive held a moment ago is no DVD (issue #8).
-                let min = self.ladder().min_sectors;
-                let raw = disc_sectors.filter(|&n| n >= min).unwrap_or(fallback_sectors);
-                self.align(raw)
-            }
-            Self::Cd => match disc_sectors.filter(|&n| n > CD_MARGIN_SECTORS) {
-                Some(n) => n - CD_MARGIN_SECTORS,
-                None => fallback_sectors,
-            },
+            Self::Dvd => 2_295_104,
+            Self::Cd => 359_843,
         }
+    }
+
+    /// Longest image a disc of this family takes when its burner accepts `room` sectors,
+    /// or None when `room` is no disc of this family, such as a size left over from a CD
+    /// the drive held a moment ago (issue #8). DVD images end on an ECC block; CD images
+    /// leave `CD_MARGIN_SECTORS` at the outer edge.
+    pub fn image_for_room(self, room: u32) -> Option<u32> {
+        let largest = match self {
+            // A dual-layer disc is refused before this, so a single layer is the most.
+            Self::Dvd => 2_400_000,
+            // A 99-minute CD-R, the longest sold.
+            Self::Cd => 450_000,
+        };
+        if room < self.ladder().min_sectors || room > largest {
+            return None;
+        }
+        Some(match self {
+            Self::Dvd => self.align(room),
+            Self::Cd => room - CD_MARGIN_SECTORS,
+        })
     }
 
     /// Channel bit where a timed read of `lba` is taken to end.

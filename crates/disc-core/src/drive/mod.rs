@@ -28,6 +28,8 @@ pub struct OpticalDriveInfo {
     pub media_present: bool,
     pub media_type: String,
     pub media_id: String,
+    /// On a disc that can be burned, the sectors the drive says are free to write; on a
+    /// written one, the sectors written. 0 when the drive would not say.
     pub total_sectors: u32,
     pub is_blank: bool,
     #[serde(default)]
@@ -50,6 +52,11 @@ pub struct OpticalDriveInfo {
     /// IOCDMedia is busy or has no BSD Name yet). Burning is never offered while set.
     #[serde(default)]
     pub probing: bool,
+    /// Sectors an image burned to this disc should have: what the burner can still put on
+    /// it, the one size every image and every check goes by. 0 when nothing can be burned
+    /// on it. Filled in by `list_drives`, so no backend can forget it.
+    #[serde(default)]
+    pub image_sectors: u32,
 }
 
 /// What the disc in the drive can be used for. This is the only place that decides it:
@@ -139,7 +146,39 @@ pub fn check_burnable(id: &str, iso: &str) -> Result<(), String> {
         DiscUse::Blank | DiscUse::Erasable => {}
     }
     let image = std::fs::metadata(iso).map_err(|e| format!("读不到镜像：{e}"))?.len().div_ceil(2048);
-    image_fits(image, d.total_sectors as u64)
+    let room = match Media::of_type(&d.media_type) {
+        Some(m) if d.total_sectors > 0 => d.total_sectors.saturating_sub(burner_overhead(m)),
+        _ => 0,
+    };
+    image_fits(image, room as u64)
+}
+
+/// Sectors this platform's burner writes after the image on a disc of `media`, which the
+/// room the drive reports has to hold as well. IMAPI ends a CD data track with a postgap
+/// of two seconds (150 sectors) of its own unless told the image already has one.
+pub fn burner_overhead(media: Media) -> u32 {
+    burner_overhead_on(cfg!(target_os = "windows"), media)
+}
+
+fn burner_overhead_on(windows: bool, media: Media) -> u32 {
+    match media {
+        Media::Cd if windows => 150,
+        _ => 0,
+    }
+}
+
+/// The image a disc of `media` takes when the drive reports `free` sectors to write. When
+/// the drive would not say, or said something no disc of the family holds, the smallest
+/// blank of the family stands in for the disc, and the check before the burn has the last word.
+pub fn image_sectors_for(media: Media, free: u32) -> u32 {
+    image_sectors_with(burner_overhead(media), media, free)
+}
+
+fn image_sectors_with(overhead: u32, media: Media, free: u32) -> u32 {
+    media
+        .image_for_room(free.saturating_sub(overhead))
+        .or_else(|| media.image_for_room(media.nominal_room() - overhead))
+        .unwrap_or(0)
 }
 
 pub fn image_fits(image: u64, disc: u64) -> Result<(), String> {
@@ -234,8 +273,14 @@ fn decorate(mut v: Vec<OpticalDriveInfo>) -> Vec<OpticalDriveInfo> {
         // a written one reports only the part that is written: an image sized to that
         // would cover the inner part of the disc alone.
         if d.rewritable {
-            d.total_sectors = d.total_sectors.max(mmc::nominal_sectors(&d.media_type));
+            if let Some(m) = Media::of_type(&d.media_type) {
+                d.total_sectors = d.total_sectors.max(m.nominal_room());
+            }
         }
+        d.image_sectors = match Media::of_type(&d.media_type) {
+            Some(m) if d.disc.burnable() => image_sectors_for(m, d.total_sectors),
+            _ => 0,
+        };
     }
     v
 }
@@ -641,17 +686,11 @@ pub mod mmc {
         b.get(2).map_or(2, |v| v & 0x03)
     }
 
-    /// Sectors a blank medium of this type holds. Some drives answer READ CAPACITY
-    /// with nothing at all for a disc that has never been written, and one sector is
-    /// worse than the nominal size: the calibration would plan its reads around it.
-    pub fn nominal_sectors(media_type: &str) -> u32 {
-        match media_type {
-            "CD-R" | "CD-ROM" => 359_849,
-            "DVD+R DL" => 4_173_824,
-            m if m.starts_with("DVD") => 2_295_104,
-            m if m.starts_with("BD") => 12_219_392,
-            _ => 0,
-        }
+    /// The last track of the last session, from a READ DISC INFORMATION reply. On a disc
+    /// still open for writing it is the track the next burn goes to, and its free blocks
+    /// are the room left on the disc. The number is split across bytes 6 (low) and 11 (high).
+    pub fn last_track(b: &[u8]) -> Option<u32> {
+        (b.len() >= 12).then(|| u32::from(b[11]) << 8 | u32::from(b[6])).filter(|&t| t > 0)
     }
 
     /// READ DISC STRUCTURE. The command is twelve bytes long: the format code sits
@@ -885,11 +924,30 @@ pub mod mmc {
         }
 
         #[test]
-        fn nominal_capacity_fills_in_for_a_blank_disc() {
-            assert_eq!(nominal_sectors("DVD-R"), 2_295_104);
-            assert_eq!(nominal_sectors("DVD+R DL"), 4_173_824);
-            assert_eq!(nominal_sectors("CD-R"), 359_849);
-            assert_eq!(nominal_sectors("None"), 0);
+        fn the_room_on_a_blank_disc_is_its_open_track_s_free_blocks() {
+            // A blank disc: one session, its first and last track both track 1.
+            let mut info = [0u8; 34];
+            info[2] = 0x00;
+            info[3] = 1;
+            info[4] = 1;
+            info[5] = 1;
+            info[6] = 1;
+            assert_eq!(last_track(&info), Some(1));
+            // A track number past 255 keeps its high byte in byte 11.
+            info[6] = 0x02;
+            info[11] = 0x01;
+            assert_eq!(last_track(&info), Some(0x102));
+            // No track at all, or a reply too short to say, names none.
+            assert_eq!(last_track(&[0u8; 34]), None);
+            assert_eq!(last_track(&[0u8; 8]), None);
+
+            let cdb = read_track_info(1, 40);
+            assert_eq!(cdb[0], 0x52);
+            assert_eq!(cdb[1], 0x01);
+            assert_eq!(&cdb[2..6], &[0, 0, 0, 1]);
+            let mut track = [0u8; 40];
+            track[16..20].copy_from_slice(&359_843u32.to_be_bytes());
+            assert_eq!(parse_track_free_blocks(&track), Some(359_843));
         }
 
         #[test]
@@ -983,6 +1041,44 @@ mod tests {
         assert!(image_fits(359_849, 2_295_104).unwrap_err().contains("别的光盘"));
     }
 
+    /// Issue #92: a blank 80-minute CD-R, an image sized for it, and the burner's own
+    /// sectors after the image all have to fit in what the drive reports free.
+    #[test]
+    fn an_image_sized_for_a_disc_fits_it_with_what_the_burner_adds() {
+        for free in [359_843, 359_849, 350_000] {
+            let image = image_sectors_for(Media::Cd, free);
+            assert!(image + burner_overhead(Media::Cd) + crate::media::CD_MARGIN_SECTORS <= free);
+            assert!(image_fits(image as u64, (free - burner_overhead(Media::Cd)) as u64).is_ok());
+        }
+        let dvd = image_sectors_for(Media::Dvd, 2_298_496);
+        assert_eq!((dvd, dvd % 16), (2_298_496, 0));
+        // A drive that will not say stands the smallest blank of the family in for the disc.
+        assert_eq!(image_sectors_for(Media::Dvd, 0), 2_295_104);
+        assert!(image_sectors_for(Media::Cd, 0) <= 359_843 - burner_overhead(Media::Cd) - crate::media::CD_MARGIN_SECTORS);
+        // A size left over from the other family is none of this one's (issue #8).
+        assert_eq!(image_sectors_for(Media::Dvd, 359_843), 2_295_104);
+        assert_eq!(image_sectors_for(Media::Cd, 2_295_104), image_sectors_for(Media::Cd, 0));
+    }
+
+    /// Issue #92 on Windows, where IMAPI writes a 150-sector postgap after a CD image. The
+    /// v0.3.4 image filled the disc as macOS burns it and left the postgap no room.
+    #[test]
+    fn a_windows_cd_image_leaves_room_for_imapi_s_postgap() {
+        let overhead = burner_overhead_on(true, Media::Cd);
+        assert_eq!(overhead, 150);
+        assert_eq!(burner_overhead_on(true, Media::Dvd), 0);
+        assert_eq!(burner_overhead_on(false, Media::Cd), 0);
+        let free = 359_843;
+        let image = image_sectors_with(overhead, Media::Cd, free);
+        assert_eq!(image, 359_629);
+        assert!(image + overhead + crate::media::CD_MARGIN_SECTORS <= free);
+        assert!(image_fits(image as u64, (free - overhead) as u64).is_ok());
+        // The image v0.3.4 burned, against the same room: refused before IMAPI starts.
+        assert!(image_fits(359_779, (free - overhead) as u64).unwrap_err().contains("放不下"));
+        // macOS keeps the size its CD calibrations were burned with.
+        assert_eq!(image_sectors_with(burner_overhead_on(false, Media::Cd), Media::Cd, free), 359_779);
+    }
+
     #[test]
     fn what_a_disc_is_good_for_is_decided_once() {
         assert_eq!(DiscUse::of(false, "None", false), DiscUse::None);
@@ -1018,7 +1114,7 @@ mod tests {
             ..Default::default()
         };
         let v = decorate(vec![written("DVD-RW"), written("DVD-R")]);
-        let whole = if erases_before_burn() { mmc::nominal_sectors("DVD-RW") } else { 400_000 };
+        let whole = if erases_before_burn() { Media::Dvd.nominal_room() } else { 400_000 };
         assert_eq!(v[0].total_sectors, whole);
         assert_eq!(v[1].total_sectors, 400_000);
     }

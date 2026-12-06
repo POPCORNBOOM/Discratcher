@@ -394,6 +394,7 @@ pub fn parse_drutil(text: &str) -> Option<OpticalDriveInfo> {
         disc: Default::default(),
         rewritable: false,
         probing: false,
+        image_sectors: 0,
     })
 }
 
@@ -615,6 +616,7 @@ pub fn apply_probing(mut drives: Vec<OpticalDriveInfo>, media: &[RegistryMedia])
                 disc: Default::default(),
                 rewritable: false,
                 probing: true,
+                image_sectors: 0,
             });
         }
     }

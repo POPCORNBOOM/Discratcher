@@ -135,7 +135,9 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       const m = media()
       const probing = m === 'probing'
       const totalSectors = m === 'cd' ? 359843 : m === 'mini' ? 713936 : 2295104
-      return [{ id: '', vendor: 'HL-DT-ST', product: 'DVDRAM GUD1N', revision: '1.01', mediaPresent: m !== 'none', mediaType: m === 'none' ? 'None' : m === 'cd' ? 'CD-R' : m === 'rw' || probing ? 'DVD+RW' : 'DVD-R', mediaId: m === 'none' || probing ? '' : 'CMC MAG. AM3', totalSectors, isBlank: m === 'blank' || m === 'mini' || m === 'cd', writeSpeeds: probing ? [] : m === 'cd' ? [10, 16, 24] : m === 'rw' ? [2, 4] : undefined, supported: m !== 'none' && !probing, disc: m === 'none' || probing ? 'none' : m === 'rw' ? 'erasable' : 'blank', rewritable: m === 'rw', probing }]
+      // As disc-core sizes it on macOS: a CD leaves 64 sectors at the outer edge.
+      const imageSectors = m === 'none' || probing ? 0 : m === 'cd' ? totalSectors - 64 : totalSectors
+      return [{ id: '', vendor: 'HL-DT-ST', product: 'DVDRAM GUD1N', revision: '1.01', mediaPresent: m !== 'none', mediaType: m === 'none' ? 'None' : m === 'cd' ? 'CD-R' : m === 'rw' || probing ? 'DVD+RW' : 'DVD-R', mediaId: m === 'none' || probing ? '' : 'CMC MAG. AM3', totalSectors, isBlank: m === 'blank' || m === 'mini' || m === 'cd', writeSpeeds: probing ? [] : m === 'cd' ? [10, 16, 24] : m === 'rw' ? [2, 4] : undefined, supported: m !== 'none' && !probing, disc: m === 'none' || probing ? 'none' : m === 'rw' ? 'erasable' : 'blank', rewritable: m === 'rw', probing, imageSectors }]
     }
     case 'eject_disc': setMockDisc('none'); return null
     case 'user_locales': return { dir: '/Users/demo/Library/Application Support/discratcher/locales', files: globalThis.__mockLocales ?? [], problems: [] }
@@ -190,7 +192,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       await wait(60)
       return disc(a.previewSize, a.config.servoSafeDither ? 90 : 0)
     case 'build_carved_iso': {
-      const sectors = a.discSectors ?? a.config.preset.totalSectors ?? 2295104
+      const sectors = a.discImage ?? a.config.preset.totalSectors ?? 2295104
       for (let p = 0; p <= 100; p += 5) { emit('carve://progress', { percent: p, mbPerS: 512, maxSectorDarkRatio: 0.652 }); await wait(40) }
       return { summary: { outputIsoPath: a.config.outputIsoPath, totalSectors: sectors, bytes: sectors * 2048, elapsedSeconds: 9.2, mbPerS: 511, meanDarkRatio: 0.21, maxSectorDarkRatio: 0.652, maxDarkRunBytes: 2, servoSafe: true, limitOk: true }, audit: { sectors, foreignBytes: 0, maxSectorDarkRatio: 0.652, worstLba: 912344 } }
     }
@@ -231,7 +233,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return (globalThis as { __tables?: ArrayBuffer }).__tables ?? mockTables()
     case 'holo_build_scene_iso': {
       await wait(300)
-      const sectors = a.discSectors ?? a.preset?.totalSectors ?? 2295104
+      const sectors = a.discImage ?? a.preset?.totalSectors ?? 2295104
       return { outputIsoPath: a.outputIsoPath, totalSectors: sectors, usage: [] }
     }
     case 'design_recents':
