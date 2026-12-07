@@ -33,6 +33,10 @@ const SETTLED_COHERENCE: f64 = 0.99;
 const PERIOD_TOLERANCE: f64 = 2e-3;
 /// Fit rms above this many read-noise units is treated as a misfit.
 const MISFIT_FACTOR: f64 = 2.5;
+/// Positions in a row that cannot be measured before the run stops: each costs about
+/// half a minute, and a drive that could not measure once spent 40 minutes skipping
+/// every rung before saying so (issue #100).
+const GIVE_UP_AFTER_FAILURES: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,7 +252,11 @@ pub fn run_ladder(
 
     let inner_probe = align((total as f64 * 0.08) as u32).max(lo);
     let can_probe_clv = inner_probe.abs_diff(reference) >= total / 5;
+    // Whether the drive was seen turning at another speed near the hub, as in CLV: a drive
+    // that stays there cannot be measured, and the user is told so by name.
+    let mut clv_seen = false;
     if can_probe_clv && s.is_clv(s.period_ns, inner_probe)? {
+        clv_seen = true;
         on_status("检测到恒定线速度，正在切换至恒定转速模式");
         s.wake_cav(reference, on_status)?;
     }
@@ -272,6 +280,7 @@ pub fn run_ladder(
         .collect();
     let mut model: Option<ConstFit> = None;
     let mut rejected: Vec<u32> = Vec::new();
+    let mut failures_in_a_row = 0usize;
 
     while rows.len() < cfg.max_targets {
         let lba = if rows.len() < near.len() {
@@ -299,6 +308,7 @@ pub fn run_ladder(
                     let slipped = (s.period_ns / cav_period_ns - 1.0).abs() > 0.15
                         || s.is_clv(cav_period_ns, inner_probe)?;
                     if slipped {
+                        clv_seen = true;
                         cav_wakeups += 1;
                         on_status("光驱降速，正在重新切换恒定转速模式");
                         let woke = s.wake_cav(reference, on_status)?;
@@ -310,12 +320,21 @@ pub fn run_ladder(
                 }
                 on_status(&e);
                 rejected.push(lba);
+                failures_in_a_row += 1;
+                if failures_in_a_row >= GIVE_UP_AFTER_FAILURES {
+                    return Err(if clv_seen {
+                        "光驱读这张光盘时以恒定线速度旋转，且无法切换至恒定转速模式，因此无法标定。请换一台光驱。".into()
+                    } else {
+                        format!("连续 {GIVE_UP_AFTER_FAILURES} 处位置均无法测量，光驱对这张光盘读取不稳定，无法标定。请重试，或换一台光驱。")
+                    });
+                }
                 if rejected.len() > cfg.max_targets {
                     return Err("被放弃的阶梯太多，光驱对这张光盘读取不稳定".into());
                 }
                 continue;
             }
         };
+        failures_in_a_row = 0;
         let n = completion_bit(lba);
         let predicted = match &model {
             Some(f) => f.predict_deg(n) + local_correction(f, &points, n),
@@ -757,6 +776,11 @@ mod tests {
         r_mid: f64,
         clv_until_wake: bool,
         wake_calls: usize,
+        /// Whether waking leaves CLV; a drive that ignores it stays there for good, and
+        /// its spindle loses phase on every change of radius while it speeds up or down.
+        wake_works: bool,
+        last_r: f64,
+        rng: crate::rng::SplitMix64,
     }
 
     impl ClvUntilWakeDrive {
@@ -771,17 +795,28 @@ mod tests {
                 r_mid,
                 clv_until_wake,
                 wake_calls: 0,
+                wake_works: true,
+                last_r: 0.0,
+                rng: crate::rng::SplitMix64(seed),
             }
         }
     }
 
     impl TimedDrive for ClvUntilWakeDrive {
         fn read_timed(&mut self, lba: u32, fua: bool) -> Result<crate::drive::TimedRead, String> {
-            if self.clv_until_wake && self.wake_calls == 0 {
+            let mut relock_ns = 0.0;
+            if self.clv_until_wake && (self.wake_calls == 0 || !self.wake_works) {
                 let (r, _) = self.spiral.locate(Media::Dvd.completion_bit(lba));
                 self.inner.period_ns = 39.39e6 * (r / self.r_mid);
+                if !self.wake_works && (r - self.last_r).abs() > 0.05 {
+                    relock_ns = self.rng.unit() * self.inner.period_ns;
+                }
+                self.last_r = r;
             }
-            self.inner.read_timed(lba, fua)
+            let mut t = self.inner.read_timed(lba, fua)?;
+            self.inner.host_wait(relock_ns as u64);
+            t.t_end_ns += relock_ns;
+            Ok(t)
         }
         fn capacity(&mut self) -> Result<u32, String> {
             self.inner.capacity()
@@ -797,6 +832,9 @@ mod tests {
         }
         fn wake_cav(&mut self, _target_kbps: u16, _total_sectors: u32, _cancel: &AtomicBool) -> Result<bool, String> {
             self.wake_calls += 1;
+            if !self.wake_works {
+                return Ok(false);
+            }
             self.inner.period_ns = 25.44e6;
             Ok(true)
         }
@@ -826,5 +864,18 @@ mod tests {
         let r = run_ladder(&mut d, &cfg, &AtomicBool::new(false), &mut |_| {}, &mut |_| {}).unwrap();
         assert_eq!(d.wake_calls, 0);
         assert_eq!(r.rungs.len(), 56);
+    }
+
+    #[test]
+    fn a_drive_stuck_in_clv_gives_up_early_and_says_why() {
+        let mut d = ClvUntilWakeDrive::new(23, true);
+        d.wake_works = false;
+        let mut skipped = 0;
+        let e = run_ladder(&mut d, &LadderConfig::default(), &AtomicBool::new(false), &mut |_| {}, &mut |m| {
+            skipped += usize::from(m == "这个位置读取不稳定，已跳过");
+        })
+        .unwrap_err();
+        assert!(e.contains("恒定线速度"), "{e}");
+        assert_eq!(skipped, GIVE_UP_AFTER_FAILURES);
     }
 }
