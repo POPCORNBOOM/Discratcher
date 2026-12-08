@@ -84,6 +84,20 @@ export interface Layer {
   stretchY: number
   /** Bent into a ring round its own centre (`src/ringMap.ts`). */
   ring: boolean
+  /** A ring's inner radius as a share of its outer; absent or 0, a ring made before bands. */
+  ringInner?: number
+  /** Copies round the band; absent or 0, as many as keep the picture's shape. */
+  ringCopies?: number
+  /** How far round the band goes, degrees; absent or 0, the whole way. */
+  ringSpanDeg?: number
+  /** Filled evenly from the inner to the outer edge rather than keeping the shape everywhere. */
+  ringFill?: boolean
+  /** Every other copy mirrored, so neighbours meet edge to matching edge. */
+  ringMirror?: boolean
+  /** The picture's top towards the centre. */
+  ringInward?: boolean
+  /** Round anticlockwise. */
+  ringCcw?: boolean
 }
 export interface CarveJobConfig {
   /** Bottom first. */

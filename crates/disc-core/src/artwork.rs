@@ -55,6 +55,37 @@ pub struct Layer {
     /// turned as any picture is.
     #[serde(default)]
     pub ring: bool,
+    /// A ring's inner radius as a share of its outer one. 0, as a ring made before it, bends the
+    /// picture as `ring_uv` does; more, as `RingBand` does.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub ring_inner: f64,
+    /// Copies of the picture round a `RingBand`; 0 takes as many as keep its shape.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ring_copies: u32,
+    /// How far round a `RingBand` goes, degrees; 0 is the whole way.
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub ring_span_deg: f64,
+    /// A `RingBand` filled evenly from its inner to its outer edge, rather than keeping the
+    /// picture's shape everywhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring_fill: bool,
+    /// Every other copy mirrored, so neighbours meet edge to matching edge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring_mirror: bool,
+    /// The picture's top towards the centre rather than outwards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring_inward: bool,
+    /// Round anticlockwise rather than clockwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ring_ccw: bool,
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn full_density() -> f32 {
@@ -85,6 +116,13 @@ impl Layer {
             stretch_x: 1.0,
             stretch_y: 1.0,
             ring: false,
+            ring_inner: 0.0,
+            ring_copies: 0,
+            ring_span_deg: 0.0,
+            ring_fill: false,
+            ring_mirror: false,
+            ring_inward: false,
+            ring_ccw: false,
         }
     }
 }
@@ -258,6 +296,8 @@ struct Placed {
     grid: Option<Grid>,
     /// Bent into a ring round its centre.
     ring: bool,
+    /// How, when the layer says (`Layer::ring_inner`), with its copies round the ring.
+    band: Option<(RingBand, f64)>,
 }
 
 /// Where a point `(lx, ly)` from a ring layer's centre (shares of the diameter, unturned, y down)
@@ -277,6 +317,92 @@ pub fn ring_reach(w: f64, h: f64) -> f64 {
     w / std::f64::consts::TAU + h / 2.0
 }
 
+/// A ring that keeps the picture's shape. Its outer edge is half the picture's long side from
+/// the centre (`band_reach`), its inner a share of that. Copies of the picture run round it
+/// from the bottom, each across the share of the ring that keeps it unstretched: with `fill`
+/// off the radius maps by its logarithm, so a small piece of the picture is as wide as it is
+/// tall wherever it lands, only smaller nearer the centre. With `fill` on, the radius maps
+/// evenly and only the middle of the band keeps the shape. Mirrored in `src/ringMap.ts`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingBand {
+    /// Inner radius over outer, 0 < inner < 1.
+    pub inner: f64,
+    /// Copies round the ring; 0 takes as many as keep the shape.
+    pub copies: u32,
+    /// How far round it goes, radians, up to a full turn.
+    pub span: f64,
+    pub fill: bool,
+    pub mirror: bool,
+    pub inward: bool,
+    pub ccw: bool,
+}
+
+impl RingBand {
+    /// The band `l` asks for; none for a flat picture or a ring made before bands.
+    pub fn of(l: &Layer) -> Option<Self> {
+        let inner = if l.ring_inner.is_finite() { l.ring_inner.clamp(0.0, 0.95) } else { 0.0 };
+        let span = if l.ring_span_deg.is_finite() && l.ring_span_deg > 0.0 { l.ring_span_deg.clamp(10.0, 360.0) } else { 360.0 };
+        (l.ring && inner > 0.0).then_some(RingBand {
+            inner,
+            copies: l.ring_copies.min(MAX_RING_COPIES),
+            span: span.to_radians(),
+            fill: l.ring_fill,
+            mirror: l.ring_mirror,
+            inward: l.ring_inward,
+            ccw: l.ring_ccw,
+        })
+    }
+
+    /// Copies round the ring for a picture `aspect` times as wide as tall. Asked for none, as many
+    /// as keep its shape: each then spans `aspect * ln(1 / inner)` radians, or with `fill` the
+    /// angle that keeps it at the middle of the band. Mirrored copies all the way round come in
+    /// pairs, so the last meets the first edge to matching edge.
+    pub fn copies_for(&self, aspect: f64) -> f64 {
+        if self.copies > 0 {
+            return self.copies as f64;
+        }
+        let each = aspect.max(1e-3) * if self.fill { 2.0 * (1.0 - self.inner) / (1.0 + self.inner) } else { (1.0 / self.inner).ln() };
+        let whole = self.span >= std::f64::consts::TAU - 1e-9;
+        let n = if self.mirror && whole { 2.0 * (self.span / each / 2.0).round().max(1.0) } else { (self.span / each).round().max(1.0) };
+        n.min(MAX_RING_COPIES as f64)
+    }
+
+    /// Where a point `(lx, ly)` from the centre (shares of the diameter, unturned, y down) falls on
+    /// the picture, for a band `outer` from the centre with `copies` round it. Outside the band,
+    /// or past the end of an arc, it falls off the picture.
+    pub fn uv(&self, lx: f64, ly: f64, outer: f64, copies: f64) -> (f64, f64) {
+        use std::f64::consts::{PI, TAU};
+        // From the bottom, clockwise, as `ring_uv` goes.
+        let mut a = lx.atan2(-ly) + PI;
+        if self.ccw {
+            a = TAU - a;
+        }
+        if a > self.span {
+            return (-1.0, -1.0);
+        }
+        let s = a / self.span * copies;
+        let k = s.floor();
+        let mut u = s - k;
+        if self.mirror && k.rem_euclid(2.0) >= 1.0 {
+            u = 1.0 - u;
+        }
+        let rho = lx.hypot(ly).max(1e-9);
+        let mut v = if self.fill { (outer - rho) / (outer * (1.0 - self.inner)) } else { (outer / rho).ln() / (1.0 / self.inner).ln() };
+        if self.inward {
+            v = 1.0 - v;
+        }
+        (u, v)
+    }
+}
+
+/// Copies a ring takes at most.
+pub const MAX_RING_COPIES: u32 = 64;
+
+/// Half of how far across a `RingBand` layer of a `w` by `h` picture reaches.
+pub fn band_reach(w: f64, h: f64) -> f64 {
+    0.5 * w.max(h)
+}
+
 impl Placed {
     /// Where disc point (`x`, `y`) falls on the picture, 0 ..= 1 either way; none off it.
     #[inline]
@@ -285,7 +411,11 @@ impl Placed {
         let (dx, dy) = self.grid.as_ref().map_or((dx, dy), |g| g.tile_offset(dx, dy));
         // Undo the clockwise turn.
         let (lx, ly) = (self.cos * dx + self.sin * dy, -self.sin * dx + self.cos * dy);
-        let (u, v) = if self.ring { ring_uv(lx, ly, self.w, self.h) } else { (lx / self.w + 0.5, ly / self.h + 0.5) };
+        let (u, v) = match (self.ring, self.band) {
+            (true, Some((band, copies))) => band.uv(lx, ly, band_reach(self.w, self.h), copies),
+            (true, None) => ring_uv(lx, ly, self.w, self.h),
+            (false, _) => (lx / self.w + 0.5, ly / self.h + 0.5),
+        };
         ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some((u, v))
     }
 }
@@ -335,7 +465,8 @@ impl Composition {
                     let (gs, gc) = (if l.repeat_angle.is_finite() { l.repeat_angle as f64 } else { 0.0 }).to_radians().sin_cos();
                     let stagger = if l.repeat_stagger.is_finite() { l.repeat_stagger.clamp(0.0, 100.0) as f64 / 100.0 } else { 0.0 };
                     // A ring repeats as the square it fills.
-                    let (cw, ch) = if l.ring { let d = 2.0 * ring_reach(w, h); (d, d) } else { (w, h) };
+                    let reach = if RingBand::of(&l).is_some() { band_reach(w, h) } else { ring_reach(w, h) };
+                    let (cw, ch) = if l.ring { (2.0 * reach, 2.0 * reach) } else { (w, h) };
                     Grid { cell_w: cw / fill, cell_h: ch / fill, cos: gc, sin: gs, stagger }
                 });
                 Placed {
@@ -351,6 +482,7 @@ impl Composition {
                     pixelated: l.pixelated,
                     grid,
                     ring: l.ring,
+                    band: RingBand::of(&l).map(|b| (b, b.copies_for(w / h))),
                     picture,
                 }
             })
@@ -473,7 +605,8 @@ pub fn analyze(path: &Path) -> Result<ArtworkAnalysis, String> {
     }
     let dark_ratio = dark as f64 / (width as u64 * height as u64).max(1) as f64;
     // Only ever smaller: a small picture kept as it is, so pixel art is not smeared by the scaling.
-    let thumb = if width.max(height) > 512 { img.thumbnail(512, 512) } else { img }.to_rgba8();
+    // Large enough for a picture bent round the whole disc to stay sharp in the 3D view.
+    let thumb = if width.max(height) > 1024 { img.thumbnail(1024, 1024) } else { img }.to_rgba8();
     let mut buf = Vec::new();
     thumb
         .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
@@ -650,6 +783,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_ring_band_keeps_the_picture_round_and_mirrors_into_its_seam() {
+        use std::f64::consts::TAU;
+        // Left half black, right half white, twice as wide as tall.
+        let p = Arc::new(Picture::from_luma(2, 1, vec![0, 255]));
+        let band = |inner: f64| Layer { ring: true, ring_inner: inner, ..layer(0.0, 0.0, 1.0, 0.0) };
+        let l = band(0.4);
+        let b = RingBand::of(&l).unwrap();
+        // Each copy spans aspect * ln(1 / inner) radians: 2 * 0.916 = 1.83, so three and a bit.
+        assert_eq!(b.copies_for(2.0), (TAU / (2.0 * (1.0f64 / 0.4).ln())).round());
+        // A small piece of the picture keeps one shape wherever it lands: along the band and
+        // across it the picture moves in the same proportion at every radius. That proportion is
+        // 1 but for rounding to whole copies, which widens or narrows every copy alike.
+        let n = b.copies_for(2.0);
+        let rounding = n * 2.0 * (1.0f64 / 0.4).ln() / TAU;
+        for rho in [0.22, 0.3, 0.45] {
+            let (u0, v0) = b.uv(0.0, rho, 0.5, n);
+            let d = 1e-5;
+            let (u1, _) = b.uv(-d, rho, 0.5, n);
+            let (_, v1) = b.uv(0.0, rho + d, 0.5, n);
+            // u covers the picture's width (2 units), v its height (1 unit).
+            let (along, across) = ((u1 - u0).abs() * 2.0, (v1 - v0).abs());
+            assert!((along / across - rounding).abs() < 1e-3, "at {rho}: {along} along, {across} across");
+        }
+        let c = Composition::new([(l.clone(), p.clone())]);
+        assert_eq!(c.sample_covered(0.0, 0.1), None, "inside the inner edge is open");
+        assert_eq!(c.sample_covered(0.0, -0.55), None, "past the outer edge too");
+        assert!(c.sample_covered(0.0, -0.3).is_some());
+        // Mirrored all the way round, copies pair up, so the last ends as the first begins.
+        let mirrored = Layer { ring_mirror: true, ..l.clone() };
+        let m = RingBand::of(&mirrored).unwrap();
+        assert_eq!(m.copies_for(2.0) % 2.0, 0.0);
+        let mc = Composition::new([(mirrored, p.clone())]);
+        let just = |a: f64| mc.sample(0.3 * a.sin(), 0.3 * a.cos());
+        assert_eq!(just(0.01), just(-0.01), "either side of the bottom match");
+        // A ring made before bands bends as it did.
+        let old = Layer { ring: true, ..layer(0.0, 0.0, 0.8, 0.0) };
+        assert!(RingBand::of(&old).is_none());
+        // An arc leaves the rest of the ring bare.
+        let arc = Composition::new([(Layer { ring_span_deg: 180.0, ..l }, p)]);
+        assert!(arc.sample_covered(-0.3, 0.0).is_some(), "9 o'clock is in the first half turn");
+        assert_eq!(arc.sample_covered(0.3, 0.0), None, "3 o'clock is past its end");
+    }
+
+    #[test]
     fn preview_texture_interleaves_luma_and_coverage() {
         let d = tmp("texture");
         let p = write_png(&d, "a.png", 4, 4, |x, _| if x < 2 { [0, 0, 0, 255] } else { [0, 0, 0, 0] });
@@ -682,3 +859,4 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
+

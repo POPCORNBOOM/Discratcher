@@ -95,6 +95,7 @@ uniform vec4 uLayerA[MAX_LAYERS];
 uniform vec4 uLayerB[MAX_LAYERS];
 uniform vec4 uLayerC[MAX_LAYERS];
 uniform vec4 uLayerD[MAX_LAYERS];
+uniform vec4 uLayerE[MAX_LAYERS];
 uniform float uCodeLight;
 uniform vec3 uDye;
 uniform sampler2D uEtchA;
@@ -179,7 +180,7 @@ ${RING_GLSL}
 // in artwork.rs. xy is in disc units with y up. uArtGeo holds the recorded band's inner and
 // outer radius and the guard's floor. Per layer, bottom first, uLayerA holds the centre (a
 // share of the diameter, y down) and the turn's cosine and sine; uLayerB the picture's
-// width and height as shares of the diameter, the contrast gain and invert; uLayerC the brightness shift (a share of the grey range), whether it is pixelated and the picture's own pixel size; uLayerD the tile grid: the share of a cell a tile fills (0 when the layer does not repeat), its turn in radians, the row stagger, and 1 when it is bent into a ring.
+// width and height as shares of the diameter, the contrast gain and invert; uLayerC the brightness shift (a share of the grey range), whether it is pixelated and the picture's own pixel size; uLayerD the tile grid: the share of a cell a tile fills (0 when the layer does not repeat), its turn in radians, the row stagger, and 1 when it is bent into a ring; uLayerE the ring's band, as ringBand gives it.
 vec2 carvedAt(vec2 xy) {
   float discMm = uDiscGeo.x;
   float r = length(xy) * discMm;
@@ -192,12 +193,12 @@ vec2 carvedAt(vec2 xy) {
   vec2 dpx = dFdx(p), dpy = dFdy(p);
   for (int i = 0; i < MAX_LAYERS; i++) {
     if (i >= uLayers) break;
-    vec4 a = uLayerA[i], b = uLayerB[i], c = uLayerC[i], e = uLayerD[i];
+    vec4 a = uLayerA[i], b = uLayerB[i], c = uLayerC[i], e = uLayerD[i], band = uLayerE[i];
     bool ring = e.w > 0.5;
     vec2 d = p - a.xy;
     if (e.x > 0.0) {
       // A ring repeats as the square it fills.
-      vec2 cell = (ring ? vec2(2.0 * (b.x / 6.283185307 + 0.5 * b.y)) : b.xy) / e.x;
+      vec2 cell = (ring ? vec2(ringAcross(b.xy, band)) : b.xy) / e.x;
       float gc = cos(e.y), gs = sin(e.y);
       vec2 g = vec2(gc * d.x + gs * d.y, -gs * d.x + gc * d.y);
       float row = floor(g.y / cell.y + 0.5);
@@ -212,9 +213,9 @@ vec2 carvedAt(vec2 xy) {
     vec2 uv = local / b.xy + 0.5, duvx = lx / b.xy, duvy = ly / b.xy;
     if (ring) {
       // The ring's slope by differences, derivatives being undefined in a branch; across its seam u wraps.
-      uv = ringUv(local, b.xy);
-      duvx = ringUv(local + lx, b.xy) - uv;
-      duvy = ringUv(local + ly, b.xy) - uv;
+      uv = ringUv(local, b.xy, band);
+      duvx = ringUv(local + lx, b.xy, band) - uv;
+      duvy = ringUv(local + ly, b.xy, band) - uv;
       duvx.x -= floor(duvx.x + 0.5);
       duvy.x -= floor(duvy.x + 0.5);
     }
@@ -475,6 +476,8 @@ export interface ArtLayer {
   repeatStagger: number
   /** Bent into a ring round its centre. */
   ring: boolean
+  /** Its band, as `ringBand` gives it. */
+  ringBand: [number, number, number, number]
 }
 
 export interface ArtPlacement {
@@ -556,7 +559,7 @@ export function createDiscRenderer(canvas: HTMLCanvasElement) {
   const u = {
     res: at('uRes'), rot: at('uRot'), center: at('uCenter'), pointer: at('uPointer'), spin: at('uSpin'), time: at('uTime'),
     scale: at('uScale'), light: at('uLight'), win: at('uWin'), pitch: at('uPitch'), seed: at('uSeed'), dim: at('uDim'), fx: at('uFx'), etchMix: at('uEtchMix'), artMix: at('uArtMix'),
-    artGeo: at('uArtGeo'), holo: at('uHolo'), holoGeo: at('uHoloGeo'), discGeo: at('uDiscGeo'), artTurn: at('uArtTurn'), layers: at('uLayers'), layerA: at('uLayerA'), layerB: at('uLayerB'), layerC: at('uLayerC'), layerD: at('uLayerD'), codeLight: at('uCodeLight'), dye: at('uDye'), back: at('uBack'), etchA: at('uEtchA'), etchB: at('uEtchB'), art: at('uArt'),
+    artGeo: at('uArtGeo'), holo: at('uHolo'), holoGeo: at('uHoloGeo'), discGeo: at('uDiscGeo'), artTurn: at('uArtTurn'), layers: at('uLayers'), layerA: at('uLayerA'), layerB: at('uLayerB'), layerC: at('uLayerC'), layerD: at('uLayerD'), layerE: at('uLayerE'), codeLight: at('uCodeLight'), dye: at('uDye'), back: at('uBack'), etchA: at('uEtchA'), etchB: at('uEtchB'), art: at('uArt'),
   }
   gl.uniform1i(u.art, 2)
   gl.uniform1i(u.holo, 3)
@@ -599,6 +602,7 @@ export function createDiscRenderer(canvas: HTMLCanvasElement) {
       gl!.uniform4fv(u.layerB, shown.flatMap((l) => [l.width || 1, l.height || 1, contrastGain(l.contrast), l.invert ? 1 : 0]))
       gl!.uniform4fv(u.layerC, shown.flatMap((l) => [Math.min(100, Math.max(-100, l.brightness || 0)) / 100, l.pixelated ? 1 : 0, Math.max(1, l.pixelsW), Math.max(1, l.pixelsH)]))
       gl!.uniform4fv(u.layerD, shown.flatMap((l) => [l.repeat, l.repeatAngleRad, l.repeatStagger, l.ring ? 1 : 0]))
+      gl!.uniform4fv(u.layerE, shown.flatMap((l) => l.ringBand))
     }
     gl!.uniform1f(u.codeLight, s.codeLight)
     gl!.uniform1i(u.etchA, front)

@@ -1,6 +1,6 @@
 // Pictures placed on the disc as layers: what the carve page and the hologram's flat positions
 // both do with them. Lists are bottom first.
-import { ringCoverSize, ringReach } from './ringMap'
+import { ringCoverSize, ringHalf } from './ringMap'
 import type { ArtworkAnalysis, Layer } from './types'
 
 export const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
@@ -68,10 +68,10 @@ export function readLayer(raw: unknown): Layer | null {
 }
 
 /** The box a picture fills on the disc, as shares of the diameter: a ring's square, else its own size. */
-export function layerBox(l: Pick<Layer, 'width' | 'height' | 'size' | 'stretchX' | 'stretchY'> & { ring?: boolean }): [number, number] {
+export function layerBox(l: Pick<Layer, 'width' | 'height' | 'size' | 'stretchX' | 'stretchY'> & { ring?: boolean; ringInner?: number }): [number, number] {
   const [w, h] = layerExtent(l)
   if (!l.ring) return [w, h]
-  const d = 2 * ringReach(w, h)
+  const d = 2 * ringHalf(l, w, h)
   return [d, d]
 }
 
