@@ -102,12 +102,18 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
         v => return Err(format!("不支持的场景版本：{}", v.map_or("?".into(), |v| v.to_string()))),
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
-    let resolve = |item: &mut serde_json::Value| {
-        if let Some(p) = item.get("path").and_then(|p| p.as_str()) {
-            if p != BUILTIN_SAMPLE_PATH && !Path::new(p).is_absolute() {
-                item["path"] = dir.join(p).to_string_lossy().into_owned().into();
+    let absolute = |p: &mut serde_json::Value| {
+        if let Some(s) = p.as_str() {
+            if s != BUILTIN_SAMPLE_PATH && !Path::new(s).is_absolute() {
+                *p = dir.join(s).to_string_lossy().into_owned().into();
             }
         }
+    };
+    let resolve = |item: &mut serde_json::Value| {
+        if let Some(p) = item.get_mut("path") {
+            absolute(p);
+        }
+        item.get_mut("frames").and_then(|f| f.as_array_mut()).into_iter().flatten().for_each(absolute);
     };
     // Before version 3 the models and pictures were listed beside the positions.
     for list in ["objects", "images"] {
@@ -538,7 +544,7 @@ mod tests {
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
@@ -604,6 +610,39 @@ mod tests {
         for d in [outside, moved.parent().unwrap().to_path_buf()] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn an_animation_takes_every_frame_in_once_and_reads_them_back() {
+        let outside = dir("frames-outside");
+        for (i, f) in ["f1.png", "f2.png", "f3.png"].iter().enumerate() {
+            std::fs::write(outside.join(f), [i as u8]).unwrap();
+        }
+        let frame = |f: &str| outside.join(f).to_string_lossy().into_owned();
+        let mut s = scene(BUILTIN_SAMPLE_PATH, &frame("f1.png"));
+        let Item::Picture(p) = &mut s.positions[1].items[0] else { unreachable!() };
+        p.frames = vec![frame("f2.png"), frame("f3.png")];
+
+        let design = dir("frames-design");
+        save(&design, &s).unwrap();
+        let design = design.canonicalize().unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(design.join(DESIGN_FILE)).unwrap()).unwrap();
+        let item = &written["positions"][1]["items"][0];
+        assert_eq!(item["path"], "assets/f1.png");
+        assert_eq!(item["frames"], serde_json::json!(["assets/f2.png", "assets/f3.png"]));
+
+        let (opened, _) = open(&design).unwrap();
+        let frames = opened["positions"][1]["items"][0]["frames"].as_array().unwrap();
+        assert_eq!(std::fs::read(frames[1].as_str().unwrap()).unwrap(), [2u8]);
+        for d in [outside, design] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_still_picture_is_written_as_before() {
+        let item = serde_json::to_value(Item::Picture(picture("p.png", "i"))).unwrap();
+        assert!(item.get("frames").is_none() && item.get("tiltDeg").is_none(), "{item}");
     }
 
     #[test]

@@ -488,12 +488,13 @@
             <template v-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
               <UiSegmented
+                v-if="!selectedAnimated"
                 :model-value="selectedImage.colour ? 'colour' : 'mono'"
                 :options="pictureColourOptions"
                 @update:model-value="setSelectedImageColour($event === 'colour')"
               />
               <UiSlider
-                v-if="selectedImage.colour"
+                v-if="selectedImage.colour && !selectedAnimated"
                 :model-value="selectedImage.exposure ?? DEFAULT_PICTURE_EXPOSURE"
                 :label="t('holo.pictureExposure')"
                 :min="0.3"
@@ -514,6 +515,27 @@
                 <LayerPlace :layer="selectedImage" @reset="resetImage" />
                 <UiAdvanced :label="t('holo.toneEffects')">
                   <LayerLook :layer="selectedImage" />
+                </UiAdvanced>
+                <UiAdvanced v-if="!position.spin" :label="t('holo.animation')">
+                  <template v-if="selectedAnimated">
+                    <div class="row">
+                      <span class="grow small muted">{{ t('holo.framesCount', { n: framesOf(selectedImage).length }) }}</span>
+                      <a class="action-link" role="button" tabindex="0" @click="clearFrames" @keydown.enter="clearFrames">{{ t('holo.framesClear') }}</a>
+                    </div>
+                    <UiSlider
+                      :model-value="animationTilt(selectedImage)"
+                      :label="t('holo.tiltRange')"
+                      :min="1"
+                      :max="MAX_TRANSFORM_TILT_DEG"
+                      :step="0.5"
+                      :format="(x) => t('holo.tiltRangeWords', { n: x })"
+                      :ends="[t('holo.tiltLow'), t('holo.tiltHigh')]"
+                      @pointerdown="beginControlEdit"
+                      @update:model-value="setSelectedImageTilt"
+                    />
+                  </template>
+                  <p v-else class="small muted">{{ t('holo.animationHint') }}</p>
+                  <UiButton variant="soft" :icon="mdiFilmstrip" :disabled="!!s.job" @click="addFrames">{{ t('holo.framesAdd') }}</UiButton>
                 </UiAdvanced>
               </div>
             </template>
@@ -1131,9 +1153,9 @@
 <script setup lang="ts">
 import { composeThumb, THUMB_DISC } from '../holo/designThumb'
 import { thanksScene } from '../holo/thanksDisc'
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiCircleOutline, mdiCircleSlice2, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiDotsHorizontal, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderAlertOutline, mdiFolderOpenOutline, mdiFolderOutline, mdiFolderSearchOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiGrid, mdiHarddisk, mdiImageFilterBlackWhite, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPentagonOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiCircleOutline, mdiCircleSlice2, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiDotsHorizontal, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderAlertOutline, mdiFolderOpenOutline, mdiFolderOutline, mdiFolderSearchOutline, mdiFilePlusOutline, mdiFileOutline, mdiFilmstrip, mdiFolderPlusOutline, mdiGrid, mdiHarddisk, mdiImageFilterBlackWhite, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPentagonOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
-import { call, on, defaultDesignLocation, pickDataSources, pickDesign, pickFolder, pickImage, pickModel, pickSavePath, revealPath, openInBrowser, type RecentDesign } from '../api'
+import { call, on, defaultDesignLocation, pickDataSources, pickDesign, pickFolder, pickImage, pickImages, pickModel, pickSavePath, revealPath, openInBrowser, type RecentDesign } from '../api'
 import { discImageFor } from '../disc'
 import type { LocalTemplate } from '../holo/templates'
 import type { ZoneKind } from '../holo/usability'
@@ -1224,6 +1246,8 @@ import {
   type HoloShapeCrop,
   allModels,
   allPictures,
+  framesOf,
+  MAX_ANIMATION_FRAMES,
   findModel,
   findPicture,
   placedModels,
@@ -1331,7 +1355,10 @@ const scenePictures = computed(() => allPictures(scene.value))
 const hasItems = computed(() => scene.value.positions.some((q) => q.items.length > 0))
 /** What the viewport draws, each with the position holding it. */
 const drawnModels = computed(() => placedModels(scene.value))
-const drawnPictures = computed(() => placedPictures(scene.value))
+const drawnPictures = computed(() => {
+  const spinning = new Set(scene.value.positions.filter((q) => q.spin).map((q) => q.id))
+  return placedPictures(scene.value).map((i) => (i.frames?.length && !spinning.has(i.positionId) ? { ...i, path: frameShown(i) } : i))
+})
 const positionObjects = computed(() => position.value.items.filter(isModel))
 /** Positions that want some of the same disc. */
 /** The angle at the top in the preview. */
@@ -1388,8 +1415,26 @@ const tiltOf = (o: HoloSceneObject) => (o.tiltDeg > 0 ? o.tiltDeg : DEFAULT_TRAN
  */
 function lookOf(q: HoloPosition): { mode: HoloMode; tiltDeg: number } {
   const mine = q.items.filter((o): o is HoloSceneObject => isModel(o) && o.visible)
-  const chosen = mine.find((o) => o.id === selectedId.value) ?? mine.find((o) => o.mode === 'transform')
-  return chosen ? { mode: chosen.mode, tiltDeg: tiltOf(chosen) } : { mode: 'real', tiltDeg: DEFAULT_TRANSFORM_TILT_DEG }
+  const animations = q.spin ? [] : q.items.filter((i): i is HoloImage => isPicture(i) && !!i.frames?.length)
+  const model = mine.find((o) => o.id === selectedId.value)
+  if (model) return { mode: model.mode, tiltDeg: tiltOf(model) }
+  const animation = animations.find((i) => i.id === selectedImageId.value)
+  if (animation) return { mode: 'transform', tiltDeg: animationTilt(animation) }
+  const moving = mine.find((o) => o.mode === 'transform')
+  if (moving) return { mode: 'transform', tiltDeg: tiltOf(moving) }
+  if (animations.length) return { mode: 'transform', tiltDeg: animationTilt(animations[0]) }
+  return { mode: 'real', tiltDeg: DEFAULT_TRANSFORM_TILT_DEG }
+}
+/** An animation's tilt either way, as a model's (`turntable::tilt_or_default`). */
+const animationTilt = (i: HoloImage) => (i.tiltDeg && i.tiltDeg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, i.tiltDeg) : DEFAULT_TRANSFORM_TILT_DEG)
+/**
+ * The frame an animation shows at the preview's point of the sweep: the solve gives each of its
+ * `TRANSFORM_VIEWS` poses frame `pose * frames / poses` (`turntable::solve_animation`).
+ */
+function frameShown(i: HoloImage): string {
+  const frames = framesOf(i)
+  const pose = Math.round(previewT.value * (MAX_ANIMATION_FRAMES - 1))
+  return frames[Math.min(frames.length - 1, Math.floor((pose * frames.length) / MAX_ANIMATION_FRAMES))]
 }
 const previewMode = computed(() => lookOf(position.value))
 const motionDraft = ref<string[]>([])
@@ -2285,7 +2330,7 @@ onBeforeUnmount(() => window.clearInterval(zoneTurnTimer))
 /** The disc's zones follow the selection: colour or crop-only for a picture, depth for a model,
  * and depth and colour in turn when neither is picked. */
 const zones = computed<ZoneKind>(() => {
-  if (selectedImage.value) return selectedImage.value.colour ? 'colour' : 'crop'
+  if (selectedImage.value) return selectedImage.value.colour && !selectedAnimated.value ? 'colour' : 'crop'
   if (selectedObj.value) return 'depth'
   return turnShowsColour.value ? 'colour' : 'depth'
 })
@@ -2295,6 +2340,7 @@ const pictures = ref<Record<string, ArtworkAnalysis>>({})
 const thumbnails = computed(() => Object.fromEntries(Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail])))
 const allImagePaths = computed(() => {
   const paths = scenePictures.value.map((i) => i.path)
+  for (const i of drawnPictures.value) paths.push(i.path)
   for (const q of scene.value.positions) {
     for (const c of q.crops) {
       if (c.kind === 'mask') paths.push(c.path)
@@ -2404,6 +2450,42 @@ function setSelectedImageColour(colour: boolean) {
   if (imgs.every((i) => i.colour === colour)) return
   pushHistory()
   for (const i of imgs) i.colour = colour
+}
+
+/** The selected picture is a tilt animation. */
+const selectedAnimated = computed(() => !!selectedImage.value?.frames?.length)
+
+/**
+ * Turn the selected picture into a tilt animation, or add to one: the pictures picked follow its
+ * own in name order (frame 2 before frame 10). An animation is grey, as a transform model is.
+ */
+async function addFrames() {
+  const img = selectedImage.value
+  if (!img) return
+  const picked = (await pickImages()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  if (!picked.length) return
+  const frames = [...(img.frames ?? []), ...picked]
+  if (frames.length + 1 > MAX_ANIMATION_FRAMES) {
+    notifyError(t('holo.framesTooMany', { n: MAX_ANIMATION_FRAMES }))
+    return
+  }
+  pushHistory()
+  img.frames = frames
+  img.colour = false
+}
+
+/** Back to one picture, its own. */
+function clearFrames() {
+  const img = selectedImage.value
+  if (!img?.frames) return
+  pushHistory()
+  delete img.frames
+  delete img.tiltDeg
+}
+
+function setSelectedImageTilt(deg: number) {
+  const img = selectedImage.value
+  if (img) img.tiltDeg = Math.min(MAX_TRANSFORM_TILT_DEG, Math.max(1, Math.round(deg * 2) / 2))
 }
 
 /** Target brightness scale for the selected colour picture; the default is left unsaved. */
@@ -3347,7 +3429,7 @@ async function startDesign(start: DesignStart, target: DesignTarget) {
 
 async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   const missing = await ensureMeshesLoaded(allModels(loaded))
-  const imagePaths = new Set<string>(allPictures(loaded).map((i) => i.path))
+  const imagePaths = new Set<string>(allPictures(loaded).flatMap(framesOf))
   for (const q of loaded.positions) {
     for (const c of q.crops) {
       if (c.kind === 'mask') imagePaths.add(c.path)
@@ -3364,7 +3446,13 @@ async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   const missingSet = new Set(missing)
   const positions = loaded.positions.map((q) => ({
     ...q,
-    items: q.items.filter((i) => !missingSet.has(i.path)),
+    // An animation loses only the frames that are gone, and is a still picture with none left.
+    items: q.items.filter((i) => !missingSet.has(i.path)).map((i) => {
+      if (!isPicture(i) || !i.frames?.some((f) => missingSet.has(f))) return i
+      const { frames, ...still } = i
+      const kept = frames.filter((f) => !missingSet.has(f))
+      return kept.length ? { ...still, frames: kept } : still
+    }),
     crops: q.crops.filter((c) => c.kind !== 'mask' || !missingSet.has(c.path)),
   }))
   missingFiles.value = missing.map((p) => fileName(p))

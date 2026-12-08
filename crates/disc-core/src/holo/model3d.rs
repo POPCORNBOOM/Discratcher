@@ -756,15 +756,16 @@ impl Scene {
         })
     }
 
-    /// Every file the scene uses: models, pictures and mask crops.
+    /// Every file the scene uses: models, pictures with their frames, and mask crops.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.positions.iter().flat_map(|p| {
             p.items
                 .iter()
-                .map(|i| match i {
-                    Item::Model(o) => o.path.as_str(),
-                    Item::Picture(pic) => pic.layer.path.as_str(),
+                .flat_map(|i| match i {
+                    Item::Model(o) => std::iter::once(&o.path).chain(&[][..]),
+                    Item::Picture(pic) => std::iter::once(&pic.layer.path).chain(&pic.frames[..]),
                 })
+                .map(String::as_str)
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
         })
     }
@@ -774,9 +775,9 @@ impl Scene {
         self.positions.iter_mut().flat_map(|p| {
             p.items
                 .iter_mut()
-                .map(|i| match i {
-                    Item::Model(o) => &mut o.path,
-                    Item::Picture(pic) => &mut pic.layer.path,
+                .flat_map(|i| match i {
+                    Item::Model(o) => std::iter::once(&mut o.path).chain(&mut [][..]),
+                    Item::Picture(pic) => std::iter::once(&mut pic.layer.path).chain(&mut pic.frames[..]),
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })
@@ -803,8 +804,32 @@ pub struct SceneImage {
     /// `turntable::DEFAULT_PICTURE_EXPOSURE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f64>,
+    /// The frames after the layer's own picture, in order. With any, the picture is a tilt
+    /// animation solved as a transform model is: tilting the disc across its sweep shows each
+    /// frame in turn, the layer's own first. Grey only; `colour` is not used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<String>,
+    /// How far the disc tilts either way across an animation, degrees; 0 takes the default.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tilt_deg: f64,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+impl SceneImage {
+    /// A tilt animation rather than one picture.
+    pub fn animated(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Every frame in order: the layer's own picture, then the rest.
+    pub fn all_frames(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.layer.path).chain(&self.frames)
+    }
 }
 
 /// Optional viewing / lamp parameters when composing a 3D `Scene` into hologram target views.

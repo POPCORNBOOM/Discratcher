@@ -149,8 +149,13 @@ fn transform_poses(opts: &Options, lamp_mm: V3, tilt_deg: f64, angle: f64) -> Ve
 
 /// A model's tilt either way in transform mode, degrees: its own, or the default.
 pub fn tilt_of(o: &SceneObject) -> f64 {
-    if o.tilt_deg > 0.0 {
-        o.tilt_deg.min(MAX_TILT_DEG)
+    tilt_or_default(o.tilt_deg)
+}
+
+/// A tilt either way as an item asks for it, degrees: its own when set, else the default.
+fn tilt_or_default(deg: f64) -> f64 {
+    if deg > 0.0 {
+        deg.min(MAX_TILT_DEG)
     } else {
         DEFAULT_TRANSFORM_TILT_DEG
     }
@@ -389,10 +394,10 @@ fn position_targets_n(pos: &Position, mode: model3d::Mode, shape: f64, objects: 
     }
 }
 
-fn solve_patch(
+fn solve_patch<S: AsRef<[f32]> + Sync>(
     poses: &[(V3, V3)],
     wide_poses: &[(V3, V3, usize)],
-    sharp: &[Vec<f32>],
+    sharp: &[S],
     blend: bool,
     opts: &Options,
     resp: &Responses,
@@ -408,19 +413,19 @@ fn solve_patch(
     const BLEND: [f32; 5] = [0.1, 0.23, 0.34, 0.23, 0.1];
     let target = |v: usize, c: usize| -> f32 {
         if !blend {
-            return sharp[v][c];
+            return sharp[v].as_ref()[c];
         }
         let (mut s, mut w) = (0.0, 0.0);
         for (d, wd) in BLEND.iter().enumerate() {
             let i = v as isize + d as isize - 2;
             if i >= 0 && (i as usize) < views {
-                s += wd * sharp[i as usize][c];
+                s += wd * sharp[i as usize].as_ref()[c];
                 w += wd;
             }
         }
         s / w
     };
-    let lit: Vec<u32> = (0..n * n).filter(|&c| sharp.iter().any(|v| v[c] > LIT)).map(|c| c as u32).collect();
+    let lit: Vec<u32> = (0..n * n).filter(|&c| sharp.iter().any(|v| v.as_ref()[c] > LIT)).map(|c| c as u32).collect();
     let luma = |p: [f32; 3]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
     let colour = opts.chroma_weight.max(0.0).sqrt();
     let weights: Vec<f32> = lit
@@ -523,6 +528,45 @@ fn solve_position(pos: &Position, mode: model3d::Mode, shape: f64, objects: &[&S
             Ok(solve_patch(&poses, &[], &sharp, false, opts, resp, preset))
         }
     }
+}
+
+/// A picture with frames on a position that does not spin: a tilt animation (`SceneImage::frames`).
+struct Animation<'a> {
+    at: usize,
+    /// Its place in its position's list.
+    rank: usize,
+    image: &'a model3d::SceneImage,
+}
+
+/// Every animation. One on a spinning position is left out, as its models are: solving each
+/// cell at its own turn would tear a frame apart.
+fn animations(positions: &[Position]) -> Vec<Animation<'_>> {
+    let mut out = vec![];
+    for (at, pos) in positions.iter().enumerate().filter(|(_, p)| !p.spin) {
+        for (rank, it) in pos.items.iter().enumerate() {
+            if let model3d::Item::Picture(image) = it {
+                if image.animated() {
+                    out.push(Animation { at, rank, image });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Solve an animation as a transform model is solved, with frame k as what the disc should
+/// show across the k-th share of the sweep. More frames than poses would leave some unseen;
+/// the editor refuses them, and the poses then fall on an even choice of frames.
+fn solve_animation(image: &model3d::SceneImage, pos: &Position, lamp_mm: V3, opts: &Options, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Patch, String> {
+    let angle = pos.phi_deg.to_radians();
+    let frames: Vec<Vec<f32>> = image
+        .all_frames()
+        .map(|path| flat::frame_targets(&crate::artwork::Layer { path: path.clone(), ..image.layer.clone() }, angle, opts.grid, preset))
+        .collect::<Result<_, _>>()?;
+    let m = frames.len();
+    let sharp: Vec<&[f32]> = (0..TRANSFORM_VIEWS).map(|v| frames[(v * m / TRANSFORM_VIEWS).min(m - 1)].as_slice()).collect();
+    let poses = transform_poses(opts, lamp_mm, tilt_or_default(image.tilt_deg), angle);
+    Ok(solve_patch(&poses, &[], &sharp, false, opts, resp, preset))
 }
 
 #[inline]
@@ -790,9 +834,10 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         .map(|p| flat::PositionCrop::load(p, preset.outer_radius_mm, Some(1024)))
         .collect::<Result<_, _>>()?;
     let groups = groups(&positions);
+    let animations = animations(&positions);
     // Pictures are looked at the solve grid's size.
     let pictures = flat::pictures(&positions, Some(1024))?;
-    if groups.is_empty() && pictures.is_empty() {
+    if groups.is_empty() && pictures.is_empty() && animations.is_empty() {
         return Err("场景中没有可见模型".into());
     }
     let (n, k) = (opts.grid, resp.options);
@@ -826,6 +871,29 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         };
         patches.push(patch);
     }
+    // An animation is solved as its position's transform models are, and kept with them.
+    let mut animation_patches = Vec::with_capacity(animations.len());
+    for a in &animations {
+        let pos = &positions[a.at];
+        let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect();
+        let same = model3d::SceneImage { id: String::new(), name: String::new(), ..a.image.clone() };
+        let p_opts = position_options(pos, model3d::Mode::Transform, &opts);
+        let key = serde_json::to_string(&("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset)).map_err(|e| e.to_string())?;
+        let held = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key).map(|c| c.1.clone());
+        let patch = match held {
+            Some(p) => p,
+            None => {
+                let p = Arc::new(solve_animation(a.image, pos, lamp, &p_opts, resp, preset)?);
+                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= KEEP {
+                    cache.remove(0);
+                }
+                cache.push((key, p.clone()));
+                p
+            }
+        };
+        animation_patches.push(patch);
+    }
 
     let mut weights = vec![0.0f32; n * n * k];
     for cell in weights.chunks_exact_mut(k) {
@@ -842,9 +910,11 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
     let kept = |at: usize, x: f64, y: f64| pos_crops[at].kept(x, y);
     enum Claim {
         Group(usize),
+        Animation(usize),
         Picture(usize),
     }
     let mut claims: Vec<(usize, usize, Claim)> = groups.iter().enumerate().map(|(i, g)| (g.at, g.rank, Claim::Group(i))).collect();
+    claims.extend(animations.iter().enumerate().map(|(i, a)| (a.at, a.rank, Claim::Animation(i))));
     claims.extend(pictures.iter().enumerate().map(|(i, p)| (p.at, p.rank, Claim::Picture(i))));
     claims.sort_by_key(|c| (std::cmp::Reverse(c.0), c.1));
     let mut owner = vec![usize::MAX; n * n];
@@ -861,9 +931,12 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
     let across = 2.0 * preset.outer_radius_mm;
     for (_, _, claim) in &claims {
         match *claim {
-            Claim::Group(gi) => {
-                let at = groups[gi].at;
-                let p = &patches[gi];
+            Claim::Group(_) | Claim::Animation(_) => {
+                let (at, p) = match *claim {
+                    Claim::Group(gi) => (groups[gi].at, &patches[gi]),
+                    Claim::Animation(ai) => (animations[ai].at, &animation_patches[ai]),
+                    Claim::Picture(_) => unreachable!(),
+                };
                 for (j, &c) in p.cells.iter().enumerate() {
                     let c = c as usize;
                     let (x, y) = at_mm(c);
@@ -928,13 +1001,18 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
             }
         }
     }
-    // Unlit cells inside the kept sectors of a position with animated models use the darkest
-    // option over its top animation's sweep (0xA7 glows at high g_t); others keep 0xA7.
+    // Unlit cells inside the kept sectors of a position with animated models or pictures use
+    // the darkest option over its top animation's sweep (0xA7 glows at high g_t); others keep 0xA7.
     for (at, pos) in positions.iter().enumerate() {
-        let Some(g) = groups.iter().filter(|g| g.at == at && g.mode == model3d::Mode::Transform).min_by_key(|g| g.rank) else {
+        let sweeps = groups
+            .iter()
+            .filter(|g| g.at == at && g.mode == model3d::Mode::Transform)
+            .map(|g| (g.rank, g.shape))
+            .chain(animations.iter().filter(|a| a.at == at).map(|a| (a.rank, tilt_or_default(a.image.tilt_deg))));
+        let Some((_, shape)) = sweeps.min_by_key(|s| s.0) else {
             continue;
         };
-        let poses = transform_poses(&position_options(pos, g.mode, &opts), lamp, g.shape, pos.phi_deg.to_radians());
+        let poses = transform_poses(&position_options(pos, model3d::Mode::Transform, &opts), lamp, shape, pos.phi_deg.to_radians());
         let (t_bg, _) = transform_background(&pos_crops[at], &poses, resp, preset);
         if t_bg == bg {
             continue;
@@ -1042,7 +1120,7 @@ mod tests {
         img.save(&fresh).unwrap();
         let across = 2.0 * preset.outer_radius_mm;
         let picture = |path: &std::path::Path| SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, frames: vec![], tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         };
         let at = |path: &std::path::Path, crop_deg: f64| Scene::of(vec![pos("0", 0.0, crop_deg).holding(vec![Item::Picture(picture(path))])]);
@@ -1068,6 +1146,54 @@ mod tests {
         let reused = run(&at(&seen, 60.0), 1);
         let solved = run(&at(&fresh, 60.0), 1);
         assert_eq!(reused.weights, solved.weights);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_animation_shows_each_frame_at_its_own_end_of_the_tilt() {
+        let preset = reference_preset();
+        let shared = design::shared_codebook(0.1333);
+        let dir = std::env::temp_dir().join(format!("holo-animation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A bar on the left, then a bar on the right.
+        let bar = |left: bool| image::GrayImage::from_fn(32, 32, |x, _| image::Luma([if (x < 16) == left { 255 } else { 0 }]));
+        let (a, b) = (dir.join("a.png"), dir.join("b.png"));
+        bar(true).save(&a).unwrap();
+        bar(false).save(&b).unwrap();
+        let across = 2.0 * preset.outer_radius_mm;
+        let animation = SceneImage {
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None,
+            frames: vec![b.to_string_lossy().into()], tilt_deg: 0.0,
+            layer: crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
+        };
+        let sc = Scene::of(vec![pos("0", 0.0, 30.0).holding(vec![Item::Picture(animation)])]);
+        let opts = Options { grid: 128, ..Default::default() };
+        let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
+        assert!(sol.flat.pictures.is_empty(), "an animation is not carved flat");
+        // Left and right halves of the bar's box, at each end of the sweep.
+        let halves = |t: f64| {
+            let (e, l) = transform_pose(&opts, LAMP_MM, DEFAULT_TRANSFORM_TILT_DEG, t, 0.0);
+            let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, 128, false);
+            let (mut left, mut right) = (0.0, 0.0);
+            for iy in 0..16 {
+                for ix in 0..32 {
+                    let (x, y) = (-13.0 + 26.0 * ix as f64 / 31.0, -52.0 + 24.0 * iy as f64 / 15.0);
+                    let (u, v) = (((x / across + 0.5) * 128.0) as usize, ((y / across + 0.5) * 128.0) as usize);
+                    let l = super::super::lightfield::luma(px[v.min(127) * 128 + u.min(127)]) as f64;
+                    if x < -1.0 { left += l } else if x > 1.0 { right += l }
+                }
+            }
+            (left, right)
+        };
+        let (l0, r0) = halves(0.0);
+        let (l1, r1) = halves(1.0);
+        assert!(l0 > 1.5 * r0, "first frame at one end: left {l0:.2}, right {r0:.2}");
+        assert!(r1 > 1.5 * l1, "last frame at the other: left {l1:.2}, right {r1:.2}");
+        // A spinning position solves no animation: it carves the first frame as a still.
+        let mut spinning = sc.clone();
+        spinning.positions[0].spin = true;
+        let still = solve(&spinning, &opts, &shared.0, &shared.1, &preset).unwrap();
+        assert_eq!(still.flat.pictures.len(), 1, "carved flat, not dropped");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1141,7 +1267,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let model = star(0.0, 41.0);
         let picture = SceneImage {
-            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None,
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 30.0 / across, ..crate::artwork::Layer::plain() },
         };
         let shared = design::shared_codebook(0.1333);
@@ -1232,6 +1358,8 @@ mod tests {
             height: 16,
                         colour: true,
             exposure: None,
+            frames: vec![],
+            tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1279,6 +1407,8 @@ mod tests {
             height: 16,
             colour: true,
             exposure: None,
+            frames: vec![],
+            tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1453,6 +1583,8 @@ mod tests {
             height: 16,
                         colour,
             exposure: None,
+            frames: vec![],
+            tilt_deg: 0.0,
             layer: crate::artwork::Layer {
                 path: path.to_string_lossy().into(),
                 x: 41.0 / across,
@@ -1515,6 +1647,8 @@ mod tests {
             height: 16,
                         colour: true,
             exposure,
+            frames: vec![],
+            tilt_deg: 0.0,
             layer: crate::artwork::Layer {
                 path: rgbw_path.to_string_lossy().into(),
                 x: 41.0 / across,

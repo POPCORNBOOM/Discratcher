@@ -198,8 +198,18 @@ export interface HoloPosition {
  * A picture placed as on the carve page in its position's own frame: upright with the position at
  * the top (`disc_core::holo::model3d::SceneImage`).
  */
-/** `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`. */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number }
+/**
+ * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
+ * `frames`: the frames after its own picture; with any it is a grey tilt animation, each frame
+ * shown in turn as the disc tilts across `tiltDeg` either way (absent or 0 takes the default).
+ */
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: string[]; tiltDeg?: number }
+
+/** Frames an animation can hold: one for each pose the solve tilts through (`turntable::TRANSFORM_VIEWS`). */
+export const MAX_ANIMATION_FRAMES = 40
+
+/** The picture's frames in order, its own first. */
+export const framesOf = (i: HoloImage): string[] => [i.path, ...(i.frames ?? [])]
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -300,7 +310,7 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return { ...i }
+  if (i.kind === 'picture') return i.frames ? { ...i, frames: [...i.frames] } : { ...i }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -562,11 +572,14 @@ function asPicture(item: unknown): HoloImage | null {
   // Which position holds it is where it is listed, no longer a field of its own.
   const { positionId: _, ...l } = read
   const raw = item as Record<string, unknown>
+  const frames = Array.isArray(raw.frames) ? raw.frames.filter((f): f is string => typeof f === 'string' && f.length > 0) : []
   return {
     ...l,
     kind: 'picture',
     colour: !!raw.colour,
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
+    ...(frames.length ? { frames } : {}),
+    ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
   }
 }
 

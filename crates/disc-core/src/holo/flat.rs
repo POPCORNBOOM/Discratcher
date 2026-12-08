@@ -70,12 +70,37 @@ impl Picture {
     }
 }
 
+/// What one frame of an animation asks of each cell of an `n` by `n` grid over the disc, turned
+/// with its position by `phi_rad`: the share of light bytes a flat picture would carve there
+/// (`carver::tone_run` writes grey / 255), and nothing where the frame leaves the disc bare.
+/// Read afresh rather than kept: an animation has many frames, and its solve is kept instead.
+pub fn frame_targets(layer: &Layer, phi_rad: f64, n: usize, preset: &DiscGeometryPreset) -> Result<Vec<f32>, String> {
+    let picture = Composition::load(std::slice::from_ref(layer), Some(1024))?;
+    let across = 2.0 * preset.outer_radius_mm;
+    Ok((0..n * n)
+        .map(|c| {
+            let x = ((c % n) as f64 + 0.5) / n as f64 - 0.5;
+            let y = ((c / n) as f64 + 0.5) / n as f64 - 0.5;
+            if !on_ring(x * across, y * across, preset) {
+                return 0.0;
+            }
+            let [lx, ly, _] = turn([x, y, 0.0], -phi_rad);
+            picture.sample_covered(lx, ly).map_or(0.0, |g| g / 255.0)
+        })
+        .collect())
+}
+
 /// Every position's pictures, read with their long edge cut to `max_edge` when given.
 pub fn pictures(positions: &[Position], max_edge: Option<u32>) -> Result<Vec<Picture>, String> {
     let mut out = vec![];
     for (at, pos) in positions.iter().enumerate() {
         for (rank, it) in pos.items.iter().enumerate() {
+            // An animation is solved with the models (`turntable`), not carved flat; on a
+            // spinning position, which solves no animation, it is carved as its first frame.
             if let Item::Picture(p) = it {
+                if p.animated() && !pos.spin {
+                    continue;
+                }
                 let picture = composition(std::slice::from_ref(&p.layer), max_edge)?;
                 out.push(Picture { id: p.id.clone(), at, rank, phi_rad: pos.phi_deg.to_radians(), colour: p.colour, exposure: p.exposure, picture });
             }
@@ -342,7 +367,7 @@ mod tests {
     }
 
     fn image(path: &str) -> SceneImage {
-        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
+        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
     }
 
     fn solve(scene: &Scene) -> turntable::Solution {
