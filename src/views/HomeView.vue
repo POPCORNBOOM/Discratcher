@@ -11,12 +11,12 @@
         <UiButton size="lg" :icon="mdiProgressPencil" @click="s.view = 'holo'">{{ t('home.create') }}</UiButton>
       </div>
     </div>
-    <dl class="specs mono">
-      <div><dt>{{ t('home.pitch') }}</dt><dd>0.74 µm</dd></div>
-      <div><dt>{{ t('home.sectors') }}</dt><dd>2,295,104</dd></div>
-      <div><dt>{{ t('home.accuracy') }}</dt><dd>0.34°</dd></div>
-      <div v-if="s.preset?.stamperCode"><dt>{{ t('home.code') }}</dt><dd class="selectable">{{ s.preset.stamperCode }}</dd></div>
-      <div v-if="s.preset?.mediaId"><dt>{{ t('home.mid') }}</dt><dd class="selectable">{{ s.preset.mediaId }}</dd></div>
+    <dl v-if="s.preset" class="specs mono">
+      <div v-if="s.preset.basePitchUm > 0"><dt>{{ t('home.pitch') }}</dt><dd>{{ s.preset.basePitchUm.toFixed(3) }} µm</dd></div>
+      <div v-if="s.preset.totalSectors > 0"><dt>{{ t('home.sectors') }}</dt><dd>{{ s.preset.totalSectors.toLocaleString('en-US') }}</dd></div>
+      <div v-if="s.preset.rmsResidualDeg > 0"><dt>{{ t('home.accuracy') }}</dt><dd>{{ s.preset.rmsResidualDeg.toFixed(2) }}°</dd></div>
+      <div v-if="s.preset.stamperCode"><dt>{{ t('home.code') }}</dt><dd class="selectable">{{ s.preset.stamperCode }}</dd></div>
+      <div v-if="s.preset.mediaId"><dt>{{ t('home.mid') }}</dt><dd class="selectable">{{ s.preset.mediaId }}</dd></div>
     </dl>
   </section>
 </template>
