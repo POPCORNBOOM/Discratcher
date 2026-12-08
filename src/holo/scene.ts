@@ -223,6 +223,11 @@ export interface HoloScene {
   description?: string
   /** Files written in the inner ring (`data_area::DataArea`); absent when the disc is all picture. */
   data?: HoloDataArea
+  /**
+   * Solve and burn with the dead-zone carriers too (`model3d::Scene::dead_zone_carriers`): an
+   * experiment for colour near the dead diameter that changes the codebook for the whole design.
+   */
+  deadZoneCarriers?: boolean
 }
 
 export function sceneDiscSize(scene: Pick<HoloScene, 'discSizeCm'> | null | undefined): DiscSizeCm {
@@ -322,6 +327,7 @@ export function cloneScene(scene: HoloScene): HoloScene {
     ...(scene.distanceMm != null ? { distanceMm: scene.distanceMm } : {}),
     ...(scene.description ? { description: scene.description } : {}),
     ...(tidyData(scene.data) ? { data: tidyData(scene.data) } : {}),
+    ...(scene.deadZoneCarriers ? { deadZoneCarriers: true } : {}),
     positions: scene.positions.map((p) => ({ ...p, crops: p.crops.map((c) => cloneCrop(c)), items: p.items.map(cloneItem) })),
   }
 }
@@ -672,6 +678,7 @@ export function validateScene(raw: unknown): HoloScene {
     // A design from before the distance was saved was solved at the usual one.
     distanceMm: typeof rec.distanceMm === 'number' && Number.isFinite(rec.distanceMm) ? Math.round(Math.min(600, Math.max(150, rec.distanceMm))) : DEFAULT_DISTANCE_MM,
     ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
+    ...(rec.deadZoneCarriers === true ? { deadZoneCarriers: true } : {}),
     ...(asData(rec.data) ? { data: asData(rec.data) } : {}),
   }
 }

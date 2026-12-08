@@ -52,5 +52,10 @@ A hologram picture can be a tilt animation, its frames shown in turn as the
 disc tilts. The idea comes from whoiswei114514's pull request #112 and was
 reimplemented here on the solver transform models already use.
 
+An experimental switch adds codebook carriers below the low carriers, for
+colour near the dead diameter. The idea of carriers this low comes from
+whoiswei114514's pull request #112; the carriers here come from this project's
+own search.
+
 The source code of Discratcher and of these changes is available at
 https://github.com/POPCORNBOOM/Discratcher

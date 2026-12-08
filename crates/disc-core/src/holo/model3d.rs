@@ -715,13 +715,18 @@ pub struct Scene {
     /// Files written in the inner ring; the picture is carved outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<super::data_area::DataArea>,
+    /// Solve and burn with the dead-zone carriers too (`design::dead_zone_codebook`), an
+    /// experiment for colour near the dead diameter; it changes the codebook for everything the
+    /// design shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dead_zone_carriers: bool,
 }
 
 #[cfg(test)]
 impl Scene {
     /// `positions` and nothing else: the default lamp and eye.
     pub(crate) fn of(positions: Vec<Position>) -> Self {
-        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, data: None }
+        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, data: None, dead_zone_carriers: false }
     }
 
     /// `models` at one position, not turned.

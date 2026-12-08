@@ -408,6 +408,32 @@ pub fn shared_codebook(bit_um: f64) -> Arc<(Codebook, Responses)> {
     v
 }
 
+/// `shared_codebook` with the dead-zone carriers after it (`codebook::with_dead_zone_carriers`),
+/// on the same scale: every entry it shares with `shared_codebook` looks exactly as there.
+pub fn dead_zone_codebook(bit_um: f64) -> Arc<(Codebook, Responses)> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<(Codebook, Responses)>>>> = OnceLock::new();
+    let key = bit_um.to_bits();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = cache.lock().unwrap().get(&key) {
+        return v.clone();
+    }
+    let cb = codebook::with_dead_zone_carriers(&shared_codebook(bit_um).0);
+    let r = responses_with_ref_peak(&cb, swatch_codebook(bit_um).entries.len(), cb.bit_um, DEFAULT_SOURCE_BLUR, DEFAULT_SIGMA_R);
+    let v = Arc::new((cb, r));
+    cache.lock().unwrap().insert(key, v.clone());
+    v
+}
+
+/// The codebook a design is solved and burned with: `shared_codebook`, or with the dead-zone
+/// carriers when the design asks for them.
+pub fn codebook_for(scene: &super::model3d::Scene, bit_um: f64) -> Arc<(Codebook, Responses)> {
+    if scene.dead_zone_carriers {
+        dead_zone_codebook(bit_um)
+    } else {
+        shared_codebook(bit_um)
+    }
+}
+
 /// Light fractions the carve page's dithered bytes are simulated at, dark to light.
 pub const CARVE_LEVELS: usize = 9;
 
@@ -1916,5 +1942,26 @@ mod look {
             let px = render(&solved, &shared.1, &preset, &v, 400, 1.0);
             image::RgbaImage::from_raw(400, 400, px).unwrap().save(out.join(format!("view-{deg}.png"))).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod dead_zone_codebook_tests {
+    use super::*;
+
+    #[test]
+    fn the_dead_zone_codebook_adds_entries_and_changes_none() {
+        let (base, extended) = (shared_codebook(0.1333), dead_zone_codebook(0.1333));
+        let k = base.1.options;
+        let added = codebook::DEAD_ZONE_CARRIER_MOTIFS.len();
+        assert_eq!(extended.1.options, k + added);
+        assert_eq!(&extended.0.entries[..k - 1], &base.0.entries[..], "every entry keeps its place");
+        // Each shared entry looks the same: the scale comes from the swatch entries alone.
+        assert_eq!(&extended.1.rgb[..k - 1], &base.1.rgb[..k - 1]);
+        assert_eq!(extended.1.rgb.last(), base.1.rgb.last(), "plain data stays last and the same");
+        let still = crate::holo::model3d::Scene::of(vec![]);
+        assert_eq!(codebook_for(&still, 0.1333).1.options, k, "a design that does not ask keeps the shared codebook");
+        let asks = crate::holo::model3d::Scene { dead_zone_carriers: true, ..still };
+        assert_eq!(codebook_for(&asks, 0.1333).1.options, k + added);
     }
 }

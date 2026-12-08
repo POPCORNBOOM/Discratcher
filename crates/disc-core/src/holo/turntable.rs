@@ -855,7 +855,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
             })
             .collect();
         let p_opts = position_options(pos, g.mode, &opts);
-        let key = serde_json::to_string(&(pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset)).map_err(|e| e.to_string())?;
+        // The codebook's size too: a design can ask for more entries than the one before.
+        let key = serde_json::to_string(&(pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset, resp.options)).map_err(|e| e.to_string())?;
         let held = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key).map(|c| c.1.clone());
         let patch = match held {
             Some(p) => p,
@@ -965,7 +966,7 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
                     let look = spin_look(lamp);
                     let exposure = pic.exposure.unwrap_or(DEFAULT_PICTURE_EXPOSURE).max(0.0);
                     let Some(model3d::Item::Picture(image)) = pos.items.get(pic.rank) else { return Err("图片不在它的观察组里".into()) };
-                    let known = colour_cells(image, pos, lamp, &opts, fine, preset)?;
+                    let known = colour_cells(image, pos, lamp, &opts, fine, preset, k)?;
                     let mut held = known.lock().unwrap_or_else(|e| e.into_inner());
                     let missing: Vec<_> = cells.iter().filter(|c| !held.contains_key(&(fine_cell(c.0) as u32))).copied().collect();
                     drop(held);
@@ -1036,12 +1037,13 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
 /// crop, an order or another item changed leaves them as they are. Only what is solved is kept.
 type ColourCells = Arc<Mutex<HashMap<u32, Box<[(u16, f32)]>>>>;
 
-fn colour_cells(image: &model3d::SceneImage, pos: &Position, lamp: V3, opts: &Options, fine: usize, preset: &DiscGeometryPreset) -> Result<ColourCells, String> {
+#[allow(clippy::too_many_arguments)]
+fn colour_cells(image: &model3d::SceneImage, pos: &Position, lamp: V3, opts: &Options, fine: usize, preset: &DiscGeometryPreset, options: usize) -> Result<ColourCells, String> {
     const KEEP: usize = 4;
     static CACHE: Mutex<Vec<(String, ColourCells)>> = Mutex::new(Vec::new());
     let modified = std::fs::metadata(&image.layer.path).and_then(|m| m.modified()).ok();
     let same = model3d::SceneImage { id: String::new(), name: String::new(), ..image.clone() };
-    let key = serde_json::to_string(&(same, modified, pos.phi_deg, pos.spin, lamp, opts.distance_mm, fine, preset)).map_err(|e| e.to_string())?;
+    let key = serde_json::to_string(&(same, modified, pos.phi_deg, pos.spin, lamp, opts.distance_mm, fine, preset, options)).map_err(|e| e.to_string())?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(i) = cache.iter().position(|c| c.0 == key) {
         // Most recently used last, so the oldest goes first.

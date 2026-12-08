@@ -580,7 +580,7 @@ fn solved_scene(
             return Ok(v.clone());
         }
     }
-    let shared = design::shared_codebook(preset.channel_bit_length_nm * 1e-3);
+    let shared = design::codebook_for(scene, preset.channel_bit_length_nm * 1e-3);
     // The picture is solved outside the data ring. A file gone missing shows when burning,
     // not as a preview that stops working.
     let planned = data_plan(scene, preset, preset.image_sectors(None)).ok().flatten();
@@ -645,11 +645,17 @@ async fn holo_prepare(channel_bit_length_nm: f64) -> Result<(), String> {
     .await
 }
 
-/// What each sequence looks like by angle, for the page to draw on the graphics card.
+/// What each sequence looks like by angle, for the page to draw on the graphics card; with
+/// `dead_zone_carriers`, the codebook a design that asks for them is solved with.
 #[tauri::command]
-async fn holo_response_tables(preset: DiscGeometryPreset) -> Result<tauri::ipc::Response, String> {
+async fn holo_response_tables(preset: DiscGeometryPreset, dead_zone_carriers: Option<bool>) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        let shared = disc_core::holo::design::shared_codebook(preset.channel_bit_length_nm * 1e-3);
+        let bit_um = preset.channel_bit_length_nm * 1e-3;
+        let shared = if dead_zone_carriers.unwrap_or(false) {
+            disc_core::holo::design::dead_zone_codebook(bit_um)
+        } else {
+            disc_core::holo::design::shared_codebook(bit_um)
+        };
         let carve = disc_core::holo::design::carve_looks(preset.channel_bit_length_nm * 1e-3);
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::response_tables(&shared.1, &carve, preset.base_pitch_um)))
     })
@@ -679,7 +685,7 @@ async fn holo_build_scene_iso(
     blocking(move || {
         let image_sectors = preset.image_sectors(disc_image);
         let s = solved_scene(&scene, &options, &preset)?;
-        let shared = disc_core::holo::design::shared_codebook(preset.channel_bit_length_nm * 1e-3);
+        let shared = disc_core::holo::design::codebook_for(&scene, preset.channel_bit_length_nm * 1e-3);
         // Flat pictures at full size, as the carve page burns them.
         let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
         let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);

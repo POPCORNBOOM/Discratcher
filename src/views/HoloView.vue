@@ -295,6 +295,10 @@
                 <UiAdvanced :label="t('holo.toneEffects')">
                   <LayerLook :layer="editLayer" />
                 </UiAdvanced>
+                <UiAdvanced v-if="selectedImage.colour" :label="t('holo.deadZoneCarriers')">
+                  <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
+                  <p class="small muted">{{ t('holo.deadZoneCarriersHint') }}</p>
+                </UiAdvanced>
               </div>
             </template>
 
@@ -1579,6 +1583,13 @@ async function addFrames(img: HoloImage) {
   }
 }
 
+/** The experimental dead-zone carriers, for the whole design; off is left unsaved. */
+function setDeadZoneCarriers(on: boolean) {
+  pushHistory()
+  if (on) scene.value.deadZoneCarriers = true
+  else delete scene.value.deadZoneCarriers
+}
+
 /** Target brightness scale for the selected colour picture; the default is left unsaved. */
 function setSelectedImageExposure(v: number) {
   const next = Math.round(v * 20) / 20
@@ -2314,9 +2325,10 @@ async function solveScene() {
       }
       const request = { scene: cloneScene(scene.value), options: sceneOptions(), preset: previewPreset(s.preset, designSize.value) }
       previewBusy.value = true
-      const key = `${request.preset.id} ${request.preset.channelBitLengthNm} ${request.preset.basePitchUm}`
+      const deadZoneCarriers = !!request.scene.deadZoneCarriers
+      const key = `${request.preset.id} ${request.preset.channelBitLengthNm} ${request.preset.basePitchUm} ${deadZoneCarriers}`
       if (tablesFor !== key) {
-        tables.value = await call<ArrayBuffer>('holo_response_tables', { preset: request.preset })
+        tables.value = await call<ArrayBuffer>('holo_response_tables', { preset: request.preset, deadZoneCarriers })
         tablesFor = key
       }
       const began = performance.now()

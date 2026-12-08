@@ -541,7 +541,8 @@ pub const DARK_MOTIFS: &[&[u8]] = &[
 fn entry_from_motif(motif: &[u8], bit_um: f64) -> Entry {
     let bytes: Vec<u8> = (0..ENTRY_BYTES).map(|i| motif[i % motif.len()]).collect();
     let e = efm_plus::encode_after_sync(&bytes);
-    debug_assert!(e.choices.is_empty(), "periodic motif {motif:02X?} must be choice free");
+    // Checked in every build: an entry the drive could rewrite would burn something else.
+    assert!(e.choices.is_empty(), "periodic motif {motif:02X?} must be choice free");
     let (_, dsv_peak) = efm_plus::dsv(&efm_plus::nrzi(&e.codes));
     let p = band_power(&efm_plus::transitions(&e.codes[..CORE_BYTES]), bit_um);
     let total: f64 = p.iter().sum();
@@ -590,6 +591,32 @@ pub const LOW_CARRIER_MOTIFS: &[&[u8]] = &[
 /// Build the verified 91-byte sub-fundamental periodic choice-free entries for `bit_um`.
 pub fn low_carrier_entries(bit_um: f64) -> Vec<Entry> {
     LOW_CARRIER_MOTIFS.iter().map(|motif| entry_from_motif(motif, bit_um)).collect()
+}
+
+/// Below the low carriers, down to `0.15 /um` at `bit_um = 0.1333`: the strongest 1 to 3 byte
+/// choice-free cycles `search_periodic_carriers` finds for the low end of the
+/// `log_spaced_centres(0.15, 0.29, 6)` grid (index 0) and its middle (index 3). Near the dead
+/// diameter, where `|g_t|` is small, only frequencies this low send visible light to the eye,
+/// and the codebook has none there.
+///
+/// They are offered only when a design asks for them (`Scene::dead_zone_carriers`): on the colour
+/// bench at 3h they take design mean dE from 0.397 to 0.349 and white rel Y from 0.028 to 0.133,
+/// leaving 12h and 1h30 unchanged; how much of that a real disc shows is not yet measured, so
+/// the codebook every other design uses stays as it was.
+///
+/// Checked against a live rerun of the search by
+/// `dead_zone_carrier_motifs_match_periodic_search`.
+pub const DEAD_ZONE_CARRIER_MOTIFS: &[&[u8]] = &[
+    &[0x8E, 0x95, 0xF0], // ~0.15 /um (dsv 10)
+    &[0x8B, 0x8B, 0x7A], // ~0.22 /um (dsv 5)
+];
+
+/// The designer codebook `cb` with the dead-zone carriers after everything it has, so every
+/// entry it had keeps its place.
+pub fn with_dead_zone_carriers(cb: &Codebook) -> Codebook {
+    let mut entries = cb.entries.clone();
+    entries.extend(DEAD_ZONE_CARRIER_MOTIFS.iter().map(|motif| entry_from_motif(motif, cb.bit_um)));
+    Codebook { bit_um: cb.bit_um, entries }
 }
 
 /// Build the verified 91-byte dark periodic choice-free entries for `bit_um`.
@@ -1012,5 +1039,27 @@ mod tests {
             assert!(efm_plus::rll_ok(&enc81.codes), "low carrier {i} 81B RLL");
             assert!(f.purity > 0.35, "low carrier {i} purity {}", f.purity);
         }
+    }
+}
+
+#[cfg(test)]
+mod dead_zone_tests {
+    use super::*;
+
+    #[test]
+    fn dead_zone_carrier_motifs_match_periodic_search() {
+        let bit_um = 0.1333;
+        let grid = log_spaced_centres(0.15, 0.29, 6);
+        let found = search_periodic_carriers(&[grid[0], grid[3]], bit_um, HALF_BAND, DSV_SOFT);
+        for (motif, hit) in DEAD_ZONE_CARRIER_MOTIFS.iter().zip(found) {
+            let hit = hit.expect("the search finds a carrier");
+            let bytes: Vec<u8> = (0..ENTRY_BYTES).map(|i| motif[i % motif.len()]).collect();
+            assert_eq!(hit.bytes, bytes, "motif {motif:02X?}");
+            assert!(choice_free(&bytes) && hit.dsv_peak <= DSV_SOFT);
+        }
+        let base = Codebook { bit_um, entries: periodic_entries(bit_um) };
+        let extended = with_dead_zone_carriers(&base);
+        assert_eq!(&extended.entries[..base.entries.len()], &base.entries[..], "earlier entries keep their place");
+        assert_eq!(extended.entries.len(), base.entries.len() + DEAD_ZONE_CARRIER_MOTIFS.len());
     }
 }
