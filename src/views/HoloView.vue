@@ -2427,17 +2427,24 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
   }
 }, { immediate: true })
 
+/** Add the pictures picked, each an item of its own, in name order as if added one by one. */
 async function addImage() {
   if (imagesFull.value) return
-  const file = await pickImage()
-  if (!file) return
+  const files = (await pickImages()).sort(byName)
+  if (!files.length) return
+  if (positionImages.value.length + files.length > MAX_LAYERS) {
+    notifyError(t('carve.full'))
+    return
+  }
   try {
-    const a = await call<ArtworkAnalysis>('analyze_artwork', { imagePath: file })
-    pictures.value[file] = a
+    const read = await Promise.all(files.map((f) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: f })))
     pushHistory()
-    const l = makeLayer(file, a, positionImages.value.length === 0)
-    position.value.items.unshift({ ...l, invert: false, kind: 'picture', colour: true })
-    choosePicture(l.id)
+    files.forEach((f, k) => {
+      pictures.value[f] = read[k]
+      const l = makeLayer(f, read[k], positionImages.value.length === 0)
+      position.value.items.unshift({ ...l, invert: false, kind: 'picture', colour: true })
+      choosePicture(l.id)
+    })
     openPositionPart('contents')
     tab.value = 'edit'
   } catch (e) {
