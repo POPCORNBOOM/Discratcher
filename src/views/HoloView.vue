@@ -2425,16 +2425,17 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
   }
 }, { immediate: true })
 
-/** Add the pictures picked, each an item of its own, in name order as if added one by one. */
+/** Add the pictures picked, each an item of its own, in name order and all of one size: filling the disc when the position had none. */
 async function addImage() {
   const files = (await pickImages()).sort(byName)
   if (!files.length) return
   try {
     const read = await Promise.all(files.map((f) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: f })))
     pushHistory()
+    const fill = positionImages.value.length === 0
     files.forEach((f, k) => {
       pictures.value[f] = read[k]
-      const l = makeLayer(f, read[k], positionImages.value.length === 0)
+      const l = makeLayer(f, read[k], fill)
       position.value.items.unshift({ ...l, invert: false, kind: 'picture', colour: true })
       choosePicture(l.id)
     })
