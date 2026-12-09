@@ -482,7 +482,7 @@
                     :data-tooltip="entry.item.visible ? t('holo.hide') : t('holo.show')"
                     @click.stop="toggleVisibility(entry.item.id, rowGroup(entry.item.id))"
                   />
-                  <UiButton icon-only variant="ghost" :icon="mdiContentCopy" :aria-label="t('carve.duplicate')" :data-tooltip="t('carve.duplicate')" :disabled="entry.kind === 'picture' && imagesFull" @click.stop="duplicateItems(rowGroup(entry.item.id))" />
+                  <UiButton icon-only variant="ghost" :icon="mdiContentCopy" :aria-label="t('carve.duplicate')" :data-tooltip="t('carve.duplicate')" @click.stop="duplicateItems(rowGroup(entry.item.id))" />
                   <UiButton
                     icon-only
                     variant="ghost"
@@ -530,7 +530,7 @@
                 <span class="title">{{ t('holo.addModel') }}</span>
                 <span class="formats small muted">OBJ / GLB / glTF</span>
               </button>
-              <button type="button" class="half picture" :disabled="imagesFull || !!s.job" :data-tooltip-disabled="imagesFull ? t('carve.full') : undefined" @click="addImage">
+              <button type="button" class="half picture" :disabled="!!s.job" @click="addImage">
                 <UiIcon :path="mdiImagePlusOutline" :size="24" />
                 <span class="title">{{ t('holo.addImage') }}</span>
                 <span class="formats small muted">PNG / JPG / WebP</span>
@@ -1326,7 +1326,6 @@ import type { ArtworkAnalysis, DiscGeometryPreset, Layer } from '../types'
 import { copyLayer, makeLayer, resetPlacement } from '../layers'
 import { placedGroup, useListDrag } from '../holo/listDrag'
 import { copyFrames, followLook, followPlace, frameRows, layerOf, lookOf as frameLook, placeOf, setFrames } from '../holo/animation'
-import { MAX_LAYERS } from '../discRenderer'
 import { deleteUserLamp, saveUserLamp, userLamps } from '../holo/userLamps'
 import { lampPresetOf } from '../holo/lampMatch'
 import { submissionUrl } from '../holo/community'
@@ -2377,7 +2376,6 @@ function carveTone() {
 
 // ---- Pictures ----
 const positionImages = computed(() => position.value.items.filter(isPicture))
-const imagesFull = computed(() => positionImages.value.length >= MAX_LAYERS)
 const selectedImageId = ref<string | null>(null)
 /** The frame of the selected animation picked in its list, or null for the whole animation. */
 const selectedFrame = ref<number | null>(null)
@@ -2429,13 +2427,8 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
 
 /** Add the pictures picked, each an item of its own, in name order as if added one by one. */
 async function addImage() {
-  if (imagesFull.value) return
   const files = (await pickImages()).sort(byName)
   if (!files.length) return
-  if (positionImages.value.length + files.length > MAX_LAYERS) {
-    notifyError(t('carve.full'))
-    return
-  }
   try {
     const read = await Promise.all(files.map((f) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: f })))
     pushHistory()
@@ -2472,23 +2465,16 @@ function copyOfItem(item: HoloItem): HoloItem {
   }
 }
 
-/** Copy these models and pictures, each just above its own, as one step; the copies are then the ones picked. Pictures stop at the view group's limit. */
+/** Copy these models and pictures, each just above its own, as one step; the copies are then the ones picked. */
 function duplicateItems(ids: string[]) {
   const originals = ids.flatMap((id) => {
     const q = positionOf(scene.value, id)
     const item = q?.items.find((i) => i.id === id)
     return q && item ? [{ q, item }] : []
   })
-  const room = new Map<HoloPosition, number>()
-  const fits = (q: HoloPosition) => {
-    const left = room.get(q) ?? MAX_LAYERS - q.items.filter(isPicture).length
-    room.set(q, left - 1)
-    return left > 0
-  }
-  const doable = originals.filter(({ q, item }) => !isPicture(item) || fits(q))
-  if (!doable.length) return
+  if (!originals.length) return
   pushHistory()
-  const copies = doable.map(({ q, item }) => {
+  const copies = originals.map(({ q, item }) => {
     const copy = copyOfItem(item)
     q.items.splice(q.items.indexOf(item), 0, copy)
     return copy

@@ -222,7 +222,8 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
       e.img = img
       e.across = across
       placeEntry(e, img, across)
-      e.mesh.renderOrder = 2 + order
+      // Kept under the outline and handles (49 up); pictures that tie go by their height, set above.
+      e.mesh.renderOrder = Math.min(48, 2 + order)
       e.mesh.visible = !!e.texture && (!st.only || st.only === img.id)
       e.outline.visible = img.id === st.selectedId && !img.repeat
       const crop = st.cropFor(img.positionId)
