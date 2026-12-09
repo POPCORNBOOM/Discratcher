@@ -762,8 +762,8 @@ impl Scene {
             p.items
                 .iter()
                 .flat_map(|i| match i {
-                    Item::Model(o) => std::iter::once(&o.path).chain(&[][..]),
-                    Item::Picture(pic) => std::iter::once(&pic.layer.path).chain(&pic.frames[..]),
+                    Item::Model(o) => std::iter::once(&o.path).chain(Box::new(std::iter::empty()) as Box<dyn Iterator<Item = &String>>),
+                    Item::Picture(pic) => std::iter::once(&pic.layer.path).chain(Box::new(pic.frames.iter().map(|f| &f.layer.path)) as Box<dyn Iterator<Item = &String>>),
                 })
                 .map(String::as_str)
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
@@ -776,8 +776,8 @@ impl Scene {
             p.items
                 .iter_mut()
                 .flat_map(|i| match i {
-                    Item::Model(o) => std::iter::once(&mut o.path).chain(&mut [][..]),
-                    Item::Picture(pic) => std::iter::once(&mut pic.layer.path).chain(&mut pic.frames[..]),
+                    Item::Model(o) => std::iter::once(&mut o.path).chain(Box::new(std::iter::empty()) as Box<dyn Iterator<Item = &mut String>>),
+                    Item::Picture(pic) => std::iter::once(&mut pic.layer.path).chain(Box::new(pic.frames.iter_mut().map(|f| &mut f.layer.path)) as Box<dyn Iterator<Item = &mut String>>),
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })
@@ -804,11 +804,12 @@ pub struct SceneImage {
     /// `turntable::DEFAULT_PICTURE_EXPOSURE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f64>,
-    /// The frames after the layer's own picture, in order. With any, the picture is a tilt
-    /// animation solved as a transform model is: tilting the disc across its sweep shows each
-    /// frame in turn, the layer's own first. Grey only; `colour` is not used.
+    /// The frames after the layer's own picture, in order, each placed and toned on its own.
+    /// With any, the picture is a tilt animation solved as a transform model is: tilting the
+    /// disc across its sweep shows each frame in turn, the layer's own first. Grey only;
+    /// `colour` is not used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub frames: Vec<String>,
+    pub frames: Vec<Frame>,
     /// How far the disc tilts either way across an animation, degrees; 0 takes the default.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tilt_deg: f64,
@@ -826,10 +827,27 @@ impl SceneImage {
         !self.frames.is_empty()
     }
 
-    /// Every frame in order: the layer's own picture, then the rest.
-    pub fn all_frames(&self) -> impl Iterator<Item = &String> {
-        std::iter::once(&self.layer.path).chain(&self.frames)
+    /// Every frame in order: the layer's own, then the rest.
+    pub fn all_frames(&self) -> impl Iterator<Item = &crate::artwork::Layer> {
+        std::iter::once(&self.layer).chain(self.frames.iter().map(|f| &f.layer))
     }
+}
+
+/// One frame of an animation after its first: a picture of its own, placed and toned on its own.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// The picture's own pixel size.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(flatten)]
+    pub layer: crate::artwork::Layer,
 }
 
 /// Optional viewing / lamp parameters when composing a 3D `Scene` into hologram target views.

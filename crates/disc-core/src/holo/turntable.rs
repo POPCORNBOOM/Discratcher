@@ -561,7 +561,7 @@ fn solve_animation(image: &model3d::SceneImage, pos: &Position, lamp_mm: V3, opt
     let angle = pos.phi_deg.to_radians();
     let frames: Vec<Vec<f32>> = image
         .all_frames()
-        .map(|path| flat::frame_targets(&crate::artwork::Layer { path: path.clone(), ..image.layer.clone() }, angle, opts.grid, preset))
+        .map(|layer| flat::frame_targets(layer, angle, opts.grid, preset))
         .collect::<Result<_, _>>()?;
     let m = frames.len();
     let sharp: Vec<&[f32]> = (0..TRANSFORM_VIEWS).map(|v| frames[(v * m / TRANSFORM_VIEWS).min(m - 1)].as_slice()).collect();
@@ -875,7 +875,7 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
     let mut animation_patches = Vec::with_capacity(animations.len());
     for a in &animations {
         let pos = &positions[a.at];
-        let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect();
+        let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(&f.path).and_then(|m| m.modified()).ok()).collect();
         let same = model3d::SceneImage { id: String::new(), name: String::new(), ..a.image.clone() };
         let p_opts = position_options(pos, model3d::Mode::Transform, &opts);
         let key = serde_json::to_string(&("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset)).map_err(|e| e.to_string())?;
@@ -1163,9 +1163,12 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let animation = SceneImage {
             id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None,
-            frames: vec![b.to_string_lossy().into()], tilt_deg: 0.0,
+            frames: vec![], tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
+        let mut animation = animation;
+        let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..animation.layer.clone() };
+        animation.frames = vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }];
         let sc = Scene::of(vec![pos("0", 0.0, 30.0).holding(vec![Item::Picture(animation)])]);
         let opts = Options { grid: 128, ..Default::default() };
         let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
@@ -1194,6 +1197,50 @@ mod tests {
         spinning.positions[0].spin = true;
         let still = solve(&spinning, &opts, &shared.0, &shared.1, &preset).unwrap();
         assert_eq!(still.flat.pictures.len(), 1, "carved flat, not dropped");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_animation_frame_shows_where_it_is_placed_on_its_own() {
+        let preset = reference_preset();
+        let shared = design::shared_codebook(0.1333);
+        let dir = std::env::temp_dir().join(format!("holo-frame-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let white = dir.join("w.png");
+        image::GrayImage::from_pixel(16, 16, image::Luma([255])).save(&white).unwrap();
+        let across = 2.0 * preset.outer_radius_mm;
+        // The same square twice, the second frame moved 26 mm to the right on its own.
+        let first = crate::artwork::Layer { path: white.to_string_lossy().into(), x: -13.0 / across, y: -40.0 / across, size: 16.0 / across, ..crate::artwork::Layer::plain() };
+        let second = crate::artwork::Layer { x: 13.0 / across, ..first.clone() };
+        let animation = SceneImage {
+            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, tilt_deg: 0.0,
+            frames: vec![model3d::Frame { id: "f".into(), name: "w".into(), width: 16, height: 16, layer: second }],
+            layer: first,
+        };
+        let sc = Scene::of(vec![pos("0", 0.0, 30.0).holding(vec![Item::Picture(animation)])]);
+        let opts = Options { grid: 128, ..Default::default() };
+        let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
+        // Light in the 12 mm boxes round each frame's centre.
+        let boxes = |t: f64| {
+            let (e, l) = transform_pose(&opts, LAMP_MM, DEFAULT_TRANSFORM_TILT_DEG, t, 0.0);
+            let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, 128, false);
+            let light = |cx: f64| {
+                let mut sum = 0.0;
+                for iy in 0..12 {
+                    for ix in 0..12 {
+                        let (x, y) = (cx - 6.0 + ix as f64, -46.0 + iy as f64);
+                        let (u, v) = (((x / across + 0.5) * 128.0) as usize, ((y / across + 0.5) * 128.0) as usize);
+                        sum += super::super::lightfield::luma(px[v.min(127) * 128 + u.min(127)]) as f64;
+                    }
+                }
+                sum
+            };
+            (light(-13.0), light(13.0))
+        };
+        let (a0, b0) = boxes(0.0);
+        let (a1, b1) = boxes(1.0);
+        assert!(a0 > 1.5 * b0, "first frame in its own place at one end: {a0:.2} against {b0:.2}");
+        assert!(b1 > 1.5 * a1, "second frame in its own place at the other: {b1:.2} against {a1:.2}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

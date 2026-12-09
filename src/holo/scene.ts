@@ -200,16 +200,17 @@ export interface HoloPosition {
  */
 /**
  * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
- * `frames`: the frames after its own picture; with any it is a grey tilt animation, each frame
- * shown in turn as the disc tilts across `tiltDeg` either way (absent or 0 takes the default).
+ * `frames`: the frames after its own picture, each placed and toned on its own; with any it is a
+ * grey tilt animation, each frame shown in turn as the disc tilts across `tiltDeg` either way
+ * (absent or 0 takes the default). `frameId`: the editor's id for its own frame's row, dropped when saved (`SceneImage` has none).
  */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: string[]; tiltDeg?: number }
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: Layer[]; tiltDeg?: number; frameId?: string }
 
 /** Frames an animation can hold: one for each pose the solve tilts through (`turntable::TRANSFORM_VIEWS`). */
 export const MAX_ANIMATION_FRAMES = 40
 
-/** The picture's frames in order, its own first. */
-export const framesOf = (i: HoloImage): string[] => [i.path, ...(i.frames ?? [])]
+/** The picture's frames in order, its own layer first. */
+export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -310,7 +311,7 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return i.frames ? { ...i, frames: [...i.frames] } : { ...i }
+  if (i.kind === 'picture') return i.frames ? { ...i, frames: i.frames.map((f) => ({ ...f })) } : { ...i }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -572,7 +573,8 @@ function asPicture(item: unknown): HoloImage | null {
   // Which position holds it is where it is listed, no longer a field of its own.
   const { positionId: _, ...l } = read
   const raw = item as Record<string, unknown>
-  const frames = Array.isArray(raw.frames) ? raw.frames.filter((f): f is string => typeof f === 'string' && f.length > 0) : []
+  // Each frame is a picture of its own, placed and toned on its own.
+  const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
   return {
     ...l,
     kind: 'picture',

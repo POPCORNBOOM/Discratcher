@@ -113,7 +113,12 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
         if let Some(p) = item.get_mut("path") {
             absolute(p);
         }
-        item.get_mut("frames").and_then(|f| f.as_array_mut()).into_iter().flatten().for_each(absolute);
+        // A frame is placed on its own, so it carries its own path.
+        for f in item.get_mut("frames").and_then(|f| f.as_array_mut()).into_iter().flatten() {
+            if let Some(p) = f.get_mut("path") {
+                absolute(p);
+            }
+        }
     };
     // Before version 3 the models and pictures were listed beside the positions.
     for list in ["objects", "images"] {
@@ -621,7 +626,8 @@ mod tests {
         let frame = |f: &str| outside.join(f).to_string_lossy().into_owned();
         let mut s = scene(BUILTIN_SAMPLE_PATH, &frame("f1.png"));
         let Item::Picture(p) = &mut s.positions[1].items[0] else { unreachable!() };
-        p.frames = vec![frame("f2.png"), frame("f3.png")];
+        let own = |f: &str| crate::holo::model3d::Frame { id: f.into(), name: f.into(), width: 4, height: 4, layer: crate::artwork::Layer { path: frame(f), ..p.layer.clone() } };
+        p.frames = vec![own("f2.png"), own("f3.png")];
 
         let design = dir("frames-design");
         save(&design, &s).unwrap();
@@ -629,11 +635,13 @@ mod tests {
         let written: serde_json::Value = serde_json::from_slice(&std::fs::read(design.join(DESIGN_FILE)).unwrap()).unwrap();
         let item = &written["positions"][1]["items"][0];
         assert_eq!(item["path"], "assets/f1.png");
-        assert_eq!(item["frames"], serde_json::json!(["assets/f2.png", "assets/f3.png"]));
+        let paths: Vec<_> = item["frames"].as_array().unwrap().iter().map(|f| f["path"].clone()).collect();
+        assert_eq!(paths, [serde_json::json!("assets/f2.png"), serde_json::json!("assets/f3.png")]);
+        assert_eq!(item["frames"][0]["id"], "f2.png", "a frame keeps its own id");
 
         let (opened, _) = open(&design).unwrap();
         let frames = opened["positions"][1]["items"][0]["frames"].as_array().unwrap();
-        assert_eq!(std::fs::read(frames[1].as_str().unwrap()).unwrap(), [2u8]);
+        assert_eq!(std::fs::read(frames[1]["path"].as_str().unwrap()).unwrap(), [2u8]);
         for d in [outside, design] {
             std::fs::remove_dir_all(d).unwrap();
         }

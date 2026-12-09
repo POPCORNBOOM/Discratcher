@@ -28,7 +28,7 @@ export function placedGroup<T extends { id: string }>(list: T[], group: string[]
 }
 
 /**
- * `list` holds rows marked `data-drag-id`, and must be their offset parent. `ids` is the order now;
+ * `list` holds rows marked `data-drag-id` (or `attr`, for a list inside another's), and must be their offset parent. `ids` is the order now;
  * `group` names the rows that move with `id`, in list order (just `id` when it is not picked with
  * others); `place` sets the order to `placedGroup`'s. `begin` is called once a drag (or key) is about
  * to change the order, and `finish` once it is over, told whether the order did change: one step
@@ -41,11 +41,13 @@ export function useListDrag(opts: {
   place: (group: string[], id: string, to: number) => void
   begin: () => void
   finish: (changed: boolean) => void
+  attr?: string
 }): ListDrag {
+  const attr = opts.attr ?? 'data-drag-id'
   const dragging = ref<string[]>([])
   let drag: { id: string; group: string[]; pointer: number; y: number; grabY: number; order: string; moved: boolean } | null = null
   let dragged = false
-  const row = (id: string) => opts.list.value?.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(id)}"]`) ?? null
+  const row = (id: string) => opts.list.value?.querySelector<HTMLElement>(`[${attr}="${CSS.escape(id)}"]`) ?? null
   const groupOf = (id: string) => {
     const g = opts.group?.(id) ?? [id]
     return g.includes(id) ? g : [id]
@@ -53,7 +55,7 @@ export function useListDrag(opts: {
 
   /** Run `change` to the order, then glide every row from where it was seen to where it now is. */
   async function glide(change: () => void, after?: () => void) {
-    const rows = [...(opts.list.value?.querySelectorAll<HTMLElement>('[data-drag-id]') ?? [])]
+    const rows = [...(opts.list.value?.querySelectorAll<HTMLElement>(`[${attr}]`) ?? [])]
     const seen = new Map(rows.map((el) => [el, el.getBoundingClientRect().top]))
     change()
     await nextTick()
@@ -117,11 +119,11 @@ export function useListDrag(opts: {
     const mid = e.clientY - d.grabY + held.offsetHeight / 2
     let to = -1
     let best = Infinity
-    for (const el of list.querySelectorAll<HTMLElement>('[data-drag-id]')) {
+    for (const el of list.querySelectorAll<HTMLElement>(`[${attr}]`)) {
       const dist = Math.abs(mid - (top + el.offsetTop + el.offsetHeight / 2))
       if (dist < best) {
         best = dist
-        to = opts.ids().indexOf(el.dataset.dragId!)
+        to = opts.ids().indexOf(el.getAttribute(attr)!)
       }
     }
     if (to < 0 || to === opts.ids().indexOf(d.id)) return
