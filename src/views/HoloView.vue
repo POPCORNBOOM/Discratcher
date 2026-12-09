@@ -447,6 +447,7 @@
                 <img v-if="entry.kind === 'picture' && pictures[entry.item.path]" class="thumb" :src="pictures[entry.item.path].thumbnail" alt="" />
                 <span v-else class="thumb"><UiIcon :path="entry.kind === 'model' ? mdiCubeOutline : mdiImageOutline" :size="16" class="muted" /></span>
                 <span class="grow ellipsis" :data-tooltip="entry.item.name" data-tooltip-overflow>{{ entry.item.name }}</span>
+                <span v-if="entry.kind === 'picture' && entry.item.frames?.length" class="frames-tag small muted"><UiIcon :path="mdiFilmstrip" :size="14" />{{ framesOf(entry.item).length }}</span>
                 <span class="obj-tools">
                   <UiButton
                     v-if="entry.kind === 'model'"
@@ -469,8 +470,8 @@
                 </span>
               </div>
             </div>
-            <!-- Split by a slash through the middle: a model on the left, a picture on the right. Full
-                 height while the position is empty, a strip once it holds something. -->
+            <!-- Split by slashes: a model, a picture and an animation. A spinning position takes only
+                 pictures. Full height while the position is empty, a strip once it holds something. -->
             <div class="drop" :class="{ over: dropHover, single: position.spin, compact: position.items.length > 0 }">
               <button v-if="!position.spin" type="button" class="half model" :disabled="loadingMesh || !!s.job" @click="addModelFromPicker">
                 <UiIcon :path="mdiCubeOutline" :size="24" />
@@ -482,11 +483,47 @@
                 <span class="title">{{ t('holo.addImage') }}</span>
                 <span class="formats small muted">PNG / JPG / WebP</span>
               </button>
-              <svg v-if="!position.spin" class="slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="55" y1="0" x2="45" y2="100" /></svg>
+              <button v-if="!position.spin" type="button" class="half animation" :disabled="imagesFull || !!s.job" :data-tooltip-disabled="imagesFull ? t('carve.full') : undefined" @click="addAnimation">
+                <UiIcon :path="mdiFilmstrip" :size="24" />
+                <span class="title">{{ t('holo.addAnimation') }}</span>
+                <span class="formats small muted">{{ t('holo.addAnimationFormats') }}</span>
+              </button>
+              <svg v-if="!position.spin" class="slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="36" y1="0" x2="30" y2="100" /><line x1="70" y1="0" x2="64" y2="100" /></svg>
             </div>
 
             <template v-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
+              <section v-if="selectedAnimated" class="section">
+                <div class="title">{{ t('holo.animation') }}</div>
+                <div v-if="position.spin" class="notice warn">
+                  <UiIcon :path="mdiAlertOutline" />
+                  <div class="grow">{{ t('holo.animationSpin') }}</div>
+                </div>
+                <FrameStrip
+                  :frames="framesOf(selectedImage)"
+                  :thumbs="thumbnails"
+                  :labels="frameLabels"
+                  :current="position.spin ? -1 : frameIndexShown(selectedImage)"
+                  :max="MAX_ANIMATION_FRAMES"
+                  :disabled="!!s.job"
+                  @pick="showFrame"
+                  @remove="removeFrame"
+                  @move="moveFrame"
+                  @add="addFrames"
+                />
+                <p class="small muted">{{ t('holo.framesHint') }}</p>
+                <UiSlider
+                  :model-value="animationTilt(selectedImage)"
+                  :label="t('holo.tiltRange')"
+                  :min="1"
+                  :max="MAX_TRANSFORM_TILT_DEG"
+                  :step="0.5"
+                  :format="(x) => t('holo.tiltRangeWords', { n: x })"
+                  :ends="[t('holo.tiltLow'), t('holo.tiltHigh')]"
+                  @pointerdown="beginControlEdit"
+                  @update:model-value="setSelectedImageTilt"
+                />
+              </section>
               <UiSegmented
                 v-if="!selectedAnimated"
                 :model-value="selectedImage.colour ? 'colour' : 'mono'"
@@ -515,27 +552,6 @@
                 <LayerPlace :layer="selectedImage" @reset="resetImage" />
                 <UiAdvanced :label="t('holo.toneEffects')">
                   <LayerLook :layer="selectedImage" />
-                </UiAdvanced>
-                <UiAdvanced v-if="!position.spin" :label="t('holo.animation')">
-                  <template v-if="selectedAnimated">
-                    <div class="row">
-                      <span class="grow small muted">{{ t('holo.framesCount', { n: framesOf(selectedImage).length }) }}</span>
-                      <a class="action-link" role="button" tabindex="0" @click="clearFrames" @keydown.enter="clearFrames">{{ t('holo.framesClear') }}</a>
-                    </div>
-                    <UiSlider
-                      :model-value="animationTilt(selectedImage)"
-                      :label="t('holo.tiltRange')"
-                      :min="1"
-                      :max="MAX_TRANSFORM_TILT_DEG"
-                      :step="0.5"
-                      :format="(x) => t('holo.tiltRangeWords', { n: x })"
-                      :ends="[t('holo.tiltLow'), t('holo.tiltHigh')]"
-                      @pointerdown="beginControlEdit"
-                      @update:model-value="setSelectedImageTilt"
-                    />
-                  </template>
-                  <p v-else class="small muted">{{ t('holo.animationHint') }}</p>
-                  <UiButton variant="soft" :icon="mdiFilmstrip" :disabled="!!s.job" @click="addFrames">{{ t('holo.framesAdd') }}</UiButton>
                 </UiAdvanced>
               </div>
             </template>
@@ -1167,6 +1183,7 @@ import UiMenuButton, { type MenuItem } from '../components/UiMenuButton.vue'
 import UiIcon from '../components/UiIcon.vue'
 import UiAccordion from '../components/UiAccordion.vue'
 import UiSection from '../components/UiSection.vue'
+import FrameStrip from '../components/FrameStrip.vue'
 import LayerLook from '../components/LayerLook.vue'
 import LayerPlace from '../components/LayerPlace.vue'
 import UiSegmented from '../components/UiSegmented.vue'
@@ -1431,10 +1448,17 @@ const animationTilt = (i: HoloImage) => (i.tiltDeg && i.tiltDeg > 0 ? Math.min(M
  * The frame an animation shows at the preview's point of the sweep: the solve gives each of its
  * `TRANSFORM_VIEWS` poses frame `pose * frames / poses` (`turntable::solve_animation`).
  */
-function frameShown(i: HoloImage): string {
-  const frames = framesOf(i)
+function frameIndexShown(i: HoloImage): number {
+  const n = framesOf(i).length
   const pose = Math.round(previewT.value * (MAX_ANIMATION_FRAMES - 1))
-  return frames[Math.min(frames.length - 1, Math.floor((pose * frames.length) / MAX_ANIMATION_FRAMES))]
+  return Math.min(n - 1, Math.floor((pose * n) / MAX_ANIMATION_FRAMES))
+}
+const frameShown = (i: HoloImage) => framesOf(i)[frameIndexShown(i)]
+/** The middle pose of the ones that show frame `k` of `n`. */
+function framePose(k: number, n: number): number {
+  const first = Math.ceil((k * MAX_ANIMATION_FRAMES) / n)
+  const last = Math.ceil(((k + 1) * MAX_ANIMATION_FRAMES) / n) - 1
+  return Math.round((first + last) / 2)
 }
 const previewMode = computed(() => lookOf(position.value))
 const motionDraft = ref<string[]>([])
@@ -2339,7 +2363,8 @@ const isCropped = computed(() => hasActiveCrop(position.value))
 const pictures = ref<Record<string, ArtworkAnalysis>>({})
 const thumbnails = computed(() => Object.fromEntries(Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail])))
 const allImagePaths = computed(() => {
-  const paths = scenePictures.value.map((i) => i.path)
+  // Every frame of an animation, for its strip.
+  const paths = scenePictures.value.flatMap(framesOf)
   for (const i of drawnPictures.value) paths.push(i.path)
   for (const q of scene.value.positions) {
     for (const c of q.crops) {
@@ -2454,33 +2479,87 @@ function setSelectedImageColour(colour: boolean) {
 
 /** The selected picture is a tilt animation. */
 const selectedAnimated = computed(() => !!selectedImage.value?.frames?.length)
-
-/**
- * Turn the selected picture into a tilt animation, or add to one: the pictures picked follow its
- * own in name order (frame 2 before frame 10). An animation is grey, as a transform model is.
- */
-async function addFrames() {
+/** The tilt each of the selected animation's frames shows at. */
+const frameLabels = computed(() => {
+  const img = selectedImage.value
+  if (!img) return []
+  const n = framesOf(img).length
+  return Array.from({ length: n }, (_, k) => {
+    const d = Math.round(transformTiltDeg(animationTilt(img), framePose(k, n) / (MAX_ANIMATION_FRAMES - 1)))
+    return `${d > 0 ? '+' : ''}${d}°`
+  })
+})
+/** Show frame `k` of the selected animation: the preview tilts to it. */
+function showFrame(k: number) {
+  const img = selectedImage.value
+  if (img) previewT.value = framePose(k, framesOf(img).length) / (MAX_ANIMATION_FRAMES - 1)
+}
+/** Set the selected animation's frames; with one left it is a still picture again. */
+function setFrames(frames: string[]) {
+  const img = selectedImage.value
+  if (!img || !frames.length) return
+  pushHistory()
+  img.path = frames[0]
+  if (frames.length > 1) img.frames = frames.slice(1)
+  else {
+    delete img.frames
+    delete img.tiltDeg
+  }
+}
+function removeFrame(k: number) {
+  const img = selectedImage.value
+  if (img) setFrames(framesOf(img).filter((_, j) => j !== k))
+}
+function moveFrame(from: number, to: number) {
   const img = selectedImage.value
   if (!img) return
-  const picked = (await pickImages()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+  const frames = framesOf(img)
+  if (to < 0 || to >= frames.length || to === from) return
+  const [f] = frames.splice(from, 1)
+  frames.splice(to, 0, f)
+  setFrames(frames)
+}
+/** Name order, frame 2 before frame 10. */
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
+
+/** A tilt animation of the pictures picked, in name order; one picture alone is added as a picture. Grey, as a transform model is. */
+async function addAnimation() {
+  if (imagesFull.value) return
+  const picked = (await pickImages()).sort(byName)
   if (!picked.length) return
-  const frames = [...(img.frames ?? []), ...picked]
-  if (frames.length + 1 > MAX_ANIMATION_FRAMES) {
+  if (picked.length > MAX_ANIMATION_FRAMES) {
     notifyError(t('holo.framesTooMany', { n: MAX_ANIMATION_FRAMES }))
     return
   }
-  pushHistory()
-  img.frames = frames
-  img.colour = false
+  try {
+    const a = await call<ArtworkAnalysis>('analyze_artwork', { imagePath: picked[0] })
+    pictures.value[picked[0]] = a
+    pushHistory()
+    const l = makeLayer(picked[0], a, positionImages.value.length === 0)
+    const img: HoloImage = { ...l, invert: false, kind: 'picture', colour: picked.length === 1 }
+    if (picked.length > 1) img.frames = picked.slice(1)
+    position.value.items.unshift(img)
+    choosePicture(l.id)
+    openPositionPart('contents')
+    tab.value = 'edit'
+  } catch (e) {
+    notifyError(String(e))
+  }
 }
 
-/** Back to one picture, its own. */
-function clearFrames() {
+/** More frames after the selected animation's, in name order. */
+async function addFrames() {
   const img = selectedImage.value
-  if (!img?.frames) return
-  pushHistory()
-  delete img.frames
-  delete img.tiltDeg
+  if (!img) return
+  const picked = (await pickImages()).sort(byName)
+  if (!picked.length) return
+  const frames = [...framesOf(img), ...picked]
+  if (frames.length > MAX_ANIMATION_FRAMES) {
+    notifyError(t('holo.framesTooMany', { n: MAX_ANIMATION_FRAMES }))
+    return
+  }
+  setFrames(frames)
+  img.colour = false
 }
 
 function setSelectedImageTilt(deg: number) {
@@ -3837,14 +3916,16 @@ onBeforeUnmount(() => {
 .drop { position: relative; width: 100%; height: 148px; border: 1px dashed var(--oc-border-strong); border-radius: var(--oc-radius-control); background: var(--oc-bg-base); overflow: hidden; transition: height var(--oc-duration-layout) var(--oc-ease); }
 .drop.compact { height: 72px; }
 .drop.compact .formats { display: none; }
-.half .formats { white-space: nowrap; }
+.half .formats { text-align: center; }
 .drop.over { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
 .slash { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .slash line { stroke: var(--oc-border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .half { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--oc-space-2xs); border: 0; background: transparent; color: var(--oc-fg-default); }
-.half.model { padding-right: 56%; clip-path: polygon(0 0, 55% 0, 45% 100%, 0 100%); }
-.half.picture { padding-left: 56%; clip-path: polygon(55% 0, 100% 0, 100% 100%, 45% 100%); }
-.single .half.picture { padding-left: 0; clip-path: none; }
+.half.model { padding-right: 67%; clip-path: polygon(0 0, 36% 0, 30% 100%, 0 100%); }
+.half.picture { padding: 0 34%; clip-path: polygon(36% 0, 70% 0, 64% 100%, 30% 100%); }
+.half.animation { padding-left: 67%; clip-path: polygon(70% 0, 100% 0, 100% 100%, 64% 100%); }
+.frames-tag { display: inline-flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
+.single .half.picture { padding: 0; clip-path: none; }
 .half:hover:not(:disabled) { background: var(--oc-bg-hover); }
 .half:disabled { opacity: var(--oc-opacity-disabled); }
 .crop-add-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--oc-space-2xs); }
