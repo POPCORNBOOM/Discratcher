@@ -1161,14 +1161,13 @@ mod tests {
         bar(true).save(&a).unwrap();
         bar(false).save(&b).unwrap();
         let across = 2.0 * preset.outer_radius_mm;
+        let first = crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
+        let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None,
-            frames: vec![], tilt_deg: 0.0,
-            layer: crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, tilt_deg: 0.0,
+            frames: vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }],
+            layer: first,
         };
-        let mut animation = animation;
-        let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..animation.layer.clone() };
-        animation.frames = vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }];
         let sc = Scene::of(vec![pos("0", 0.0, 30.0).holding(vec![Item::Picture(animation)])]);
         let opts = Options { grid: 128, ..Default::default() };
         let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();

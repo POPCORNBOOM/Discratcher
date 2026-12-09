@@ -443,10 +443,10 @@
                 @keydown.enter.prevent="pickItem(entry, $event)"
                 @keydown.space.prevent="pickItem(entry, $event)"
               >
-                <span class="thumb-wrap" :class="{ stack: entry.kind === 'picture' && entry.item.frames?.length }">
+                <span class="thumb-wrap" :class="{ stack: entry.kind === 'picture' && isAnimation(entry.item) }">
                   <img v-if="entry.kind === 'picture' && pictures[entry.item.path]" class="thumb" :src="pictures[entry.item.path].thumbnail" alt="" />
                   <span v-else class="thumb"><UiIcon :path="entry.kind === 'model' ? mdiCubeOutline : mdiImageOutline" :size="16" class="muted" /></span>
-                  <template v-if="entry.kind === 'picture' && entry.item.frames?.length">
+                  <template v-if="entry.kind === 'picture' && isAnimation(entry.item)">
                     <span class="count" aria-hidden="true">{{ framesOf(entry.item).length }}</span>
                     <button
                       type="button"
@@ -494,7 +494,7 @@
                 </span>
               </div>
               <!-- An animation's frames, its own first, each placed and toned on its own. -->
-              <div v-if="entry.kind === 'picture' && entry.item.frames?.length && expandedId === entry.item.id" :ref="(el) => (frameList = el as HTMLElement | null)" class="frame-list" role="group" :aria-label="t('holo.frames')">
+              <div v-if="entry.kind === 'picture' && isAnimation(entry.item) && expandedId === entry.item.id" :ref="(el) => (frameList = el as HTMLElement | null)" class="frame-list" role="group" :aria-label="t('holo.frames')">
                 <div
                   v-for="(f, k) in frameRows(entry.item)"
                   :key="f.id"
@@ -514,9 +514,9 @@
                   <img v-if="pictures[f.path]" class="thumb" :src="pictures[f.path].thumbnail" alt="" />
                   <span v-else class="thumb"><UiIcon :path="mdiImageOutline" :size="16" class="muted" /></span>
                   <span class="grow ellipsis">{{ t('holo.frameN', { n: k + 1 }) }}</span>
-                  <span v-if="!position.spin" class="small muted tabular">{{ frameLabels(entry.item)[k] }}</span>
+                  <span v-if="!position.spin" class="small muted tabular">{{ frameAngle(entry.item, k) }}</span>
                   <span class="obj-tools">
-                    <UiButton icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.frameRemove')" :data-tooltip="t('holo.frameRemove')" @click.stop="removeFrame(entry.item, k)" />
+                    <UiButton icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.frameRemove')" :data-tooltip="t('holo.frameRemove')" @click.stop="removeFrame(entry.item, f.id)" />
                   </span>
                 </div>
               </div>
@@ -540,7 +540,7 @@
 
             <template v-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
-              <section v-if="selectedAnimated" class="section">
+              <section v-if="isAnimation(selectedImage)" class="section">
                 <div class="title">{{ selectedFrame === null ? t('holo.animation') : t('holo.frameN', { n: selectedFrame + 1 }) }}</div>
                 <div v-if="position.spin" class="notice warn">
                   <UiIcon :path="mdiAlertOutline" />
@@ -563,13 +563,13 @@
                 </template>
               </section>
               <UiSegmented
-                v-if="!selectedAnimated"
+                v-if="!isAnimation(selectedImage)"
                 :model-value="selectedImage.colour ? 'colour' : 'mono'"
                 :options="pictureColourOptions"
                 @update:model-value="setSelectedImageColour($event === 'colour')"
               />
               <UiSlider
-                v-if="selectedImage.colour && !selectedAnimated"
+                v-if="selectedImage.colour"
                 :model-value="selectedImage.exposure ?? DEFAULT_PICTURE_EXPOSURE"
                 :label="t('holo.pictureExposure')"
                 :min="0.3"
@@ -1207,7 +1207,7 @@
 <script setup lang="ts">
 import { composeThumb, THUMB_DISC } from '../holo/designThumb'
 import { thanksScene } from '../holo/thanksDisc'
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiCircleOutline, mdiCircleSlice2, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiChevronDown, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiDotsHorizontal, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderAlertOutline, mdiFolderOpenOutline, mdiFolderOutline, mdiFolderSearchOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiGrid, mdiHarddisk, mdiImageFilterBlackWhite, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPentagonOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiChevronDown, mdiCircleOutline, mdiCircleSlice2, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiDotsHorizontal, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderAlertOutline, mdiFolderOpenOutline, mdiFolderOutline, mdiFolderSearchOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiGrid, mdiHarddisk, mdiImageFilterBlackWhite, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPentagonOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { call, on, defaultDesignLocation, pickDataSources, pickDesign, pickFolder, pickImage, pickImages, pickModel, pickSavePath, revealPath, openInBrowser, type RecentDesign } from '../api'
 import { discImageFor } from '../disc'
@@ -1300,8 +1300,6 @@ import {
   type HoloShapeCrop,
   allModels,
   allPictures,
-  framesOf,
-  MAX_ANIMATION_FRAMES,
   findModel,
   findPicture,
   placedModels,
@@ -1323,9 +1321,9 @@ import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } fro
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio } from '../stores/studio'
 import type { ArtworkAnalysis, DiscGeometryPreset, Layer } from '../types'
-import { copyLayer, makeLayer, resetPlacement } from '../layers'
+import { makeLayer, resetPlacement } from '../layers'
 import { placedGroup, useListDrag } from '../holo/listDrag'
-import { copyFrames, followLook, followPlace, frameRows, layerOf, lookOf as frameLook, placeOf, setFrames } from '../holo/animation'
+import { animationTilt, copyPicture, frameAt, frameRows, frameTilt, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
 import { deleteUserLamp, saveUserLamp, userLamps } from '../holo/userLamps'
 import { lampPresetOf } from '../holo/lampMatch'
 import { submissionUrl } from '../holo/community'
@@ -1412,7 +1410,7 @@ const drawnModels = computed(() => placedModels(scene.value))
 const drawnPictures = computed(() => {
   const spinning = new Set(scene.value.positions.filter((q) => q.spin).map((q) => q.id))
   // An animation shows the frame the preview is tilted to, placed and toned as that frame is.
-  return placedPictures(scene.value).map((i) => (i.frames?.length && !spinning.has(i.positionId) ? { ...i, ...layerOf(framesOf(i)[frameIndexShown(i)]), id: i.id } : i))
+  return placedPictures(scene.value).map((i) => (isAnimation(i) && !spinning.has(i.positionId) ? { ...i, ...frameDrawn(i), id: i.id } : i))
 })
 const positionObjects = computed(() => position.value.items.filter(isModel))
 /** Positions that want some of the same disc. */
@@ -1470,7 +1468,7 @@ const tiltOf = (o: HoloSceneObject) => (o.tiltDeg > 0 ? o.tiltDeg : DEFAULT_TRAN
  */
 function lookOf(q: HoloPosition): { mode: HoloMode; tiltDeg: number } {
   const mine = q.items.filter((o): o is HoloSceneObject => isModel(o) && o.visible)
-  const animations = q.spin ? [] : q.items.filter((i): i is HoloImage => isPicture(i) && !!i.frames?.length)
+  const animations = q.spin ? [] : q.items.filter((i): i is HoloImage => isPicture(i) && isAnimation(i))
   const model = mine.find((o) => o.id === selectedId.value)
   if (model) return { mode: model.mode, tiltDeg: tiltOf(model) }
   const animation = animations.find((i) => i.id === selectedImageId.value)
@@ -1480,24 +1478,10 @@ function lookOf(q: HoloPosition): { mode: HoloMode; tiltDeg: number } {
   if (animations.length) return { mode: 'transform', tiltDeg: animationTilt(animations[0]) }
   return { mode: 'real', tiltDeg: DEFAULT_TRANSFORM_TILT_DEG }
 }
-/** An animation's tilt either way, as a model's (`turntable::tilt_or_default`). */
-const animationTilt = (i: HoloImage) => (i.tiltDeg && i.tiltDeg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, i.tiltDeg) : DEFAULT_TRANSFORM_TILT_DEG)
-/**
- * The frame an animation shows at the preview's point of the sweep: the solve gives each of its
- * `TRANSFORM_VIEWS` poses frame `pose * frames / poses` (`turntable::solve_animation`).
- */
-function frameIndexShown(i: HoloImage): number {
-  const n = framesOf(i).length
-  // A frame picked in the list is the one shown, to be placed.
-  if (i.id === selectedImageId.value && selectedFrame.value !== null) return Math.min(n - 1, selectedFrame.value)
-  const pose = Math.round(previewT.value * (MAX_ANIMATION_FRAMES - 1))
-  return Math.min(n - 1, Math.floor((pose * n) / MAX_ANIMATION_FRAMES))
-}
-/** The middle pose of the ones that show frame `k` of `n`. */
-function framePose(k: number, n: number): number {
-  const first = Math.ceil((k * MAX_ANIMATION_FRAMES) / n)
-  const last = Math.ceil(((k + 1) * MAX_ANIMATION_FRAMES) / n) - 1
-  return Math.round((first + last) / 2)
+/** The frame of an animation that is drawn: the one picked in the list, to be placed, else the one the preview is tilted to. */
+function frameDrawn(i: HoloImage): Layer {
+  const frames = framesOf(i)
+  return frames[i.id === selectedImageId.value && selectedFrame.value !== null ? selectedFrame.value : frameAt(previewT.value, frames.length)]
 }
 const previewMode = computed(() => lookOf(position.value))
 const motionDraft = ref<string[]>([])
@@ -1796,7 +1780,7 @@ function chooseModel(id: string | null) {
 function choosePicture(id: string | null) {
   itemPicks.value = []
   selectedImageId.value = id
-  selectedFrame.value = null
+  selectedFrameId.value = null
   if (id) {
     selectedId.value = null
     selectedCropId.value = null
@@ -2377,9 +2361,16 @@ function carveTone() {
 // ---- Pictures ----
 const positionImages = computed(() => position.value.items.filter(isPicture))
 const selectedImageId = ref<string | null>(null)
-/** The frame of the selected animation picked in its list, or null for the whole animation. */
-const selectedFrame = ref<number | null>(null)
 const selectedImage = computed(() => positionImages.value.find((i) => i.id === selectedImageId.value) ?? null)
+/** The frame of the selected animation picked in its list. By id, so it stays picked as frames move, go and come back. */
+const selectedFrameId = ref<string | null>(null)
+/** Its place among the frames; null when the whole animation, or a still picture, is selected. */
+const selectedFrame = computed(() => {
+  const img = selectedImage.value
+  if (!img || !isAnimation(img)) return null
+  const k = frameRows(img).findIndex((f) => f.id === selectedFrameId.value)
+  return k < 0 ? null : k
+})
 watch(selectedImageId, (id) => { if (id) openPositionPart('contents') })
 /** With no model or picture picked, the zones for models and for colour pictures take turns. */
 const takingTurns = computed(() => !selectedImage.value && !selectedObj.value)
@@ -2395,7 +2386,7 @@ onBeforeUnmount(() => window.clearInterval(zoneTurnTimer))
 /** The disc's zones follow the selection: colour or crop-only for a picture, depth for a model,
  * and depth and colour in turn when neither is picked. */
 const zones = computed<ZoneKind>(() => {
-  if (selectedImage.value) return selectedImage.value.colour && !selectedAnimated.value ? 'colour' : 'crop'
+  if (selectedImage.value) return selectedImage.value.colour ? 'colour' : 'crop'
   if (selectedObj.value) return 'depth'
   return turnShowsColour.value ? 'colour' : 'depth'
 })
@@ -2404,9 +2395,7 @@ const isCropped = computed(() => hasActiveCrop(position.value))
 const pictures = ref<Record<string, ArtworkAnalysis>>({})
 const thumbnails = computed(() => Object.fromEntries(Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail])))
 const allImagePaths = computed(() => {
-  // Every frame of an animation, for its list.
   const paths = scenePictures.value.flatMap((i) => framesOf(i).map((f) => f.path))
-  for (const i of drawnPictures.value) paths.push(i.path)
   for (const q of scene.value.positions) {
     for (const c of q.crops) {
       if (c.kind === 'mask') paths.push(c.path)
@@ -2425,16 +2414,24 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
   }
 }, { immediate: true })
 
+/** Read these picture files, keeping their thumbnails. */
+async function readPictures(files: string[]): Promise<ArtworkAnalysis[]> {
+  const read = await Promise.all(files.map((f) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: f })))
+  files.forEach((f, k) => (pictures.value[f] = read[k]))
+  return read
+}
+/** Name order, frame 2 before frame 10. */
+const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
+
 /** Add the pictures picked, each an item of its own, in name order and all of one size: filling the disc when the position had none. */
 async function addImage() {
   const files = (await pickImages()).sort(byName)
   if (!files.length) return
   try {
-    const read = await Promise.all(files.map((f) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: f })))
+    const read = await readPictures(files)
     pushHistory()
     const fill = positionImages.value.length === 0
     files.forEach((f, k) => {
-      pictures.value[f] = read[k]
       const l = makeLayer(f, read[k], fill)
       position.value.items.unshift({ ...l, invert: false, kind: 'picture', colour: true })
       choosePicture(l.id)
@@ -2454,7 +2451,7 @@ function removeImage(id: string) {
 
 /** A copy of a model or a picture, nudged aside so it can be told apart. */
 function copyOfItem(item: HoloItem): HoloItem {
-  if (isPicture(item)) return item.frames ? { ...copyLayer(item), frames: copyFrames(item.frames) } : copyLayer(item)
+  if (isPicture(item)) return copyPicture(item)
   return {
     ...item,
     id: makeObjectId(),
@@ -2495,97 +2492,62 @@ function deleteItems(ids: string[]) {
 }
 
 function resetImage() {
-  const l = editLayer.value
-  if (!l) return
+  const img = selectedImage.value
+  if (!img) return
   pushHistory()
-  resetPlacement(l, positionImages.value[0] === selectedImage.value)
+  const layers = selectedFrame.value === null ? framesOf(img) : [framesOf(img)[selectedFrame.value]]
+  for (const l of layers) resetPlacement(l, positionImages.value[0] === img)
 }
 
-/**
- * While a whole animation is selected, its first frame's controls move, turn, grow, tone and
- * shape every frame alike; a frame picked in the list changes alone. Moving or dropping frames,
- * or undoing, is not a change to follow.
- */
-watch(
-  () => {
-    const i = selectedImage.value
-    if (!i?.frames?.length || selectedFrame.value !== null) return null
-    return { i, order: frameRows(i).map((f) => f.id).join(), place: placeOf(i), look: frameLook(i) }
-  },
-  (now, before) => {
-    if (!now || !before || now.i !== before.i || now.order !== before.order) return
-    if (JSON.stringify(now.place) !== JSON.stringify(before.place)) followPlace(now.i, before.place, now.place)
-    followLook(now.i, before.look, now.look)
-  },
-)
-
 function invertSelectedImage() {
-  if (!selectedImage.value) return
+  if (!editLayer.value) return
   pushHistory()
-  selectedImage.value.invert = true
+  editLayer.value.invert = true
 }
 
 function setSelectedImageColour(colour: boolean) {
-  const imgs = pickedPictures.value
+  // An animation picked with them stays grey.
+  const imgs = pickedPictures.value.filter((i) => !isAnimation(i))
   if (imgs.every((i) => i.colour === colour)) return
   pushHistory()
   for (const i of imgs) i.colour = colour
 }
 
-/** The selected picture is a tilt animation. */
-const selectedAnimated = computed(() => !!selectedImage.value?.frames?.length)
-/** What the place and tone controls change: the picked frame, else the picture itself. */
+/** What the place and tone controls change: the picked frame, the whole animation, or the picture. */
 const editLayer = computed<Layer | null>(() => {
   const img = selectedImage.value
-  if (!img) return null
-  return selectedFrame.value !== null && img.frames?.length ? framesOf(img)[selectedFrame.value] ?? img : img
+  if (!img || !isAnimation(img)) return img
+  return selectedFrame.value === null ? wholeOf(img) : framesOf(img)[selectedFrame.value]
 })
-/** The animation whose frames are listed under it. */
-const expandedId = ref<string | null>(null)
-const toggleFrames = (id: string) => (expandedId.value = expandedId.value === id ? null : id)
 
-/** The tilt each of an animation's frames shows at. */
-function frameLabels(img: HoloImage): string[] {
-  const n = framesOf(img).length
-  return Array.from({ length: n }, (_, k) => {
-    const d = Math.round(transformTiltDeg(animationTilt(img), framePose(k, n) / (MAX_ANIMATION_FRAMES - 1)))
-    return `${d > 0 ? '+' : ''}${d}°`
-  })
+// ---- An animation's frames, listed under it ----
+const expandedId = ref<string | null>(null)
+const expandedImage = computed(() => positionImages.value.find((i) => i.id === expandedId.value) ?? null)
+const toggleFrames = (id: string) => (expandedId.value = expandedId.value === id ? null : id)
+const frameAngle = (img: HoloImage, k: number) => {
+  const d = frameTilt(img, k)
+  return `${d > 0 ? '+' : ''}${d.toFixed(1)}°`
 }
-/** Pick frame `k` of an animation to place and tone it on its own; the preview tilts to it. */
+/** Pick a frame to place and tone it on its own; the preview tilts to it. */
 function pickFrame(img: HoloImage, k: number) {
   choosePicture(img.id)
-  selectedFrame.value = k
-  previewT.value = framePose(k, framesOf(img).length) / (MAX_ANIMATION_FRAMES - 1)
+  selectedFrameId.value = frameRows(img)[k].id
+  previewT.value = frameTime(k, framesOf(img).length)
 }
-function removeFrame(img: HoloImage, k: number) {
+function removeFrame(img: HoloImage, id: string) {
   pushHistory()
-  const rows = frameRows(img)
-  rows.splice(k, 1)
-  setFrames(img, rows)
-  if (img.id === selectedImageId.value && selectedFrame.value !== null) selectedFrame.value = img.frames?.length ? Math.min(selectedFrame.value, rows.length - 1) : null
+  setFrames(img, frameRows(img).filter((f) => f.id !== id))
 }
-/** The frames of the listed animation, moved by dragging their rows. */
 const frameList = ref<HTMLElement | null>(null)
-const expandedImage = computed(() => scenePictures.value.find((i) => i.id === expandedId.value) ?? null)
 const frameDrag = useListDrag({
   list: frameList,
   attr: 'data-frame-id',
   ids: () => (expandedImage.value ? frameRows(expandedImage.value).map((f) => f.id) : []),
   place: (group, id, to) => {
-    const img = expandedImage.value
-    if (!img) return
-    const rows = frameRows(img)
-    const picked = img.id === selectedImageId.value && selectedFrame.value !== null ? rows[selectedFrame.value]?.id : undefined
-    const next = placedGroup(rows, group, id, to)
-    setFrames(img, next)
-    if (picked) selectedFrame.value = next.findIndex((f) => f.id === picked)
+    if (expandedImage.value) setFrames(expandedImage.value, placedGroup(frameRows(expandedImage.value), group, id, to))
   },
   ...listDragHistory,
 })
-/** Name order, frame 2 before frame 10. */
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
-
 /**
  * Pictures picked to follow `img` as frames, in name order: a still picture becomes a tilt
  * animation, grey as a transform model is. Each new frame starts placed and toned as the last.
@@ -2593,20 +2555,16 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric
 async function addFrames(img: HoloImage) {
   const picked = (await pickImages()).sort(byName)
   if (!picked.length) return
-  if (framesOf(img).length + picked.length > MAX_ANIMATION_FRAMES) {
+  const rows = frameRows(img)
+  if (rows.length + picked.length > MAX_ANIMATION_FRAMES) {
     notifyError(t('holo.framesTooMany', { n: MAX_ANIMATION_FRAMES }))
     return
   }
   try {
-    const read = await Promise.all(picked.map((p) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: p })))
-    const last = layerOf(framesOf(img)[framesOf(img).length - 1])
-    const added = picked.map((p, k) => {
-      pictures.value[p] = read[k]
-      return { ...last, id: crypto.randomUUID(), path: p, name: fileName(p), width: read[k].width, height: read[k].height }
-    })
+    const read = await readPictures(picked)
+    const last = rows[rows.length - 1]
     pushHistory()
-    setFrames(img, [...frameRows(img), ...added])
-    img.colour = false
+    setFrames(img, [...rows, ...picked.map((path, k) => ({ ...last, id: crypto.randomUUID(), path, name: fileName(path), width: read[k].width, height: read[k].height }))])
     expandedId.value = img.id
   } catch (e) {
     notifyError(String(e))
@@ -2873,28 +2831,12 @@ function onTransformChange(payload: { id: string; positionMm: Vec3; rotationDeg:
 function onImageTransform(p: { id: string; x: number; y: number; size: number; stretchX: number; stretchY: number; rotationDeg: number }) {
   const img = scenePictures.value.find((i) => i.id === p.id)
   if (!img) return
-  const next = { x: p.x, y: p.y, size: p.size, stretchX: p.stretchX, stretchY: p.stretchY, rotationDeg: p.rotationDeg }
-  const spinning = scene.value.positions.find((q) => q.items.includes(img))?.spin
-  if (!img.frames?.length || spinning) return void Object.assign(img, next)
-  // An animation's handles are on the frame drawn: a frame picked in the list moves alone, else
-  // every frame moves as the drawn one did.
-  const k = frameIndexShown(img)
-  const drawn = framesOf(img)[k]
-  if (img.id === selectedImageId.value && selectedFrame.value !== null) return void Object.assign(drawn, next)
-  const before = placeOf(drawn)
-  const ratio = (a: number, b: number) => (a > 0 && b > 0 ? b / a : 1)
-  const first = placeOf(img)
-  const moved = {
-    x: first.x + next.x - before.x,
-    y: first.y + next.y - before.y,
-    rotationDeg: first.rotationDeg + next.rotationDeg - before.rotationDeg,
-    size: first.size * ratio(before.size, next.size),
-    stretchX: first.stretchX * ratio(before.stretchX, next.stretchX),
-    stretchY: first.stretchY * ratio(before.stretchY, next.stretchY),
-  }
-  Object.assign(img, moved)
-  // The watch above follows for the selected animation; any other follows here.
-  if (img.id !== selectedImageId.value) followPlace(img, first, moved)
+  // An animation's handles are on the frame drawn: picked in the list it moves alone, else all move with it.
+  const spinning = scene.value.positions.some((q) => q.spin && q.items.includes(img))
+  const drawn = isAnimation(img) && !spinning ? frameDrawn(img) : img
+  const alone = img.id === selectedImageId.value && selectedFrame.value !== null
+  const target = isAnimation(img) && !alone ? wholeOf(img, drawn) : drawn
+  Object.assign(target, { x: p.x, y: p.y, size: p.size, stretchX: p.stretchX, stretchY: p.stretchY, rotationDeg: p.rotationDeg })
 }
 
 
@@ -3598,12 +3540,13 @@ async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   const missingSet = new Set(missing)
   const positions = loaded.positions.map((q) => ({
     ...q,
-    // An animation loses only the frames that are gone, and is a still picture with none left.
-    items: q.items.filter((i) => !missingSet.has(i.path)).map((i) => {
-      if (!isPicture(i) || !i.frames?.some((f) => missingSet.has(f.path))) return i
-      const { frames, ...still } = i
-      const kept = frames.filter((f) => !missingSet.has(f.path))
-      return kept.length ? { ...still, frames: kept } : still
+    // An animation loses only the frames that are gone, be it the first.
+    items: q.items.filter((i) => {
+      if (!isPicture(i) || !isAnimation(i)) return !missingSet.has(i.path)
+      const rows = frameRows(i)
+      const kept = rows.filter((f) => !missingSet.has(f.path))
+      if (kept.length && kept.length < rows.length) setFrames(i, kept)
+      return kept.length > 0
     }),
     crops: q.crops.filter((c) => c.kind !== 'mask' || !missingSet.has(c.path)),
   }))
@@ -4009,7 +3952,7 @@ img.thumb { object-fit: cover; }
 /* An animation's thumbnail sits on the edges of the frames behind it, with their count on its corner. */
 .thumb-wrap { position: relative; flex: none; display: grid; }
 .thumb-wrap.stack .thumb { position: relative; box-shadow: 2px -2px 0 -1px var(--oc-bg-raised), 2px -2px 0 0 var(--oc-border-strong), 4px -4px 0 -1px var(--oc-bg-raised), 4px -4px 0 0 var(--oc-border-strong); }
-.thumb-wrap .count { position: absolute; top: -7px; right: -9px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--oc-accent); color: var(--oc-accent-fg); font-size: 10px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.thumb-wrap .count { position: absolute; z-index: 1; top: -7px; right: -9px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--oc-accent); color: var(--oc-accent-fg); font-size: 10px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .thumb-wrap .expand { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: var(--oc-bg-glass); color: var(--oc-fg-strong); cursor: pointer; opacity: 0; transition: opacity var(--oc-duration-quick) var(--oc-ease); }
 .thumb-wrap .expand :deep(svg) { transition: transform var(--oc-duration-quick) var(--oc-ease); }
 .thumb-wrap .expand.open :deep(svg) { transform: rotate(180deg); }

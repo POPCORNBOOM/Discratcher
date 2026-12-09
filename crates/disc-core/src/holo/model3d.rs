@@ -762,10 +762,9 @@ impl Scene {
             p.items
                 .iter()
                 .flat_map(|i| match i {
-                    Item::Model(o) => std::iter::once(&o.path).chain(Box::new(std::iter::empty()) as Box<dyn Iterator<Item = &String>>),
-                    Item::Picture(pic) => std::iter::once(&pic.layer.path).chain(Box::new(pic.frames.iter().map(|f| &f.layer.path)) as Box<dyn Iterator<Item = &String>>),
+                    Item::Model(o) => vec![o.path.as_str()],
+                    Item::Picture(pic) => pic.all_frames().map(|l| l.path.as_str()).collect(),
                 })
-                .map(String::as_str)
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
         })
     }
@@ -776,8 +775,8 @@ impl Scene {
             p.items
                 .iter_mut()
                 .flat_map(|i| match i {
-                    Item::Model(o) => std::iter::once(&mut o.path).chain(Box::new(std::iter::empty()) as Box<dyn Iterator<Item = &mut String>>),
-                    Item::Picture(pic) => std::iter::once(&mut pic.layer.path).chain(Box::new(pic.frames.iter_mut().map(|f| &mut f.layer.path)) as Box<dyn Iterator<Item = &mut String>>),
+                    Item::Model(o) => vec![&mut o.path],
+                    Item::Picture(pic) => std::iter::once(&mut pic.layer).chain(pic.frames.iter_mut().map(|f| &mut f.layer)).map(|l| &mut l.path).collect(),
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })

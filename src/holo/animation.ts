@@ -1,90 +1,83 @@
-// A tilt animation's frames: the picture's own layer first, then `frames`, each a picture placed
-// and toned on its own (`model3d::Frame`).
+// A tilt animation: a picture item with `frames` after its own layer. Every frame is a picture
+// placed and toned on its own (`model3d::Frame`), and shows in turn as the disc tilts.
+//
+// The first frame is the item's own layer, so the item's id cannot also name that frame's row:
+// `frameId` does, and an animation always has one. It is the editor's own and is not saved.
 import { copyLayer } from '../layers'
 import type { Layer } from '../types'
+import { DEFAULT_TRANSFORM_TILT_DEG, MAX_TRANSFORM_TILT_DEG, transformTiltDeg } from './constants'
 import type { HoloImage } from './scene'
 
-/** What says where a frame lies on the disc. */
-const PLACE = ['x', 'y', 'size', 'rotationDeg', 'stretchX', 'stretchY'] as const
-/** What belongs to the item rather than to one frame, or to the picture file itself. */
-const NOT_LOOK = new Set<string>([...PLACE, 'id', 'name', 'path', 'width', 'height', 'kind', 'colour', 'exposure', 'frames', 'tiltDeg', 'frameId'])
+/** Frames an animation can hold: one for each pose the solve tilts through (`turntable::TRANSFORM_VIEWS`). */
+export const MAX_ANIMATION_FRAMES = 40
 
-/** Just the layer of a frame, without what belongs to the item. */
-export function layerOf(l: Layer): Layer {
-  const { kind: _k, colour: _c, exposure: _e, frames: _f, tiltDeg: _t, frameId: _i, ...rest } = l as HoloImage
-  return { ...rest }
-}
+export const isAnimation = (i: HoloImage) => !!i.frames?.length
 
-/** How a frame is toned and shaped: everything but where it lies and which file it is. */
-export function lookOf(l: Layer): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(l).filter(([k]) => !NOT_LOOK.has(k)))
-}
+/** The picture's frames in order, its own layer first; a still picture is its own only frame. */
+export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
-/** Where a frame lies on the disc. */
-export function placeOf(l: Layer): Record<(typeof PLACE)[number], number> {
-  return { x: l.x, y: l.y, size: l.size, rotationDeg: l.rotationDeg, stretchX: l.stretchX, stretchY: l.stretchY }
-}
-
-/**
- * The rows of an animation's frame list: its frames in order, each with an id of its own. The
- * first is the item's own layer, so it takes `frameId` (the item's id until frames are moved).
- */
+/** Copies of the frames in order, each under its own id: the rows of the list, and what `setFrames` takes. */
 export function frameRows(img: HoloImage): Layer[] {
-  return [{ ...layerOf(img), id: img.frameId ?? img.id }, ...(img.frames ?? [])]
+  const { kind: _k, colour: _c, exposure: _e, frames, tiltDeg: _t, frameId, ...own } = img
+  return [{ ...own, id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
+}
+
+/** Give `img` these frames, in order. With one left it is a still picture again. */
+export function setFrames(img: HoloImage, [first, ...rest]: Layer[]) {
+  // What a layer leaves out takes its default, so nothing of the old first frame may stay.
+  const { id, kind, colour, exposure, tiltDeg } = img
+  for (const k of Object.keys(img)) Reflect.deleteProperty(img, k)
+  Object.assign(img, first, { id, kind, colour: colour && !rest.length })
+  if (exposure !== undefined) img.exposure = exposure
+  if (!rest.length) return
+  img.frames = rest
+  img.frameId = first.id
+  if (tiltDeg !== undefined) img.tiltDeg = tiltDeg
+}
+
+/** A copy of the picture with all its frames, nudged aside. */
+export function copyPicture(img: HoloImage): HoloImage {
+  return img.frames ? { ...copyLayer(img), frames: img.frames.map((f) => copyLayer(f)), frameId: crypto.randomUUID() } : copyLayer(img)
 }
 
 /**
- * Give `img` these frames in order, as `frameRows` lists them. The first becomes the item's own
- * layer, the item keeping its id and the row its own as `frameId`. With one left it is a still
- * picture again.
+ * The whole animation as one layer: it reads as `lead`, one of its frames, and a change to it
+ * changes every frame alike. They move and turn by as much as `lead` does and grow by the same
+ * share, keeping their places among themselves; anything else they take as it is set.
  */
-export function setFrames(img: HoloImage, list: Layer[]) {
-  if (!list.length) return
-  const layers = list.map(layerOf)
-  const first = layers[0]
-  for (const k of Object.keys(lookOf(img))) if (!(k in first)) delete (img as unknown as Record<string, unknown>)[k]
-  Object.assign(img, { ...first, id: img.id })
-  if (first.id !== img.id) img.frameId = first.id
-  else delete img.frameId
-  const rest = layers.slice(1)
-  if (rest.length) img.frames = rest
-  else {
-    delete img.frames
-    delete img.tiltDeg
-    delete img.frameId
-  }
+export function wholeOf(img: HoloImage, lead: Layer = img): Layer {
+  return new Proxy(lead, {
+    set(_, key, value) {
+      const was = Reflect.get(lead, key)
+      for (const f of framesOf(img)) {
+        const own = Reflect.get(f, key)
+        let next = value
+        if (f.id !== lead.id) {
+          if (key === 'x' || key === 'y' || key === 'rotationDeg') next = own + value - was
+          else if ((key === 'size' || key === 'stretchX' || key === 'stretchY') && was > 0) next = (own * value) / was
+        }
+        Reflect.set(f, key, next)
+      }
+      return true
+    },
+  })
 }
 
-/**
- * Move every later frame as the first one moved from `before` to `after`: along by the same
- * amount, turned by the same angle, grown by the same share.
- */
-export function followPlace(img: HoloImage, before: ReturnType<typeof placeOf>, after: ReturnType<typeof placeOf>) {
-  const ratio = (a: number, b: number) => (a > 0 && b > 0 ? b / a : 1)
-  for (const f of img.frames ?? []) {
-    f.x += after.x - before.x
-    f.y += after.y - before.y
-    f.rotationDeg += after.rotationDeg - before.rotationDeg
-    f.size *= ratio(before.size, after.size)
-    f.stretchX *= ratio(before.stretchX, after.stretchX)
-    f.stretchY *= ratio(before.stretchY, after.stretchY)
-  }
+// ---- Frames across the tilt. `t` runs 0 to 1 over the sweep, as the preview's does. ----
+const LAST_POSE = MAX_ANIMATION_FRAMES - 1
+
+/** Which of `n` frames shows at `t`: each pose shows frame `pose * n / poses` (`turntable::solve_animation`). */
+export const frameAt = (t: number, n: number) => Math.min(n - 1, Math.floor((Math.round(t * LAST_POSE) * n) / MAX_ANIMATION_FRAMES))
+
+/** Where in the sweep frame `k` of `n` shows: the middle of its poses. */
+export function frameTime(k: number, n: number): number {
+  const first = Math.ceil((k * MAX_ANIMATION_FRAMES) / n)
+  const last = Math.ceil(((k + 1) * MAX_ANIMATION_FRAMES) / n) - 1
+  return Math.round((first + last) / 2) / LAST_POSE
 }
 
-/**
- * Make on every later frame the change to the first one's tone and shape from `before` to `after`:
- * only what changed, so what a frame has of its own otherwise stays.
- */
-export function followLook(img: HoloImage, before: Record<string, unknown>, after: Record<string, unknown>) {
-  const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => before[k] !== after[k])
-  for (const f of img.frames ?? []) {
-    const r = f as unknown as Record<string, unknown>
-    for (const k of changed) {
-      if (k in after) r[k] = after[k]
-      else delete r[k]
-    }
-  }
-}
+/** An animation's tilt either way, as a model's (`turntable::tilt_or_default`). */
+export const animationTilt = (i: HoloImage) => (i.tiltDeg && i.tiltDeg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, i.tiltDeg) : DEFAULT_TRANSFORM_TILT_DEG)
 
-/** A copy of an animation's frames for a copy of the animation, each nudged as the copy is. */
-export const copyFrames = (frames: Layer[]) => frames.map((f) => copyLayer(f))
+/** The tilt frame `k` of an animation shows at, in degrees. */
+export const frameTilt = (i: HoloImage, k: number) => transformTiltDeg(animationTilt(i), frameTime(k, framesOf(i).length))

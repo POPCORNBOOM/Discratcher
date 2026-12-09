@@ -197,20 +197,12 @@ export interface HoloPosition {
 /**
  * A picture placed as on the carve page in its position's own frame: upright with the position at
  * the top (`disc_core::holo::model3d::SceneImage`).
- */
-/**
+ *
  * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
- * `frames`: the frames after its own picture, each placed and toned on its own; with any it is a
- * grey tilt animation, each frame shown in turn as the disc tilts across `tiltDeg` either way
- * (absent or 0 takes the default). `frameId`: the editor's id for its own frame's row, dropped when saved (`SceneImage` has none).
+ * `frames`: the frames after its own picture; with any it is a grey tilt animation
+ * (`animation.ts`), tilting `tiltDeg` either way (absent or 0 takes the default).
  */
 export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: Layer[]; tiltDeg?: number; frameId?: string }
-
-/** Frames an animation can hold: one for each pose the solve tilts through (`turntable::TRANSFORM_VIEWS`). */
-export const MAX_ANIMATION_FRAMES = 40
-
-/** The picture's frames in order, its own layer first. */
-export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -578,9 +570,9 @@ function asPicture(item: unknown): HoloImage | null {
   return {
     ...l,
     kind: 'picture',
-    colour: !!raw.colour,
+    colour: !!raw.colour && !frames.length,
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
-    ...(frames.length ? { frames } : {}),
+    ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
     ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
   }
 }
