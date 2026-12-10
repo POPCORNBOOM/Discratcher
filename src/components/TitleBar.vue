@@ -115,7 +115,7 @@ let closeTimer = 0
 const presetOptions = computed(() => {
   const wantSize = s.view === 'holo' && s.holo?.editing() ? s.holo.discSize() : null
   return s.presets.map((p) => {
-    const base = p.stamperCode || p.mediaId || (p.media === 'cd' ? `CD ${(p.createdAt || '').slice(0, 10) || '—'}` : labelOf(p))
+    const base = !p.stamperCode && !p.mediaId && p.media === 'cd' ? `CD ${(p.createdAt || '').slice(0, 10) || '—'}` : labelOf(p)
     const pSize = sizeCm(p)
     const mismatch = wantSize != null && p.media !== 'cd' && pSize !== wantSize
     const label = mismatch ? `${base} (${t('presets.sizeMismatchTag', { size: pSize })})` : base

@@ -1,19 +1,20 @@
 <template>
   <UiDialog :title="t('share.title')" @close="$emit('close')">
     <DiscLabelFields v-model:code="code" v-model:brand="brand" v-model:color="color" />
+    <div v-if="isMid" class="notice warn small">{{ t('share.notMid') }}</div>
     <label class="pledge small">
       <input v-model="pledged" type="checkbox" />
       <span>{{ t('share.pledge') }}</span>
     </label>
     <template #actions>
       <UiButton variant="ghost" @click="$emit('close')">{{ t('share.later') }}</UiButton>
-      <UiButton variant="solid" :disabled="!code.trim() || !pledged" @click="contribute">{{ t('share.submit') }}</UiButton>
+      <UiButton variant="solid" :disabled="!code.trim() || isMid || !pledged" @click="contribute">{{ t('share.submit') }}</UiButton>
     </template>
   </UiDialog>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { call, isMock, openInBrowser } from '../api'
 import { contributionUrl, issueOf } from '../catalog'
 import { t } from '../i18n'
@@ -34,6 +35,8 @@ const code = ref(props.preset.stamperCode)
 const brand = ref(props.preset.brand || readBrand())
 const color = ref(props.preset.color ?? '')
 const pledged = ref(false)
+// The drive's media ID is shared by many stampers, so it cannot name one in the library.
+const isMid = computed(() => !!props.preset.mediaId && code.value.trim().toUpperCase() === props.preset.mediaId.trim().toUpperCase())
 
 function readBrand() {
   try {

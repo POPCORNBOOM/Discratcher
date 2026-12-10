@@ -46,9 +46,10 @@
               <span class="state" :class="r.state" :data-tooltip="stateLabel[r.state]"><UiIcon :path="stateIcon[r.state]" /></span>
             </span>
             <div class="lines">
-              <div class="ellipsis" :data-tooltip="labelOf(r.look)" data-tooltip-overflow>{{ labelOf(r.look) }}</div>
+              <div v-if="r.look.stamperCode" class="ellipsis" :data-tooltip="r.look.stamperCode" data-tooltip-overflow>{{ r.look.stamperCode }}</div>
+              <div v-else class="muted">{{ t('models.noCode') }}</div>
               <div class="meta badges">
-                <span v-if="r.look.stamperCode && r.look.mediaId" class="selectable"><UiIcon :path="mdiIdentifier" :size="12" /><span class="text" :data-tooltip="r.look.mediaId" data-tooltip-overflow>{{ r.look.mediaId }}</span></span>
+                <span v-if="r.look.mediaId" class="selectable"><UiIcon :path="mdiIdentifier" :size="12" /><span class="text" :data-tooltip="r.look.mediaId" data-tooltip-overflow>{{ r.look.mediaId }}</span></span>
                 <span v-if="r.brand"><UiIcon :path="mdiTagOutline" :size="12" /><span class="text" :data-tooltip="r.brand" data-tooltip-overflow>{{ r.brand }}</span></span>
                 <span><UiIcon :path="mdiDiameterVariant" :size="12" /><span class="text">{{ sizeLabel(r.size) }}</span></span>
                 <span v-if="r.corrected" class="corrected" :data-tooltip="t('models.correctedTip')"><UiIcon :path="mdiAngleAcute" :size="12" /><span class="text">{{ t('models.corrected') }}</span></span>
@@ -392,7 +393,8 @@ async function remove() {
 }
 
 function calibrate() {
-  s.pendingCode = query.value
+  // The media ID filled in for searching is not the disc's code; many stampers share it.
+  s.pendingCode = query.value === s.drive?.mediaId ? '' : query.value
   s.view = 'calibrate'
 }
 </script>

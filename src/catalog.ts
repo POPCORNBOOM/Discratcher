@@ -1,3 +1,4 @@
+import { t } from './i18n'
 import type { DiscGeometryPreset, OpticalDriveInfo, PresetLook } from './types'
 
 /** Calibration data lives in this repository's issues. A workflow publishes the library as files. */
@@ -119,8 +120,9 @@ export function contributors(index: readonly CatalogEntry[]): string[] {
   return [...seen]
 }
 
-/** What a calibration is called: the code printed on the disc, or the media it was measured from. */
-export const labelOf = (entry: PresetLook) => entry.stamperCode || entry.mediaId || '—'
+/** What a calibration is called: the code printed on the disc. Without one, the media it was measured from,
+ *  marked as such, because a media ID is shared by many different stampers. */
+export const labelOf = (entry: PresetLook) => entry.stamperCode || (entry.mediaId ? t('models.noCodeOf', { mid: entry.mediaId }) : '—')
 
 /** An empty query lists everything; any printed field may carry the rest. */
 export function matches(entry: PresetLook & { brand?: string }, query: string) {
