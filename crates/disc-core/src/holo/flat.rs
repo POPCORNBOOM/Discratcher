@@ -367,7 +367,7 @@ mod tests {
     }
 
     fn image(path: &str) -> SceneImage {
-        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
+        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
     }
 
     fn solve(scene: &Scene) -> turntable::Solution {

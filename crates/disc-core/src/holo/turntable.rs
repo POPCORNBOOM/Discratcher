@@ -1122,7 +1122,7 @@ mod tests {
         img.save(&fresh).unwrap();
         let across = 2.0 * preset.outer_radius_mm;
         let picture = |path: &std::path::Path| SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, frames: vec![], tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, text: None, frames: vec![], tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         };
         let at = |path: &std::path::Path, crop_deg: f64| Scene::of(vec![pos("0", 0.0, crop_deg).holding(vec![Item::Picture(picture(path))])]);
@@ -1166,7 +1166,7 @@ mod tests {
         let first = crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, text: None, tilt_deg: 0.0,
             frames: vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }],
             layer: first,
         };
@@ -1214,7 +1214,7 @@ mod tests {
         let first = crate::artwork::Layer { path: white.to_string_lossy().into(), x: -13.0 / across, y: -40.0 / across, size: 16.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { x: 13.0 / across, ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, tilt_deg: 0.0,
             frames: vec![model3d::Frame { id: "f".into(), name: "w".into(), width: 16, height: 16, layer: second }],
             layer: first,
         };
@@ -1315,7 +1315,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let model = star(0.0, 41.0);
         let picture = SceneImage {
-            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0,
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 30.0 / across, ..crate::artwork::Layer::plain() },
         };
         let shared = design::shared_codebook(0.1333);
@@ -1406,6 +1406,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure: None,
+            text: None,
             frames: vec![],
             tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
@@ -1455,6 +1456,7 @@ mod tests {
             height: 16,
             colour: true,
             exposure: None,
+            text: None,
             frames: vec![],
             tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
@@ -1631,6 +1633,7 @@ mod tests {
             height: 16,
                         colour,
             exposure: None,
+            text: None,
             frames: vec![],
             tilt_deg: 0.0,
             layer: crate::artwork::Layer {
@@ -1695,6 +1698,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure,
+            text: None,
             frames: vec![],
             tilt_deg: 0.0,
             layer: crate::artwork::Layer {

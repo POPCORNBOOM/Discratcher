@@ -841,6 +841,31 @@ async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
     .await
 }
 
+/// Keep the picture drawn from a text, a PNG data URL, where the design takes it from: named by
+/// what it shows, so each text has its own. Saving the design copies it into its folder. Ones
+/// not drawn for a month are cleared away.
+#[tauri::command]
+async fn text_picture_save(app: AppHandle, png: String) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("text");
+    blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if old.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        let png = png_of(&png)?;
+        let mut name = std::hash::DefaultHasher::new();
+        png.hash(&mut name);
+        let at = dir.join(format!("text-{:016x}.png", name.finish()));
+        std::fs::write(&at, png).map_err(|e| e.to_string())?;
+        Ok(at.to_string_lossy().into_owned())
+    })
+    .await
+}
+
 /// A development aid: write a PNG data URL into the app's cache and say where.
 #[tauri::command]
 async fn dev_image_save(app: AppHandle, png: String) -> Result<String, String> {
@@ -966,6 +991,7 @@ pub fn run() {
             design_thumb_save,
             dev_image_save,
             thanks_kit,
+            text_picture_save,
             community::community_index,
             community::community_thumb,
             community::community_template_download,

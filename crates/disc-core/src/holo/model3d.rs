@@ -811,6 +811,10 @@ pub struct SceneImage {
     /// `turntable::DEFAULT_PICTURE_EXPOSURE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f64>,
+    /// The words the app drew this picture from, kept so they can be changed. The picture itself is
+    /// a file like any other, and nothing here reads them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<DiscText>,
     /// The frames after the layer's own picture, in order, each placed and toned on its own.
     /// With any, the picture is a tilt animation solved as a transform model is: tilting the
     /// disc across its sweep shows each frame in turn, the layer's own first. Grey only;
@@ -855,6 +859,16 @@ pub struct Frame {
     pub height: u32,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
+}
+
+/// Words on the disc and how their picture is drawn (`src/holo/discText.ts`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscText {
+    pub text: String,
+    pub font: String,
+    /// The black edge round the letters, as a share of their size.
+    pub outline: f64,
 }
 
 /// Optional viewing / lamp parameters when composing a 3D `Scene` into hologram target views.

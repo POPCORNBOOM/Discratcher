@@ -1590,12 +1590,14 @@ function onPointerDown(e: PointerEvent) {
     raycaster.setFromCamera(pointerNdc, camera)
     const handle = pictureFrame.pickHandle(raycaster)
     if (handle) {
+      const img = props.images.find((i) => i.id === props.selectedImageId && i.positionId === props.positionId)
       const mode: PictureDragMode =
         handle === 'rotate' ? 'rotate'
+        // Letters keep their shape: their edges size them as the corners do.
+        : img?.text ? 'scale'
         : handle === 'l' || handle === 'r' ? 'stretchX'
         : handle === 't' || handle === 'b' ? 'stretchY'
         : 'scale'
-      const img = props.images.find((i) => i.id === props.selectedImageId && i.positionId === props.positionId)
       const target = img ? frameTargetFromImage(img) : activeCrop ? frameTargetFromCrop(activeCrop) : null
       if (target) {
         beginFrameDrag(e, target, mode, handle)

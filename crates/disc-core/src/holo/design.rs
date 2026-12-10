@@ -1525,6 +1525,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A computer shows the name a design gives its disc, with files or without.
+    #[test]
+    #[ignore = "mounts an image with hdiutil; macOS only"]
+    fn a_named_disc_mounts_under_its_name() {
+        use super::super::data_area::{plan_scene, DataArea};
+        let shared = shared_codebook(0.1333);
+        let total = 16 * 96;
+        let preset = DiscGeometryPreset { total_sectors: total, ..reference_preset() };
+        let k = shared.1.options;
+        let solved = Solved { grid: 1, options: k, weights: vec![1.0 / k as f32; k], error: 0.0 };
+        let dir = std::env::temp_dir().join(format!("holo-volume-mount-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("track.mp3");
+        std::fs::write(&song, b"test audio data").unwrap();
+        let mut scene = crate::holo::model3d::Scene::of(vec![]);
+        scene.volume_label = Some("我的光盘 2026".into());
+        for sources in [vec![], vec![crate::datafs::DataSource { path: song.to_string_lossy().into() }]] {
+            let iso = dir.join(format!("named-{}.iso", sources.len()));
+            scene.data = Some(DataArea { sources, outer_mm: None });
+            let planned = plan_scene(&scene, &preset, total).unwrap();
+            build_iso(&preset, total, &shared.0, &solved, None, planned.as_ref(), iso.to_str().unwrap(), &AtomicBool::new(false), &|_| {}).unwrap();
+            let out = std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-plist"]).arg(&iso).output().unwrap();
+            let plist = String::from_utf8_lossy(&out.stdout).into_owned();
+            let mount = plist.split("<key>mount-point</key>").nth(1).and_then(|r| r.split("<string>").nth(1)).and_then(|r| r.split("</string>").next()).expect(&plist).to_string();
+            let _ = std::process::Command::new("hdiutil").args(["detach", &mount]).output();
+            assert_eq!(mount, "/Volumes/我的光盘 2026");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Files given an inner ring come back from a real mount; the picture still starts past it.
     #[test]
     #[ignore = "mounts an image with hdiutil; macOS only"]

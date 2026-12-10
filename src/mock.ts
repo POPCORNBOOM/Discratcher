@@ -129,6 +129,8 @@ export const openUrl = (url: string) => {
     // A malformed form is the caller's bug; the flow itself still succeeded.
   }
 }
+/** Pictures drawn from texts, by the path they were given. */
+const drawnTexts: Record<string, string> = {}
 export async function call(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
     case 'list_optical_drives': {
@@ -168,7 +170,13 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       if (!(p.outerRadiusMm > p.innerRadiusMm)) throw '参数无法构成有效的螺旋轨道，请检查半径和轨距系数'
       return { ...p, basePitchUm: p.basePitchUm || 0.74 }
     }
+    case 'text_picture_save': {
+      const path = `/cache/text/text-${Object.keys(drawnTexts).length + 1}.png`
+      drawnTexts[path] = a.png
+      return path
+    }
     case 'analyze_artwork':
+      if (drawnTexts[a.imagePath]) return { width: 1200, height: 288, darkRatio: 0.1, suggestInvert: false, maxBlackRunPx: 10, thumbnail: drawnTexts[a.imagePath] }
       return { width: 2048, height: String(a.imagePath).includes('wide') ? 1024 : 2048, darkRatio: 0.41, suggestInvert: true, maxBlackRunPx: 86, thumbnail: disc(256, 30) }
     case 'preview_texture': {
       // An "F" over a gradient, so turns and mirroring are easy to see; "wide" pictures are 2:1.

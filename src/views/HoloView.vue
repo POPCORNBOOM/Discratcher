@@ -140,6 +140,9 @@
 
             <!-- What the position shows, top first: where two want the same disc, the higher wins. -->
             <UiSection name="contents" :icon="mdiLayersOutline" :title="t('holo.contents')">
+            <template #actions>
+              <UiButton icon-only variant="ghost" :icon="mdiFormatText" :disabled="!!s.job" :aria-label="t('holo.addText')" :data-tooltip="t('holo.addText')" @click="addText" />
+            </template>
             <div ref="itemList" class="obj-list" role="listbox" :aria-label="t('holo.contents')">
               <template v-for="entry in items" :key="entry.item.id">
               <div
@@ -179,7 +182,7 @@
                 <span class="grow ellipsis" :data-tooltip="entry.item.name" data-tooltip-overflow>{{ entry.item.name }}</span>
                 <span class="obj-tools">
                   <UiButton
-                    v-if="entry.kind === 'picture' && !position.spin"
+                    v-if="entry.kind === 'picture' && !entry.item.text && !position.spin"
                     icon-only
                     variant="ghost"
                     :icon="mdiPlus"
@@ -253,7 +256,8 @@
               <svg v-if="!position.spin" class="slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="55" y1="0" x2="45" y2="100" /></svg>
             </div>
 
-            <template v-if="selectedImage">
+            <HoloTextSettings v-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" />
+            <template v-else-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
               <section v-if="isAnimation(selectedImage)" class="section">
                 <div class="title">{{ selectedFrame === null ? t('holo.animation') : t('holo.frameN', { n: selectedFrame + 1 }) }}</div>
@@ -652,7 +656,7 @@
 <script setup lang="ts">
 import { composeThumb, THUMB_DISC } from '../holo/designThumb'
 import { thanksScene } from '../holo/thanksDisc'
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiChevronDown, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderOpenOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiGrid, mdiHarddisk, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiChevronDown, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderOpenOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiFormatText, mdiGrid, mdiHarddisk, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { call, on, defaultDesignLocation, pickDesign, pickImage, pickImages, pickModel, pickSavePath, revealPath, openInBrowser } from '../api'
 import { discImageFor } from '../disc'
@@ -663,6 +667,7 @@ import HoloCropSettings from '../components/HoloCropSettings.vue'
 import HoloModelSettings from '../components/HoloModelSettings.vue'
 import HoloPreview from '../components/HoloPreview.vue'
 import HoloStart from '../components/HoloStart.vue'
+import HoloTextSettings from '../components/HoloTextSettings.vue'
 import HoloTiltSlider from '../components/HoloTiltSlider.vue'
 import HoloViewport3D, { type GizmoMode } from '../components/HoloViewport3D.vue'
 import UiAdvanced from '../components/UiAdvanced.vue'
@@ -751,6 +756,7 @@ import type { ArtworkAnalysis, Layer } from '../types'
 import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
 import { placedGroup, useListDrag } from '../holo/listDrag'
 import { frameAt, frameRows, frameTilt, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
+import { drawDiscText, layText, textPlace, type DiscText } from '../holo/discText'
 import { CROP_ICONS, cropLabel } from '../holo/cropWords'
 import { useDataRing } from '../holo/dataRing'
 import { designNameError } from '../holo/designFolder'
@@ -1430,6 +1436,11 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
       pictures.value[path] = await call<ArtworkAnalysis>('analyze_artwork', { imagePath: path })
     } catch {
       // Shown as missing when the scene is opened; a picture gone since keeps a blank thumbnail.
+      // A text can be drawn again: undoing past a save asks for one the save cleared away.
+      const gone = scenePictures.value.filter((i) => i.path === path && i.text)
+      if (!gone.length) continue
+      const drawn = await drawDiscText(gone[0].text!).catch(() => null)
+      if (drawn) for (const i of gone) Object.assign(i, drawn)
     }
   }
 }, { immediate: true })
@@ -1466,6 +1477,58 @@ async function addImagePaths(files: string[]) {
   }
 }
 
+// ---- Text ----
+/** Halfway across the picture's band, mm: where a text starts. */
+const midMm = computed(() => (radii.value.inner + radii.value.outer) / 2)
+const NEW_TEXT_MM = 6
+
+async function addText() {
+  const text: DiscText = { text: t('holo.textSample'), font: 'sans', outline: 0.1 }
+  try {
+    const drawn = await drawDiscText(text)
+    const [a] = await readPictures([drawn.path])
+    const across = 2 * radii.value.outer
+    const img: HoloImage = { ...makeLayer(drawn.path, a, false), ...drawn, name: text.text, invert: false, pixelated: false, y: -midMm.value / across, kind: 'picture', colour: false, text }
+    layText(img, text, { sizeMm: NEW_TEXT_MM, radiusMm: 0, deg: 0, inward: false }, across)
+    pushHistory()
+    position.value.items.unshift(img)
+    choosePicture(img.id)
+    openPositionPart('contents')
+    tab.value = 'edit'
+  } catch (e) {
+    notifyError(String(e))
+  }
+}
+
+/** The text being drawn again, so that a change made meanwhile adds to it and is drawn instead. */
+let drawing: { id: string; text: DiscText; step: boolean } | null = null
+/** Draw the selected text again with `change`, its letters staying the size they are and where they are. */
+async function changeText(change: Partial<DiscText>, step: boolean) {
+  const at = selectedImage.value
+  if (!at?.text) return
+  const before = drawing?.id === at.id ? drawing : null
+  const now = { id: at.id, text: { ...(before ?? { text: at.text }).text, ...change }, step: step || !!before?.step }
+  drawing = now
+  try {
+    // A slider asks more often than a long line can be drawn: only the last ask in a frame is.
+    await new Promise(requestAnimationFrame)
+    if (drawing !== now) return
+    const drawn = await drawDiscText(now.text)
+    await readPictures([drawn.path])
+    const img = scenePictures.value.find((i) => i.id === now.id)
+    if (drawing !== now || !img?.text) return
+    if (now.step) pushHistory()
+    const across = 2 * radii.value.outer
+    const place = textPlace(img, img.text, across)
+    Object.assign(img, drawn, { name: now.text.text, text: now.text })
+    layText(img, now.text, place, across)
+  } catch (e) {
+    notifyError(String(e))
+  } finally {
+    if (drawing === now) drawing = null
+  }
+}
+
 function removeImage(id: string) {
   pushHistory()
   removeItem(scene.value, id)
@@ -1476,6 +1539,8 @@ function removeImage(id: string) {
 function copyOfItem(item: HoloItem): HoloItem {
   const copy = itemUnderNewIds(item)
   if (copy.kind === 'model') copy.positionMm[0] = round1(copy.positionMm[0] + 6)
+  // Along an arc, aside is further round it.
+  else if (copy.text && copy.ring) copy.rotationDeg = wrapDeg(copy.rotationDeg + 15)
   else for (const f of framesOf(copy)) nudge(f)
   return copy
 }
@@ -1523,8 +1588,8 @@ function invertSelectedImage() {
 }
 
 function setSelectedImageColour(colour: boolean) {
-  // An animation picked with them stays grey.
-  const imgs = pickedPictures.value.filter((i) => !isAnimation(i))
+  // An animation or a text picked with them stays grey.
+  const imgs = pickedPictures.value.filter((i) => !isAnimation(i) && !i.text)
   if (imgs.every((i) => i.colour === colour)) return
   pushHistory()
   for (const i of imgs) i.colour = colour
@@ -1599,6 +1664,7 @@ function setDeadZoneCarriers(on: boolean) {
 function setSelectedImageExposure(v: number) {
   const next = Math.round(v * 20) / 20
   for (const img of pickedPictures.value) {
+    if (!img.colour) continue
     if (next === DEFAULT_PICTURE_EXPOSURE) delete img.exposure
     else img.exposure = next
   }
@@ -2115,16 +2181,21 @@ async function devThumb() {
 
 async function commitSaveDesign(dir: string, rememberLocation?: string): Promise<boolean> {
   try {
-    const saved = validateScene(await call<HoloScene>('design_save', { dir, scene: cloneScene(scene.value) }))
+    const sent = cloneScene(scene.value)
+    const saved = validateScene(await call<HoloScene>('design_save', { dir, scene: sent }))
     // Only the paths change: they now point at the copies inside the folder.
     for (const q of scene.value.positions) {
       const sq = saved.positions.find((x) => x.id === q.id)
       if (!sq) continue
-      // By id within the position: the save may have taken a while, and the design moved on.
-      const [now, then] = [filesIn([q]), filesIn([sq])]
-      const savedPath = new Map([...then.models, ...then.pictures].map((f) => [f.id, f.path]))
-      for (const f of [...now.models, ...now.pictures]) f.path = savedPath.get(f.id) ?? f.path
+      // By id within the position: the save may have taken a while, and the design moved on. What
+      // has another file since keeps that one.
+      const paths = (p: HoloPosition) => new Map(Object.values(filesIn([p])).flat().map((f) => [f.id, f.path]))
+      const [was, savedPath] = [paths(sent.positions.find((x) => x.id === q.id)!), paths(sq)]
+      for (const f of Object.values(filesIn([q])).flat()) if (f.path === was.get(f.id)) f.path = savedPath.get(f.id) ?? f.path
     }
+    // Read again if undoing brings it back: the save clears what the design no longer uses.
+    const used = new Set(filesIn(scene.value.positions).pictures.map((f) => f.path))
+    for (const path of Object.keys(pictures.value)) if (!used.has(path)) delete pictures.value[path]
     await ensureMeshesLoaded(sceneModels.value)
     designDir.value = dir
     if (rememberLocation) s.designLocation = rememberLocation

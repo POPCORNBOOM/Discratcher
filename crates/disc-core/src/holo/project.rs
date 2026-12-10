@@ -549,7 +549,7 @@ mod tests {
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
@@ -559,6 +559,29 @@ mod tests {
             pos("a").holding(vec![Item::Model(model(model_path, "o")), Item::Model(model(BUILTIN_SAMPLE_PATH, "s"))]),
             pos("b").holding(vec![Item::Picture(picture(picture_path, "i"))]),
         ])
+    }
+
+    /// A text's picture goes into the folder as any picture does, and its words stay with it.
+    #[test]
+    fn a_text_keeps_its_words_and_brings_its_picture() {
+        let (design, outside) = (dir("text"), dir("text-outside"));
+        let png = outside.join("text-1.png");
+        std::fs::write(&png, [7]).unwrap();
+        let mut pic = picture(png.to_str().unwrap(), "t");
+        pic.text = Some(crate::holo::model3d::DiscText { text: "光盘 Disc".into(), font: "serif".into(), outline: 0.1 });
+        let mut s = bare("unused");
+        s.positions.truncate(1);
+        s.positions[0].items = vec![Item::Picture(pic.clone())];
+        s.volume_label = Some("我的光盘".into());
+        save(&design, &s).unwrap();
+        let reopened: Scene = serde_json::from_value(open(&design).unwrap().0).unwrap();
+        assert_eq!(reopened.volume_label, s.volume_label);
+        let back = reopened.pictures().next().unwrap();
+        assert_eq!(back.text, pic.text);
+        assert!(Path::new(&back.layer.path).starts_with(design.join(ASSETS_DIR)));
+        assert_eq!(std::fs::read(&back.layer.path).unwrap(), [7]);
+        let _ = std::fs::remove_dir_all(&design);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// The scene with only the built-in star: nothing of its own to copy.

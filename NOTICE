@@ -57,5 +57,9 @@ colour near the dead diameter. The idea of carriers this low comes from
 whoiswei114514's pull request #112; the carriers here come from this project's
 own search.
 
+Text on the disc and naming the disc come from colorfulLCAT3's pull request #116.
+The text was reimplemented here as a picture the app draws, bent along an arc by
+the rings pictures already use.
+
 The source code of Discratcher and of these changes is available at
 https://github.com/POPCORNBOOM/Discratcher

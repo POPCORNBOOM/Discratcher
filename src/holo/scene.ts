@@ -1,3 +1,4 @@
+import { readDiscText, type DiscText } from './discText'
 import { fileName, readLayer } from '../layers'
 import type { ArtworkAnalysis, DiscGeometryPreset, Layer } from '../types'
 import {
@@ -201,8 +202,9 @@ export interface HoloPosition {
  * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
  * `frames`: the frames after its own picture; with any it is a grey tilt animation
  * (`animation.ts`), tilting `tiltDeg` either way (absent or 0 takes the default).
+ * `text`: the words the app drew the picture from (`discText.ts`).
  */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: Layer[]; tiltDeg?: number; frameId?: string }
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; tiltDeg?: number; frameId?: string }
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -318,7 +320,7 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return i.frames ? { ...i, frames: i.frames.map((f) => ({ ...f })) } : { ...i }
+  if (i.kind === 'picture') return { ...i, ...(i.text ? { text: { ...i.text } } : {}), ...(i.frames ? { frames: i.frames.map((f) => ({ ...f })) } : {}) }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -600,17 +602,19 @@ function asModel(item: unknown): HoloSceneObject | null {
 }
 
 function asPicture(item: unknown): HoloImage | null {
-  const read = readLayer(item) as (Layer & { positionId?: unknown }) | null
+  const read = readLayer(item) as (Layer & { positionId?: unknown; text?: unknown }) | null
   if (!read) return null
   // Which position holds it is where it is listed, no longer a field of its own.
-  const { positionId: _, ...l } = read
+  const { positionId: _, text: words, ...l } = read
   const raw = item as Record<string, unknown>
   // Each frame is a picture of its own, placed and toned on its own.
   const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
+  const text = frames.length ? undefined : readDiscText(words)
   return {
     ...l,
     kind: 'picture',
-    colour: !!raw.colour && !frames.length,
+    colour: !!raw.colour && !frames.length && !text,
+    ...(text ? { text } : {}),
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
     ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
     ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),

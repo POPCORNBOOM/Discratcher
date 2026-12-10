@@ -340,8 +340,8 @@ pub struct RingBand {
 impl RingBand {
     /// The band `l` asks for; none for a flat picture or a ring made before bands.
     pub fn of(l: &Layer) -> Option<Self> {
-        let inner = if l.ring_inner.is_finite() { l.ring_inner.clamp(0.0, 0.95) } else { 0.0 };
-        let span = if l.ring_span_deg.is_finite() && l.ring_span_deg > 0.0 { l.ring_span_deg.clamp(10.0, 360.0) } else { 360.0 };
+        let inner = if l.ring_inner.is_finite() { l.ring_inner.clamp(0.0, 0.99) } else { 0.0 };
+        let span = if l.ring_span_deg.is_finite() && l.ring_span_deg > 0.0 { l.ring_span_deg.clamp(1.0, 360.0) } else { 360.0 };
         (l.ring && inner > 0.0).then_some(RingBand {
             inner,
             copies: l.ring_copies.min(MAX_RING_COPIES),
@@ -824,6 +824,28 @@ pub(crate) mod tests {
         let arc = Composition::new([(Layer { ring_span_deg: 180.0, ..l }, p)]);
         assert!(arc.sample_covered(-0.3, 0.0).is_some(), "9 o'clock is in the first half turn");
         assert_eq!(arc.sample_covered(0.3, 0.0), None, "3 o'clock is past its end");
+    }
+
+    /// Text along an arc is one copy on a thin, short band (`src/holo/discText.ts`, `layText`): the
+    /// line's middle falls on its radius at its angle, and its ends as far round as it is long.
+    #[test]
+    fn a_line_bent_along_an_arc_keeps_its_size() {
+        for (radius, high, aspect, inward) in [(50.0f64, 6.0f64, 8.0f64, false), (57.0, 1.5, 0.8, false), (30.0, 4.0, 5.0, true)] {
+            let span = high * aspect / radius;
+            let l = Layer { ring: true, ring_inner: (-high / radius).exp(), ring_copies: 1, ring_span_deg: span.to_degrees(), ring_inward: inward, ring_ccw: inward, ..Layer::plain() };
+            let b = RingBand::of(&l).unwrap();
+            let outer = radius * (high / (2.0 * radius)).exp();
+            // From the bottom, the way the band runs.
+            let at = |rho: f64, a: f64| {
+                let a = if inward { -a } else { a };
+                b.uv(-rho * a.sin(), rho * a.cos(), outer, 1.0)
+            };
+            let near = |(u, v): (f64, f64), want: (f64, f64)| assert!((u - want.0).abs() < 1e-6 && (v - want.1).abs() < 1e-6, "{u} {v} {want:?}");
+            near(at(radius, span / 2.0), (0.5, 0.5));
+            near(at(radius, span / 4.0), (0.25, 0.5));
+            let top = if inward { -high / 2.0 } else { high / 2.0 };
+            near(at(radius * (top / radius).exp(), span / 2.0), (0.5, 0.0));
+        }
     }
 
     #[test]
