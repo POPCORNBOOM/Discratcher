@@ -221,6 +221,8 @@ export interface HoloScene {
   distanceMm?: number
   /** A line about the design, saved with it; absent when empty. */
   description?: string
+  /** The name the disc shows when it is put in a computer; absent takes the app's own. */
+  volumeLabel?: string
   /** Files written in the inner ring (`data_area::DataArea`); absent when the disc is all picture. */
   data?: HoloDataArea
   /**
@@ -239,6 +241,14 @@ export interface HoloDataArea {
   sources: { path: string }[]
   /** Where the ring ends, set by hand, mm; absent sizes it to the files. */
   outerMm?: number
+}
+
+/** What a disc's name holds at most: a Joliet volume identifier's 16 UCS-2 characters. */
+export const MAX_VOLUME_LABEL = 16
+
+/** `raw` as a disc can carry it: characters outside UCS-2, emoji among them, are left out. */
+export function asVolumeLabel(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/[\p{Cc}\p{Cs}\u{10000}-\u{10ffff}]/gu, '').trim().slice(0, MAX_VOLUME_LABEL).trim() : ''
 }
 
 /** The area, or nothing when it holds nothing and asks for no ring. */
@@ -326,6 +336,7 @@ export function cloneScene(scene: HoloScene): HoloScene {
     ...(scene.lampMm ? { lampMm: [...scene.lampMm] as Vec3 } : {}),
     ...(scene.distanceMm != null ? { distanceMm: scene.distanceMm } : {}),
     ...(scene.description ? { description: scene.description } : {}),
+    ...(scene.volumeLabel ? { volumeLabel: scene.volumeLabel } : {}),
     ...(tidyData(scene.data) ? { data: tidyData(scene.data) } : {}),
     ...(scene.deadZoneCarriers ? { deadZoneCarriers: true } : {}),
     positions: scene.positions.map((p) => ({ ...p, crops: p.crops.map((c) => cloneCrop(c)), items: p.items.map(cloneItem) })),
@@ -679,6 +690,7 @@ export function validateScene(raw: unknown): HoloScene {
     distanceMm: typeof rec.distanceMm === 'number' && Number.isFinite(rec.distanceMm) ? Math.round(Math.min(600, Math.max(150, rec.distanceMm))) : DEFAULT_DISTANCE_MM,
     ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
     ...(rec.deadZoneCarriers === true ? { deadZoneCarriers: true } : {}),
+    ...(asVolumeLabel(rec.volumeLabel) ? { volumeLabel: asVolumeLabel(rec.volumeLabel) } : {}),
     ...(asData(rec.data) ? { data: asData(rec.data) } : {}),
   }
 }

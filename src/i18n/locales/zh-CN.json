@@ -629,6 +629,7 @@
   "holo.dataAddFolder": "添加文件夹",
   "holo.dataAuto": "自动分配空间",
   "holo.dataOuter": "数据区外沿",
+  "holo.volumeLabel": "光盘卷标",
   "holo.dataUsed": "已用空间",
   "process.discChanged": "光驱里的光盘换成了 {disc}，校准镜像是按 {image} 生成的。请放回原来的光盘"
 }

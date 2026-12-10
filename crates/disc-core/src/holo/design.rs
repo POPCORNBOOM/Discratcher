@@ -1492,6 +1492,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The disc takes the name its design gives it, with files or without, and a name alone takes
+    /// nothing from the picture.
+    #[test]
+    fn a_named_disc_carries_its_name_with_or_without_files() {
+        use super::super::data_area::{picture_preset, plan_scene, DataArea};
+        let shared = shared_codebook(0.1333);
+        let total = 16 * 96;
+        let preset = DiscGeometryPreset { total_sectors: total, ..reference_preset() };
+        let k = shared.1.options;
+        let solved = Solved { grid: 1, options: k, weights: vec![1.0 / k as f32; k], error: 0.0 };
+        let dir = std::env::temp_dir().join(format!("holo-volume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("track.mp3");
+        std::fs::write(&song, b"test audio data").unwrap();
+        let iso = dir.join("named.iso");
+        let mut scene = crate::holo::model3d::Scene::of(vec![]);
+        assert!(plan_scene(&scene, &preset, total).unwrap().is_none(), "an unnamed disc with no files needs no file system");
+        scene.volume_label = Some(" 我的光盘 ".into());
+        let joliet: Vec<u8> = "我的光盘".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        for sources in [vec![], vec![crate::datafs::DataSource { path: song.to_string_lossy().into() }]] {
+            scene.data = Some(DataArea { sources, outer_mm: None });
+            let planned = plan_scene(&scene, &preset, total).unwrap().unwrap();
+            let named_only = scene.data.as_ref().is_some_and(DataArea::is_empty);
+            assert_eq!(picture_preset(&preset, Some(&planned)) == preset, named_only);
+            build_iso(&preset, total, &shared.0, &solved, None, Some(&planned), iso.to_str().unwrap(), &AtomicBool::new(false), &|_| {}).unwrap();
+            let bytes = std::fs::read(&iso).unwrap();
+            let svd = &bytes[17 * SECTOR_BYTES..18 * SECTOR_BYTES];
+            assert_eq!(svd[0], 2, "a supplementary descriptor holds the name in Unicode");
+            assert_eq!(svd[40..40 + joliet.len()], joliet[..]);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Files given an inner ring come back from a real mount; the picture still starts past it.
     #[test]
     #[ignore = "mounts an image with hdiutil; macOS only"]

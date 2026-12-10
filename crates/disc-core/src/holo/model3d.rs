@@ -712,6 +712,9 @@ pub struct Scene {
     /// A line about the design, for the person who opens it; never used to build anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The name the disc shows when it is put in a computer; `iso9660::HOLO_VOLUME` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_label: Option<String>,
     /// Files written in the inner ring; the picture is carved outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<super::data_area::DataArea>,
@@ -726,7 +729,7 @@ pub struct Scene {
 impl Scene {
     /// `positions` and nothing else: the default lamp and eye.
     pub(crate) fn of(positions: Vec<Position>) -> Self {
-        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, data: None, dead_zone_carriers: false }
+        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, volume_label: None, data: None, dead_zone_carriers: false }
     }
 
     /// `models` at one position, not turned.

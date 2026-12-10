@@ -361,6 +361,10 @@
                 @pointerdown="beginControlEdit"
                 @update:model-value="setDataOuter"
               />
+              <label class="field">
+                <span>{{ t('holo.volumeLabel') }}</span>
+                <input class="text-input" :value="scene.volumeLabel ?? ''" :maxlength="MAX_VOLUME_LABEL" placeholder="DISCRATCHER_HOLO" autocomplete="off" spellcheck="false" @change="setVolumeLabel($event.target as HTMLInputElement)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
+              </label>
             </UiAdvanced>
           </UiSection>
 
@@ -728,6 +732,7 @@ import {
   isModel,
   isPicture,
   itemUnderNewIds,
+  MAX_VOLUME_LABEL,
   placedModels,
   placedPictures,
   positionOf,
@@ -954,7 +959,7 @@ function bytesText(n: number): string {
   while (n >= 1024 && i < units.length - 1) { n /= 1024; i++ }
   return `${n.toFixed(i ? 1 : 0)} ${units[i]}`
 }
-const { dataSources, dataSummary, dataError, dataAdvanced, dataMinMm, dataMaxMm, addDataFiles, addDataFolder, removeDataSource, setDataAuto, setDataOuter } = useDataRing({
+const { dataSources, dataSummary, dataError, dataAdvanced, dataMinMm, dataMaxMm, addDataFiles, addDataFolder, removeDataSource, setDataAuto, setDataOuter, setVolumeLabel } = useDataRing({
   scene,
   preset: () => previewPreset(s.preset, designSize.value),
   radii: () => radii.value,

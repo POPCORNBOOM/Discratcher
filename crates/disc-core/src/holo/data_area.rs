@@ -3,7 +3,8 @@
 
 use crate::datafs::{self, DataLayout, DataSource};
 use crate::ecma267::{SECTOR_BYTES, SECTOR_CHANNEL_BITS};
-use crate::iso9660::SYSTEM_TAIL_SECTORS;
+use super::model3d::Scene;
+use crate::iso9660::{HOLO_VOLUME, SYSTEM_HEAD_SECTORS, SYSTEM_TAIL_SECTORS};
 use crate::preset::DiscGeometryPreset;
 use crate::spiral::Spiral;
 use serde::{Deserialize, Serialize};
@@ -51,11 +52,25 @@ pub struct Planned {
     pub summary: DataSummary,
 }
 
+/// What `scene` writes for a computer to read: its files, under the name it gives the disc. A name
+/// of its own needs a file system even with no files, as the plain one holds no Chinese.
+pub fn plan_scene(scene: &Scene, preset: &DiscGeometryPreset, image_sectors: u32) -> Result<Option<Planned>, String> {
+    let label = scene.volume_label.as_deref().map(str::trim).filter(|l| !l.is_empty());
+    match &scene.data {
+        Some(d) if !d.is_empty() => plan(d, preset, image_sectors, label.unwrap_or(HOLO_VOLUME)),
+        _ => label.map(|l| lay_out(&DataArea::default(), preset, image_sectors, l)).transpose(),
+    }
+}
+
 /// Lays the area out on this disc. None when the design has no area.
 pub fn plan(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, label: &str) -> Result<Option<Planned>, String> {
     if area.is_empty() {
         return Ok(None);
     }
+    lay_out(area, preset, image_sectors, label).map(Some)
+}
+
+fn lay_out(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, label: &str) -> Result<Planned, String> {
     let spiral = Spiral::new(preset.spiral_params())?;
     let total = image_sectors;
     let model = spiral.params.total_sectors;
@@ -77,13 +92,14 @@ pub fn plan(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, la
     let picture_lost = ((outer_mm * outer_mm - ri * ri) / (ro * ro - ri * ri)).clamp(0.0, 1.0);
     let spare = (end_sector - needed_end) as u64 * SECTOR_BYTES as u64;
     let summary = DataSummary { files, bytes: layout.content_bytes(), needed_mm, outer_mm, picture_lost, capacity_bytes: layout.content_bytes() + spare };
-    Ok(Some(Planned { layout, end_sector, summary }))
+    Ok(Planned { layout, end_sector, summary })
 }
 
-/// The same disc as the picture sees it: nothing to draw inside `outer_mm`.
+/// The same disc as the picture sees it: nothing to draw inside `outer_mm`. An area that ends
+/// within the sectors every image keeps plain takes nothing from it.
 pub fn picture_preset(preset: &DiscGeometryPreset, planned: Option<&Planned>) -> DiscGeometryPreset {
     let mut p = preset.clone();
-    if let Some(d) = planned {
+    if let Some(d) = planned.filter(|d| d.end_sector as usize > SYSTEM_HEAD_SECTORS) {
         p.inner_radius_mm = p.inner_radius_mm.max(d.summary.outer_mm);
     }
     p

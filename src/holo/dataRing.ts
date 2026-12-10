@@ -3,7 +3,7 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import { call, pickDataSources, pickFolder } from '../api'
 import type { DiscGeometryPreset } from '../types'
-import type { HoloDataArea, HoloScene } from './scene'
+import { asVolumeLabel, type HoloDataArea, type HoloScene } from './scene'
 
 /** What `data_area::plan` says about the area (`DataSummary`). */
 interface DataSummary { files: number; bytes: number; neededMm: number; outerMm: number; pictureLost: number; capacityBytes: number }
@@ -19,9 +19,9 @@ export function useDataRing(opts: {
   const dataSources = computed(() => scene.value.data?.sources ?? [])
   const dataSummary = ref<DataSummary | null>(null)
   const dataError = ref('')
-  /** Open whenever the ring is set by hand, so the setting in force is never hidden. */
+  /** Open whenever the ring is set by hand or the disc is named, so the setting in force is never hidden. */
   const dataAdvanced = ref(false)
-  watch(() => scene.value.data?.outerMm != null, (byHand) => byHand && (dataAdvanced.value = true), { immediate: true })
+  watch(() => scene.value.data?.outerMm != null || !!scene.value.volumeLabel, (set) => set && (dataAdvanced.value = true), { immediate: true })
   /** The ring may not be narrower than the files need, nor reach the rim. */
   const dataMinMm = computed(() => Math.ceil((dataSummary.value?.neededMm ?? opts.radii().inner) * 10) / 10)
   const dataMaxMm = computed(() => Math.floor(opts.radii().outer - 2))
@@ -54,6 +54,15 @@ export function useDataRing(opts: {
     if (scene.value.data) scene.value.data.outerMm = r
   }
 
+  /** The disc's name from its field, which is left showing what the disc will carry. */
+  function setVolumeLabel(field: HTMLInputElement) {
+    const label = asVolumeLabel(field.value)
+    field.value = label
+    if (label === (scene.value.volumeLabel ?? '')) return
+    pushHistory()
+    scene.value.volumeLabel = label || undefined
+  }
+
   let asked = 0
   watch(
     [() => JSON.stringify(scene.value.data ?? null), opts.preset],
@@ -84,5 +93,5 @@ export function useDataRing(opts: {
     { immediate: true },
   )
 
-  return { dataSources, dataSummary, dataError, dataAdvanced, dataMinMm, dataMaxMm, addDataFiles, addDataFolder, removeDataSource, setDataAuto, setDataOuter }
+  return { dataSources, dataSummary, dataError, dataAdvanced, dataMinMm, dataMaxMm, addDataFiles, addDataFolder, removeDataSource, setDataAuto, setDataOuter, setVolumeLabel }
 }

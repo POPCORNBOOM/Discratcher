@@ -629,6 +629,7 @@
   "holo.dataAddFolder": "Add folder",
   "holo.dataAuto": "Size automatically",
   "holo.dataOuter": "Data area edge",
+  "holo.volumeLabel": "Disc name",
   "holo.dataUsed": "Space used",
   "process.discChanged": "The disc in the drive is now a {disc}, but the calibration image was made for a {image}. Put the original disc back"
 }
