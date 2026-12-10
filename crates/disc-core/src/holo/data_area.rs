@@ -56,6 +56,19 @@ pub fn plan(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, la
     if area.is_empty() {
         return Ok(None);
     }
+    plan_layout(area, preset, image_sectors, label).map(Some)
+}
+
+/// A named disc needs volume descriptors even when its inner ring has no files.
+pub fn plan_named(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, label: &str) -> Result<Planned, String> {
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 16 || label.chars().any(|c| c.is_control() || c.len_utf16() != 1) {
+        return Err("卷标须为 1–16 个可显示字符，不支持表情字符".into());
+    }
+    plan_layout(area, preset, image_sectors, label)
+}
+
+fn plan_layout(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, label: &str) -> Result<Planned, String> {
     let spiral = Spiral::new(preset.spiral_params())?;
     let total = image_sectors;
     let model = spiral.params.total_sectors;
@@ -77,7 +90,7 @@ pub fn plan(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, la
     let picture_lost = ((outer_mm * outer_mm - ri * ri) / (ro * ro - ri * ri)).clamp(0.0, 1.0);
     let spare = (end_sector - needed_end) as u64 * SECTOR_BYTES as u64;
     let summary = DataSummary { files, bytes: layout.content_bytes(), needed_mm, outer_mm, picture_lost, capacity_bytes: layout.content_bytes() + spare };
-    Ok(Some(Planned { layout, end_sector, summary }))
+    Ok(Planned { layout, end_sector, summary })
 }
 
 /// The same disc as the picture sees it: nothing to draw inside `outer_mm`.

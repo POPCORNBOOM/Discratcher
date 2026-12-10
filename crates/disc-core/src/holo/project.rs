@@ -103,6 +103,7 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let resolve = |item: &mut serde_json::Value| {
+        if item.get("engraving").is_some_and(|v| !v.is_null()) { return; }
         if let Some(p) = item.get("path").and_then(|p| p.as_str()) {
             if p != BUILTIN_SAMPLE_PATH && !Path::new(p).is_absolute() {
                 item["path"] = dir.join(p).to_string_lossy().into_owned().into();
@@ -538,7 +539,7 @@ mod tests {
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, engraving: None, layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
@@ -548,6 +549,26 @@ mod tests {
             pos("a").holding(vec![Item::Model(model(model_path, "o")), Item::Model(model(BUILTIN_SAMPLE_PATH, "s"))]),
             pos("b").holding(vec![Item::Picture(picture(picture_path, "i"))]),
         ])
+    }
+
+    #[test]
+    fn editable_engraving_roundtrips_without_a_picture_file() {
+        let dir = std::env::temp_dir().join(format!("holo-engraving-project-{}", std::process::id()));
+        let mut pic = picture("engraving:caption", "caption");
+        pic.engraving = Some(crate::holo::model3d::Engraving {
+            text: "COVERS".into(), font: "Consolas".into(), size_mm: 3.6,
+            outline_mm: 0.4, radius_mm: 30.8, angle_deg: 0.0, inward: false,
+        });
+        let mut scene = bare("unused");
+        scene.positions.truncate(1);
+        scene.positions[0].items = vec![Item::Picture(pic)];
+        scene.volume_label = Some("MY_DISC".into());
+        save(&dir, &scene).unwrap();
+        let (reopened, _) = open(&dir).unwrap();
+        let reopened: Scene = serde_json::from_value(reopened).unwrap();
+        assert_eq!(reopened, scene);
+        assert_eq!(std::fs::read_dir(dir.join(ASSETS_DIR)).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The scene with only the built-in star: nothing of its own to copy.

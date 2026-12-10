@@ -74,6 +74,11 @@
               <UiButton icon-only variant="ghost" :icon="mdiPencilOutline" :aria-label="t('holo.editDescription')" @click="startEdit('description')" />
             </template>
           </div>
+          <label class="field">
+            <span class="small muted">{{ t('holo.volumeLabel') }}</span>
+            <input class="text-input" :value="scene.volumeLabel ?? ''" maxlength="16" placeholder="DISCRATCHER_HOLO"
+              @change="setVolumeLabel($event.target as HTMLInputElement)" />
+          </label>
           <div class="row small disc-size-row">
             <span class="grow muted">{{ t('holo.discSize') }}</span>
             <UiSegmented :model-value="String(designSize)" :options="discSizeOptions" :aria-label="t('holo.discSize')" @update:model-value="setDiscSize" />
@@ -444,7 +449,7 @@
                 @keydown.enter.prevent="pickItem(entry, $event)"
                 @keydown.space.prevent="pickItem(entry, $event)"
               >
-                <img v-if="entry.kind === 'picture' && pictures[entry.item.path]" class="thumb" :src="pictures[entry.item.path].thumbnail" alt="" />
+                <img v-if="entry.kind === 'picture' && thumbnails[entry.item.path]" class="thumb" :src="thumbnails[entry.item.path]" alt="" />
                 <span v-else class="thumb"><UiIcon :path="entry.kind === 'model' ? mdiCubeOutline : mdiImageOutline" :size="16" class="muted" /></span>
                 <span class="grow ellipsis" :data-tooltip="entry.item.name" data-tooltip-overflow>{{ entry.item.name }}</span>
                 <span class="obj-tools">
@@ -485,7 +490,29 @@
               <svg v-if="!position.spin" class="slash" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="55" y1="0" x2="45" y2="100" /></svg>
             </div>
 
-            <template v-if="selectedImage">
+            <UiButton variant="soft" :disabled="imagesFull || !!s.job" @click="addEngraving">{{ t('holo.addEngraving') }}</UiButton>
+            <template v-if="selectedImage?.engraving">
+              <label class="field">
+                <span class="small muted">{{ t('holo.engravingText') }}</span>
+                <input class="text-input" :value="selectedImage.engraving.text" maxlength="96"
+                  @change="changeEngraving({ text: ($event.target as HTMLInputElement).value })" />
+              </label>
+              <UiSelect :model-value="selectedImage.engraving.font" :label="t('holo.engravingFont')" :options="engravingFonts"
+                @update:model-value="changeEngraving({ font: $event as Engraving['font'] })" />
+              <UiSlider :model-value="selectedImage.engraving.sizeMm" :label="t('holo.engravingSize')" :min="1" :max="12" :step="0.1"
+                :format="mm1" @update:model-value="changeEngraving({ sizeMm: $event })" />
+              <UiSlider :model-value="selectedImage.engraving.outlineMm" :label="t('holo.engravingOutline')" :min="0" :max="1.2" :step="0.05"
+                :format="mm1" @update:model-value="changeEngraving({ outlineMm: $event })" />
+              <UiSwitch :model-value="selectedImage.engraving.radiusMm > 0" @update:model-value="toggleEngravingArc">{{ t('holo.engravingArc') }}</UiSwitch>
+              <template v-if="selectedImage.engraving.radiusMm > 0">
+                <UiSlider :model-value="selectedImage.engraving.radiusMm" :label="t('holo.engravingRadius')" :min="8" :max="radii.outer" :step="0.1"
+                  :format="mm1" @update:model-value="changeEngraving({ radiusMm: $event })" />
+                <UiSlider :model-value="selectedImage.engraving.angleDeg" :label="t('holo.engravingAngle')" :min="-180" :max="360" :step="1"
+                  :format="degInt" @update:model-value="changeEngraving({ angleDeg: $event })" />
+                <UiSwitch :model-value="selectedImage.engraving.inward" @update:model-value="changeEngraving({ inward: $event })">{{ t('holo.engravingInward') }}</UiSwitch>
+              </template>
+            </template>
+            <template v-else-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
               <UiSegmented
                 :model-value="selectedImage.colour ? 'colour' : 'mono'"
@@ -1245,7 +1272,8 @@ import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } fro
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio } from '../stores/studio'
 import type { ArtworkAnalysis, DiscGeometryPreset } from '../types'
-import { copyLayer, makeLayer, resetPlacement } from '../layers'
+import { copyLayer, makeLayer, readLayer, resetPlacement } from '../layers'
+import { ENGRAVING_FONTS, engravingBitmap, engravingPath, readEngraving, type Engraving } from '../holo/engraving'
 import { placedGroup, useListDrag } from '../holo/listDrag'
 import { MAX_LAYERS } from '../discRenderer'
 import { deleteUserLamp, saveUserLamp, userLamps } from '../holo/userLamps'
@@ -1331,7 +1359,7 @@ const scenePictures = computed(() => allPictures(scene.value))
 const hasItems = computed(() => scene.value.positions.some((q) => q.items.length > 0))
 /** What the viewport draws, each with the position holding it. */
 const drawnModels = computed(() => placedModels(scene.value))
-const drawnPictures = computed(() => placedPictures(scene.value))
+const drawnPictures = computed(() => placedPictures(scene.value).map((i) => ({ ...i, ...engravingPlacement(i, 2 * radii.value.outer) })))
 const positionObjects = computed(() => position.value.items.filter(isModel))
 /** Positions that want some of the same disc. */
 /** The angle at the top in the preview. */
@@ -2292,9 +2320,76 @@ const zones = computed<ZoneKind>(() => {
 const isCropped = computed(() => hasActiveCrop(position.value))
 /** Thumbnails and tone hints, by path. */
 const pictures = ref<Record<string, ArtworkAnalysis>>({})
-const thumbnails = computed(() => Object.fromEntries(Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail])))
+const thumbnails = computed(() => Object.fromEntries([
+  ...Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail]),
+  ...scenePictures.value.flatMap((i) => i.engraving ? [[i.path, engravingBitmap(i.engraving).url]] : []),
+]))
+
+const engravingFonts = ENGRAVING_FONTS.map((font) => ({ value: font, label: font }))
+
+function engravingPlacement(item: HoloImage, diameter: number): Partial<HoloImage> {
+  if (!item.engraving) return {}
+  const b = engravingBitmap(item.engraving)
+  const arc = item.engraving.radiusMm > 0
+  return { width: b.width, height: b.height, size: b.longMm / diameter,
+    ...(arc ? { x: b.xMm / diameter, y: b.yMm / diameter, rotationDeg: 0, stretchX: 1, stretchY: 1 } : {}) }
+}
+
+/** Give preview and ISO the same raster without adding picture files to the saved project. */
+function renderSceneForSolve(preset: DiscGeometryPreset): HoloScene {
+  const snapshot = cloneScene(scene.value)
+  for (const p of snapshot.positions) {
+    for (const item of p.items) {
+      if (!isPicture(item) || !item.engraving) continue
+      Object.assign(item, engravingPlacement(item, 2 * preset.outerRadiusMm), { path: engravingBitmap(item.engraving).url })
+    }
+  }
+  return snapshot
+}
+
+function addEngraving() {
+  if (imagesFull.value) return
+  const id = makeObjectId()
+  const engraving = readEngraving({ text: t('holo.engravingSample') })!
+  const layer = readLayer({ id, path: engravingPath(id), name: engraving.text, y: -0.28 })!
+  pushHistory()
+  position.value.items.unshift({ ...layer, kind: 'picture', colour: false, engraving })
+  choosePicture(id)
+  tab.value = 'edit'
+}
+
+function changeEngraving(patch: Partial<Engraving>) {
+  const item = selectedImage.value
+  if (!item?.engraving) return
+  const next = readEngraving({ ...item.engraving, ...patch })!
+  if (JSON.stringify(next) === JSON.stringify(item.engraving)) return
+  pushHistory()
+  item.engraving = next
+  item.name = next.text
+}
+
+function toggleEngravingArc(arc: boolean) {
+  if (arc && selectedImage.value) {
+    const { x, y } = selectedImage.value
+    changeEngraving({ radiusMm: Math.max(8, Math.hypot(x, y) * 2 * radii.value.outer), angleDeg: Math.atan2(x, -y) * 180 / Math.PI })
+  } else changeEngraving({ radiusMm: 0 })
+}
+
+function setVolumeLabel(input: HTMLInputElement) {
+  const label = input.value.trim()
+  if (Array.from(label).some((c) => c.length !== 1 || /[\u0000-\u001f\u007f-\u009f]/.test(c))) {
+    input.value = scene.value.volumeLabel ?? ''
+    notifyError(t('holo.volumeLabelInvalid'))
+    return
+  }
+  input.value = label
+  if (label === (scene.value.volumeLabel ?? '')) return
+  pushHistory()
+  if (label) scene.value.volumeLabel = label
+  else delete scene.value.volumeLabel
+}
 const allImagePaths = computed(() => {
-  const paths = scenePictures.value.map((i) => i.path)
+  const paths = scenePictures.value.filter((i) => !i.engraving).map((i) => i.path)
   for (const q of scene.value.positions) {
     for (const c of q.crops) {
       if (c.kind === 'mask') paths.push(c.path)
@@ -2339,7 +2434,15 @@ function removeImage(id: string) {
 
 /** A copy of a model or a picture, nudged aside so it can be told apart. */
 function copyOfItem(item: HoloItem): HoloItem {
-  if (isPicture(item)) return copyLayer(item)
+  if (isPicture(item)) {
+    const copy = copyLayer(item)
+    if (copy.engraving) {
+      copy.engraving = { ...copy.engraving }
+      copy.path = engravingPath(copy.id)
+      if (copy.engraving.radiusMm > 0) copy.engraving.angleDeg = (copy.engraving.angleDeg + 370) % 360
+    }
+    return copy
+  }
   return {
     ...item,
     id: makeObjectId(),
@@ -2660,7 +2763,12 @@ function onTransformChange(payload: { id: string; positionMm: Vec3; rotationDeg:
 /** A picture moved, turned or sized with the handles in the 3D view. */
 function onImageTransform(p: { id: string; x: number; y: number; size: number; stretchX: number; stretchY: number; rotationDeg: number }) {
   const img = scenePictures.value.find((i) => i.id === p.id)
-  if (img) Object.assign(img, { x: p.x, y: p.y, size: p.size, stretchX: p.stretchX, stretchY: p.stretchY, rotationDeg: p.rotationDeg })
+  if (!img || (img.engraving?.radiusMm ?? 0) > 0) return
+  if (img.engraving) {
+    const old = engravingPlacement(img, 2 * radii.value.outer).size!
+    if (old > 0) img.engraving.sizeMm = Math.min(12, Math.max(1, img.engraving.sizeMm * p.size / old))
+  }
+  Object.assign(img, { x: p.x, y: p.y, size: p.size, stretchX: p.stretchX, stretchY: p.stretchY, rotationDeg: p.rotationDeg })
 }
 
 
@@ -3347,7 +3455,7 @@ async function startDesign(start: DesignStart, target: DesignTarget) {
 
 async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   const missing = await ensureMeshesLoaded(allModels(loaded))
-  const imagePaths = new Set<string>(allPictures(loaded).map((i) => i.path))
+  const imagePaths = new Set<string>(allPictures(loaded).filter((i) => !i.engraving).map((i) => i.path))
   for (const q of loaded.positions) {
     for (const c of q.crops) {
       if (c.kind === 'mask') imagePaths.add(c.path)
@@ -3468,7 +3576,8 @@ async function solveScene() {
         solvedVersion = version
         break
       }
-      const request = { scene: cloneScene(scene.value), options: sceneOptions(), preset: activePresetForPreview() }
+      const preset = activePresetForPreview()
+      const request = { scene: renderSceneForSolve(preset), options: sceneOptions(), preset }
       previewBusy.value = true
       const key = `${request.preset.id} ${request.preset.channelBitLengthNm} ${request.preset.basePitchUm}`
       if (tablesFor !== key) {
@@ -3507,7 +3616,7 @@ function sceneChanged() {
 /** What the disc is made from, read once when asked: burning and exporting make the same image. */
 function discImage() {
   const preset = s.preset!
-  const sceneSnapshot = cloneScene(scene.value)
+  const sceneSnapshot = renderSceneForSolve(preset)
   const sceneOpts = sceneOptions()
   // Flat pictures show in any light; a disc of nothing else needs no viewing guide.
   const tone = carveTone()

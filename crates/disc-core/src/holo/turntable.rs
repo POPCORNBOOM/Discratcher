@@ -1043,6 +1043,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let picture = |path: &std::path::Path| SceneImage {
             id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None,
+            engraving: None,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         };
         let at = |path: &std::path::Path, crop_deg: f64| Scene::of(vec![pos("0", 0.0, crop_deg).holding(vec![Item::Picture(picture(path))])]);
@@ -1142,6 +1143,7 @@ mod tests {
         let model = star(0.0, 41.0);
         let picture = SceneImage {
             id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None,
+            engraving: None,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 30.0 / across, ..crate::artwork::Layer::plain() },
         };
         let shared = design::shared_codebook(0.1333);
@@ -1232,6 +1234,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure: None,
+            engraving: None,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1279,6 +1282,7 @@ mod tests {
             height: 16,
             colour: true,
             exposure: None,
+            engraving: None,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1453,6 +1457,7 @@ mod tests {
             height: 16,
                         colour,
             exposure: None,
+            engraving: None,
             layer: crate::artwork::Layer {
                 path: path.to_string_lossy().into(),
                 x: 41.0 / across,
@@ -1515,6 +1520,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure,
+            engraving: None,
             layer: crate::artwork::Layer {
                 path: rgbw_path.to_string_lossy().into(),
                 x: 41.0 / across,

@@ -1,3 +1,4 @@
+import { engravingPath, readEngraving, type Engraving } from './engraving'
 import { fileName, readLayer } from '../layers'
 import type { ArtworkAnalysis, DiscGeometryPreset, Layer } from '../types'
 import {
@@ -199,7 +200,7 @@ export interface HoloPosition {
  * the top (`disc_core::holo::model3d::SceneImage`).
  */
 /** `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`. */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number }
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; engraving?: Engraving }
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -218,6 +219,7 @@ export interface HoloScene {
   distanceMm?: number
   /** A line about the design, saved with it; absent when empty. */
   description?: string
+  volumeLabel?: string
   /** Files written in the inner ring (`data_area::DataArea`); absent when the disc is all picture. */
   data?: HoloDataArea
 }
@@ -300,7 +302,7 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return { ...i }
+  if (i.kind === 'picture') return { ...i, ...(i.engraving ? { engraving: { ...i.engraving } } : {}) }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -318,6 +320,7 @@ export function cloneScene(scene: HoloScene): HoloScene {
     ...(scene.lampMm ? { lampMm: [...scene.lampMm] as Vec3 } : {}),
     ...(scene.distanceMm != null ? { distanceMm: scene.distanceMm } : {}),
     ...(scene.description ? { description: scene.description } : {}),
+    ...(scene.volumeLabel ? { volumeLabel: scene.volumeLabel } : {}),
     ...(tidyData(scene.data) ? { data: tidyData(scene.data) } : {}),
     positions: scene.positions.map((p) => ({ ...p, crops: p.crops.map((c) => cloneCrop(c)), items: p.items.map(cloneItem) })),
   }
@@ -560,12 +563,14 @@ function asPicture(item: unknown): HoloImage | null {
   const read = readLayer(item) as (Layer & { positionId?: unknown }) | null
   if (!read) return null
   // Which position holds it is where it is listed, no longer a field of its own.
-  const { positionId: _, ...l } = read
+  const { positionId: _, engraving: _savedEngraving, ...l } = read as Layer & { positionId?: unknown; engraving?: unknown }
   const raw = item as Record<string, unknown>
+  const engraving = readEngraving(raw.engraving)
   return {
     ...l,
+    ...(engraving ? { engraving, name: engraving.text, path: engravingPath(l.id) } : {}),
     kind: 'picture',
-    colour: !!raw.colour,
+    colour: !engraving && !!raw.colour,
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
   }
 }
@@ -642,6 +647,7 @@ export function validateScene(raw: unknown): HoloScene {
     // A design from before the distance was saved was solved at the usual one.
     distanceMm: typeof rec.distanceMm === 'number' && Number.isFinite(rec.distanceMm) ? Math.round(Math.min(600, Math.max(150, rec.distanceMm))) : DEFAULT_DISTANCE_MM,
     ...(typeof rec.description === 'string' && rec.description.trim() ? { description: rec.description.trim() } : {}),
+    ...(typeof rec.volumeLabel === 'string' && rec.volumeLabel.trim() ? { volumeLabel: rec.volumeLabel.trim() } : {}),
     ...(asData(rec.data) ? { data: asData(rec.data) } : {}),
   }
 }

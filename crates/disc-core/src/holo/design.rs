@@ -1466,6 +1466,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn holo_iso_writes_named_volume_with_or_without_files() {
+        use super::super::data_area::{self, DataArea};
+        let shared = shared_codebook(0.1333);
+        let total = 16 * 96;
+        let preset = DiscGeometryPreset { total_sectors: total, ..reference_preset() };
+        let k = shared.1.options;
+        let solved = Solved { grid: 1, options: k, weights: vec![1.0 / k as f32; k], error: 0.0 };
+        let dir = std::env::temp_dir().join(format!("holo-volume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let song = dir.join("track.mp3");
+        std::fs::write(&song, b"test audio data").unwrap();
+        let iso = dir.join("named.iso");
+        let cancel = AtomicBool::new(false);
+        for sources in [vec![], vec![crate::datafs::DataSource { path: song.to_string_lossy().into() }]] {
+            let planned = data_area::plan_named(&DataArea { sources, outer_mm: None }, &preset, total, "MY_DISC").unwrap();
+            build_iso(&preset, total, &shared.0, &solved, None, Some(&planned), iso.to_str().unwrap(), &cancel, &|_| {}).unwrap();
+            let bytes = std::fs::read(&iso).unwrap();
+            assert_eq!(&bytes[16 * SECTOR_BYTES + 40..16 * SECTOR_BYTES + 47], b"MY_DISC");
+            assert_eq!(&bytes[17 * SECTOR_BYTES + 40..17 * SECTOR_BYTES + 54], b"\0M\0Y\0_\0D\0I\0S\0C");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Files given an inner ring come back from a real mount; the picture still starts past it.
     #[test]
     #[ignore = "mounts an image with hdiutil; macOS only"]

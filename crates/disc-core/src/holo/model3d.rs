@@ -712,6 +712,9 @@ pub struct Scene {
     /// A line about the design, for the person who opens it; never used to build anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The mounted disc name, stored in the ISO volume descriptors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_label: Option<String>,
     /// Files written in the inner ring; the picture is carved outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<super::data_area::DataArea>,
@@ -721,7 +724,7 @@ pub struct Scene {
 impl Scene {
     /// `positions` and nothing else: the default lamp and eye.
     pub(crate) fn of(positions: Vec<Position>) -> Self {
-        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, data: None }
+        Scene { version: SCENE_VERSION, positions, lamp_mm: None, distance_mm: None, description: None, volume_label: None, data: None }
     }
 
     /// `models` at one position, not turned.
@@ -761,9 +764,10 @@ impl Scene {
         self.positions.iter().flat_map(|p| {
             p.items
                 .iter()
-                .map(|i| match i {
-                    Item::Model(o) => o.path.as_str(),
-                    Item::Picture(pic) => pic.layer.path.as_str(),
+                .filter_map(|i| match i {
+                    Item::Model(o) => Some(o.path.as_str()),
+                    Item::Picture(pic) if pic.engraving.is_none() => Some(pic.layer.path.as_str()),
+                    Item::Picture(_) => None,
                 })
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
         })
@@ -774,9 +778,10 @@ impl Scene {
         self.positions.iter_mut().flat_map(|p| {
             p.items
                 .iter_mut()
-                .map(|i| match i {
-                    Item::Model(o) => &mut o.path,
-                    Item::Picture(pic) => &mut pic.layer.path,
+                .filter_map(|i| match i {
+                    Item::Model(o) => Some(&mut o.path),
+                    Item::Picture(pic) if pic.engraving.is_none() => Some(&mut pic.layer.path),
+                    Item::Picture(_) => None,
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })
@@ -803,8 +808,24 @@ pub struct SceneImage {
     /// `turntable::DEFAULT_PICTURE_EXPOSURE`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f64>,
+    /// An editable source rendered by the designer before previewing or exporting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engraving: Option<Engraving>,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Engraving {
+    pub text: String,
+    pub font: String,
+    pub size_mm: f64,
+    pub outline_mm: f64,
+    /// Zero for straight text. Otherwise the radius of the baseline about the disc centre.
+    pub radius_mm: f64,
+    pub angle_deg: f64,
+    pub inward: bool,
 }
 
 /// Optional viewing / lamp parameters when composing a 3D `Scene` into hologram target views.

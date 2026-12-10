@@ -102,7 +102,13 @@ pub struct Picture {
 impl Picture {
     /// `max_edge` caps the long edge; `None` keeps the source size.
     pub fn load(path: &Path, max_edge: Option<u32>) -> Result<Self, String> {
-        let img = image::open(path).map_err(|e| format!("无法读取图像 {}：{e}", path.display()))?;
+        let img = if let Some(encoded) = path.to_str().and_then(|p| p.strip_prefix("data:image/png;base64,")) {
+            if encoded.len() > 8 * 1024 * 1024 { return Err("刻字图层超出大小限制".into()); }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| e.to_string())?;
+            image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).map_err(|e| e.to_string())?
+        } else {
+            image::open(path).map_err(|e| format!("无法读取图像 {}：{e}", path.display()))?
+        };
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
             return Err("图像是空的".into());

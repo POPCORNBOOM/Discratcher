@@ -595,8 +595,12 @@ fn data_plan(
     preset: &DiscGeometryPreset,
     image_sectors: u32,
 ) -> Result<Option<disc_core::holo::data_area::Planned>, String> {
+    use disc_core::holo::data_area;
+    if let Some(label) = scene.volume_label.as_deref().filter(|name| !name.trim().is_empty()) {
+        return data_area::plan_named(scene.data.as_ref().unwrap_or(&data_area::DataArea::default()), preset, image_sectors, label).map(Some);
+    }
     match &scene.data {
-        Some(d) => disc_core::holo::data_area::plan(d, preset, image_sectors, disc_core::iso9660::HOLO_VOLUME),
+        Some(d) => data_area::plan(d, preset, image_sectors, disc_core::iso9660::HOLO_VOLUME),
         None => Ok(None),
     }
 }
