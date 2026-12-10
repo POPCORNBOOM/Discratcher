@@ -263,7 +263,7 @@
   "holo.gestureTilt": "Move to tilt",
   "holo.opened": "Opened {name}",
   "holo.pos": "Position (mm)",
-  "holo.previewEmpty": "Add a model first",
+  "holo.previewEmpty": "Add a model or picture first",
   "holo.previewSolve": "Solving hologram…",
   "holo.redo": "Redo",
   "holo.reset": "Reset",

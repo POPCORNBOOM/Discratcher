@@ -11,6 +11,13 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
+/// Reads a picture by what is in the file, whatever its name ends with: chat programs save PNG
+/// pictures as `.jpg`.
+pub fn open_image(path: &Path) -> Result<image::DynamicImage, String> {
+    let read = || image::ImageReader::open(path)?.with_guessed_format()?.decode();
+    read().map_err(|e| format!("无法读取图像 {}：{e}", path.display()))
+}
+
 /// One picture placed on the disc. Layers are listed bottom first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,7 +147,7 @@ pub struct Picture {
 impl Picture {
     /// `max_edge` caps the long edge; `None` keeps the source size.
     pub fn load(path: &Path, max_edge: Option<u32>) -> Result<Self, String> {
-        let img = image::open(path).map_err(|e| format!("无法读取图像 {}：{e}", path.display()))?;
+        let img = open_image(path)?;
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
             return Err("图像是空的".into());
@@ -553,7 +560,7 @@ impl Composition {
 /// The picture squeezed onto a `size` square for the live preview: per pixel its luma,
 /// then its coverage. The preview stretches it back to the picture's own shape.
 pub fn preview_texture(path: &Path, size: u32) -> Result<Vec<u8>, String> {
-    let img = image::open(path).map_err(|e| format!("无法读取图像 {}：{e}", path.display()))?;
+    let img = open_image(path)?;
     let p = Picture::from_rgba(&img.resize_exact(size, size, FilterType::Triangle).to_rgba8());
     Ok(p.luma.iter().zip(&p.alpha).flat_map(|(&l, &a)| [l, a]).collect())
 }
@@ -584,7 +591,7 @@ pub struct ArtworkAnalysis {
 pub const INVERT_SUGGEST_RATIO: f64 = 0.35;
 
 pub fn analyze(path: &Path) -> Result<ArtworkAnalysis, String> {
-    let img = image::open(path).map_err(|e| format!("无法读取图像 {}：{e}", path.display()))?;
+    let img = open_image(path)?;
     let (width, height) = img.dimensions();
     let rgba = img.to_rgba8();
     let mut dark = 0u64;
@@ -636,6 +643,15 @@ pub(crate) mod tests {
         let d = std::env::temp_dir().join(format!("disc-core-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_picture_is_read_by_what_it_holds_not_by_its_name() {
+        let path = std::env::temp_dir().join(format!("disc-core-misnamed-{}.jpg", std::process::id()));
+        image::GrayImage::from_pixel(4, 3, image::Luma([40])).save_with_format(&path, image::ImageFormat::Png).unwrap();
+        let read = analyze(&path).map(|a| (a.width, a.height));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read, Ok((4, 3)));
     }
 
     #[test]

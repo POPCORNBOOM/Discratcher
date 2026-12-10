@@ -263,7 +263,7 @@
   "holo.gestureTilt": "移动倾斜",
   "holo.opened": "已打开 {name}",
   "holo.pos": "位置 (mm)",
-  "holo.previewEmpty": "请先添加模型",
+  "holo.previewEmpty": "请先添加模型或图片",
   "holo.previewSolve": "正在求解全息…",
   "holo.redo": "重做",
   "holo.reset": "重置",

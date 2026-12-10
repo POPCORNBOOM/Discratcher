@@ -485,7 +485,7 @@ fn srgb_to_linear(v: u8) -> f32 {
 }
 
 fn load_target(path: &str, grid: usize, exposure: f64) -> Result<Target, String> {
-    let img = image::open(path).map_err(|e| format!("无法读取图像 {path}：{e}"))?;
+    let img = crate::artwork::open_image(path.as_ref())?;
     let img = img.resize_exact(grid as u32, grid as u32, image::imageops::FilterType::Triangle).to_rgba8();
     let mut rgb = Vec::with_capacity(grid * grid);
     let mut weight = Vec::with_capacity(grid * grid);

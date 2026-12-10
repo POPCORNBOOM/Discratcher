@@ -1,6 +1,7 @@
 <template>
   <div ref="host" class="preview" :class="{ dragging }" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up" @pointerleave="leave" @wheel.prevent="wheel">
-    <canvas ref="canvas" />
+    <!-- Nothing solved, nothing seen: the canvas keeps the last disc drawn on it. -->
+    <canvas v-show="weights" ref="canvas" />
     <div v-if="error" class="notice warn fallback">{{ error }}</div>
   </div>
 </template>
