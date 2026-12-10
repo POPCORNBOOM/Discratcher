@@ -563,6 +563,7 @@
           :selected-crop-id="selectedCropId"
           :isolate="isolate"
           :zones="zones"
+          :dead-zone-carriers="!!scene.deadZoneCarriers"
           @select="selectObject"
           @select-image="choosePicture"
           @image-transform="onImageTransform"
@@ -1406,8 +1407,17 @@ const selectedFrame = computed(() => {
   return k < 0 ? null : k
 })
 watch(selectedImageId, (id) => { if (id) openPositionPart('contents') })
-/** With no model or picture picked, the zones for models and for colour pictures take turns. */
-const takingTurns = computed(() => !selectedImage.value && !selectedObj.value)
+/** What the position holds that has zones of its own; an empty one may come to hold either. */
+const zoneKinds = computed<ZoneKind[]>(() => {
+  const held = position.value.items
+  if (!held.length) return ['depth', 'colour']
+  const kinds: ZoneKind[] = []
+  if (held.some(isModel)) kinds.push('depth')
+  if (held.some((i) => !isModel(i) && i.colour)) kinds.push('colour')
+  return kinds
+})
+/** With no model or picture picked, the zones for models and for colour pictures take turns where both matter. */
+const takingTurns = computed(() => !selectedImage.value && !selectedObj.value && zoneKinds.value.length > 1)
 const ZONE_TURN_MS = 3000
 const turnShowsColour = ref(false)
 let zoneTurnTimer = 0
@@ -1418,11 +1428,11 @@ watch(takingTurns, (on) => {
 }, { immediate: true })
 onBeforeUnmount(() => window.clearInterval(zoneTurnTimer))
 /** The disc's zones follow the selection: colour or crop-only for a picture, depth for a model,
- * and depth and colour in turn when neither is picked. */
+ * and when neither is picked whatever the position holds, depth and colour in turn if both. */
 const zones = computed<ZoneKind>(() => {
   if (selectedImage.value) return selectedImage.value.colour ? 'colour' : 'crop'
   if (selectedObj.value) return 'depth'
-  return turnShowsColour.value ? 'colour' : 'depth'
+  return zoneKinds.value[turnShowsColour.value ? 1 : 0] ?? 'crop'
 })
 const isCropped = computed(() => hasActiveCrop(position.value))
 /** Thumbnails and tone hints, by path. */

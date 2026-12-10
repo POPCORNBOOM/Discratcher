@@ -100,7 +100,7 @@ import { round1, type HoloImage, type HoloPosition, type HoloSceneObject, type H
 type Model = Placed<HoloSceneObject>
 type Picture = Placed<HoloImage>
 import { createPositionCropMasks, inPositionCrop, inSingleCrop } from '../holo/cropGlsl'
-import { spinLookDeg, ZONE_KIND_VALUE, zonesMaterial, type ZoneKind } from '../holo/usability'
+import { COLOUR_REACH, COLOUR_REACH_DEAD_ZONE, spinLookDeg, ZONE_KIND_VALUE, zonesMaterial, type ZoneKind } from '../holo/usability'
 import { layerBox, layerExtent } from '../layers'
 
 export type GizmoMode = 'all' | 'translate' | 'rotate' | 'scale'
@@ -193,6 +193,8 @@ const props = defineProps<{
   groupIds: string[]
   /** What the zones on the disc show. */
   zones: ZoneKind
+  /** The design is solved with the dead-zone carriers, so colour pictures can be used further in. */
+  deadZoneCarriers: boolean
 }>()
 
 const emit = defineEmits<{
@@ -508,6 +510,7 @@ function updateZones() {
   ;(u.lamp.value as Vector3).set(...props.lampMm)
   u.distance.value = props.distanceMm
   u.kind.value = ZONE_KIND_VALUE[props.zones]
+  ;(u.colourReach.value as Vector2).set(...(props.deadZoneCarriers ? COLOUR_REACH_DEAD_ZONE : COLOUR_REACH))
   u.inner.value = pictureInner()
   u.outer.value = props.outerRadiusMm
   const here = currentPosition()
@@ -1886,7 +1889,7 @@ watch(() => [props.positions, props.positionId, props.thumbnails], () => {
   updateZones()
   syncPictures()
 }, { deep: true })
-watch(() => [props.lampMm, props.distanceMm, props.zones], () => {
+watch(() => [props.lampMm, props.distanceMm, props.zones, props.deadZoneCarriers], () => {
   updateZones()
   syncLamp()
   eyeCamera?.place(props.distanceMm)

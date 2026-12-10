@@ -1382,7 +1382,7 @@ mod tests {
             t * t * (3.0 - 2.0 * t)
         };
         let (gt, gr) = centre_g(opts, lamp_mm, at);
-        let reach = smooth(0.22, 0.28, gt) * (1.0 - smooth(0.48, 0.60, gt));
+        let reach = smooth(0.14, 0.26, gt) * (1.0 - smooth(0.48, 0.60, gt));
         let along = (0.33 / gt.max(0.24)).powf(1.5).min(1.0);
         let radial = gr / 0.46;
         reach * along * (-0.5 * radial * radial).exp()

@@ -16,6 +16,15 @@ export const ZONE_HUE_TURN_DEG = 80
 export const ZONE_GRADES: [number, number] = [0.41, 0.71]
 /** Either side of a grade's edge, how far one grade fades into the next. */
 export const ZONE_GRADE_BLEND = 0.07
+/**
+ * The |g_t| over which colour pictures go from unusable to as good as anywhere. Measured with the
+ * colour solver at several lamps and radii (Oklab error, soft colours / red): 0.16 / 0.29 at 0.15,
+ * 0.04 / 0.17 at 0.19, 0.03 / 0.13 from 0.21 up, though there a tilt still shifts them more.
+ * `colour_suit` in `turntable.rs` is the same.
+ */
+export const COLOUR_REACH: [number, number] = [0.14, 0.26]
+/** The same with the dead-zone carriers: 0.17 / 0.30 at 0.07, 0.08 / 0.23 at 0.09, 0.07 / 0.15 at 0.15. Simulated only. */
+export const COLOUR_REACH_DEAD_ZONE: [number, number] = [0.07, 0.24]
 
 /**
  * Where a spinning position is looked at, degrees clockwise from 12 o'clock: a quarter turn on from
@@ -59,6 +68,7 @@ export function zonesMaterial(initialCropMap: Texture | null = null): ShaderMate
       hatchMm: { value: 2.4 },
       spin: { value: 0 },
       suit: { value: new Vector2() },
+      colourReach: { value: new Vector2(...COLOUR_REACH) },
       lookRad: { value: Math.PI / 2 },
       // The accent, as written (sRGB): the shader's output is not converted.
       accent: { value: new Color().setHex(themeColor('--oc-accent'), LinearSRGBColorSpace) },
@@ -75,6 +85,7 @@ export function zonesMaterial(initialCropMap: Texture | null = null): ShaderMate
       uniform float distance, span, colourMix, phi, hasCrop, kind, inner, outer, hatchMm, spin, lookRad;
       // With nothing selected, how much the places that suit models and colour pictures are shown.
       uniform vec2 suit;
+      uniform vec2 colourReach;
       uniform vec3 accent, hatch;
       vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
       vec3 toSrgb(vec3 c) { c = clamp(c, 0.0, 1.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
@@ -132,7 +143,7 @@ export function zonesMaterial(initialCropMap: Texture | null = null): ShaderMate
       float colourAt(vec3 p, vec2 r) {
         // Seen from the head centre, as colour pictures are solved.
         vec2 g = abs(gAt(p, r, 0.0));
-        float reach = smoothstep(0.22, 0.28, g.x) * (1.0 - smoothstep(0.48, 0.60, g.x));
+        float reach = smoothstep(colourReach.x, colourReach.y, g.x) * (1.0 - smoothstep(0.48, 0.60, g.x));
         float along = min(1.0, pow(0.33 / max(g.x, 0.24), 1.5));
         float br = g.y / 0.46;
         return reach * along * exp(-0.5 * br * br);
