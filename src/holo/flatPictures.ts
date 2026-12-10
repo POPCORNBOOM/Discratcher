@@ -20,7 +20,7 @@ import {
 } from 'three'
 import { tint } from '../theme'
 import { layerBox, layerExtent } from '../layers'
-import { RING_GLSL } from '../ringMap'
+import { RING_GLSL, ringBand } from '../ringMap'
 import type { HoloImage, HoloPosition, Placed } from './scene'
 
 const VERTEX = `
@@ -42,6 +42,8 @@ uniform float gain, shift, invert, colour, hasCrop, inner, outer, opacity, picke
 // drawn over the whole disc (wide 1) and placed here: place its centre and turn's cosine and
 // sine, grid a tile cell's width and height, the grid's turn, and the row stagger.
 uniform float wide, ring;
+// The ring's band, as \`ringBand\` gives it.
+uniform vec4 band;
 uniform vec4 place, grid;
 uniform vec2 ext, box;
 uniform float stagger;
@@ -72,7 +74,7 @@ void main() {
     }
     local = vec2(place.z * d.x + place.w * d.y, -place.w * d.x + place.z * d.y);
   }
-  vec2 st = ring > 0.5 ? ringUv(local, ext) : local / ext + 0.5;
+  vec2 st = ring > 0.5 ? ringUv(local, ext, band) : local / ext + 0.5;
   if (st.x < 0.0 || st.y < 0.0 || st.x > 1.0 || st.y > 1.0) discard;
   if (pixelated > 0.5) st = (min(floor(st * pixels), pixels - 1.0) + 0.5) / pixels;
   vec2 uv = vec2(st.x, 1.0 - st.y);
@@ -127,6 +129,7 @@ function placeEntry(e: Entry, img: HoloImage, across: number) {
   u.toGroup.value.copy(e.mesh.matrix)
   u.wide.value = img.repeat ? 1 : 0
   u.ring.value = img.ring ? 1 : 0
+  ;(u.band.value as Vector4).set(...ringBand(img, (ew || 1) / (eh || 1)))
   ;(u.place.value as Vector4).set(img.x, img.y, Math.cos(turn), Math.sin(turn))
   ;(u.ext.value as Vector2).set(ew || 1, eh || 1)
   ;(u.box.value as Vector2).set(bw || 1, bh || 1)
@@ -188,7 +191,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
             map: { value: null }, cropMap: { value: st.cropFor(img.positionId).texture }, toGroup: { value: new Matrix4() },
             gain: { value: 1 }, shift: { value: 0 }, invert: { value: 0 }, colour: { value: 0 },
             hasCrop: { value: 0 }, inner: { value: 0 }, outer: { value: 0 }, opacity: { value: 1 }, picked: { value: 0 },
-            wide: { value: 0 }, ring: { value: 0 }, place: { value: new Vector4() }, grid: { value: new Vector4() }, ext: { value: new Vector2(1, 1) }, box: { value: new Vector2(1, 1) }, stagger: { value: 0 },
+            wide: { value: 0 }, ring: { value: 0 }, band: { value: new Vector4() }, place: { value: new Vector4() }, grid: { value: new Vector4() }, ext: { value: new Vector2(1, 1) }, box: { value: new Vector2(1, 1) }, stagger: { value: 0 },
             pixelated: { value: 0 }, pixels: { value: new Vector2(1, 1) },
           },
         })
@@ -219,7 +222,8 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
       e.img = img
       e.across = across
       placeEntry(e, img, across)
-      e.mesh.renderOrder = 2 + order
+      // Kept under the outline and handles (49 up); pictures that tie go by their height, set above.
+      e.mesh.renderOrder = Math.min(48, 2 + order)
       e.mesh.visible = !!e.texture && (!st.only || st.only === img.id)
       e.outline.visible = img.id === st.selectedId && !img.repeat
       const crop = st.cropFor(img.positionId)

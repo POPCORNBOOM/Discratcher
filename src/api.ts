@@ -67,6 +67,16 @@ export async function pickImage(): Promise<string | null> {
   return typeof r === 'string' ? r : null
 }
 
+/** Several pictures at once, in the order the dialog gives them. */
+export async function pickImages(): Promise<string[]> {
+  if (mock) return ['/Users/demo/frame-2.png', '/Users/demo/frame-3.png']
+  const r = await open({
+    multiple: true,
+    filters: [{ name: t('dialog.imageFilter'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tiff'] }],
+  })
+  return Array.isArray(r) ? r : typeof r === 'string' ? [r] : []
+}
+
 let mockModels = 0
 
 export async function pickModel(): Promise<string | null> {

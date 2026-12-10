@@ -117,6 +117,7 @@ interface FrameDragTarget {
   imgHeight: number
   /** A picture bent into a ring fills a square. */
   ring?: boolean
+  ringInner?: number
   x: number
   y: number
   size: number
@@ -135,6 +136,7 @@ interface PictureDragState {
   imgWidth: number
   imgHeight: number
   ring?: boolean
+  ringInner?: number
   across: number
   startLocalX: number
   startLocalY: number
@@ -970,6 +972,7 @@ function frameTargetFromImage(img: Picture): FrameDragTarget | null {
     imgWidth: img.width,
     imgHeight: img.height,
     ring: img.ring,
+    ringInner: img.ringInner,
     x: img.x,
     y: img.y,
     size: img.size,
@@ -1420,6 +1423,7 @@ function beginFrameDrag(e: PointerEvent, item: FrameDragTarget, mode: PictureDra
     imgWidth: item.imgWidth,
     imgHeight: item.imgHeight,
     ring: item.ring,
+    ringInner: item.ringInner,
     across,
     startLocalX: dragLocal.x,
     startLocalY: dragLocal.y,
@@ -1502,7 +1506,7 @@ function updatePictureDrag(e: PointerEvent) {
       : round1(wrapRotationDeg(rawDeg))
   }
 
-  const [ew, eh] = layerBox({ width: drag.imgWidth, height: drag.imgHeight, size, stretchX, stretchY, ring: drag.ring })
+  const [ew, eh] = layerBox({ width: drag.imgWidth, height: drag.imgHeight, size, stretchX, stretchY, ring: drag.ring, ringInner: drag.ringInner })
   const widthMm = ew * drag.across
   const heightMm = eh * drag.across
   if (drag.targetKind === 'image') {

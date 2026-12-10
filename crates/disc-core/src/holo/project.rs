@@ -102,11 +102,23 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
         v => return Err(format!("不支持的场景版本：{}", v.map_or("?".into(), |v| v.to_string()))),
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let absolute = |p: &mut serde_json::Value| {
+        if let Some(s) = p.as_str() {
+            if s != BUILTIN_SAMPLE_PATH && !Path::new(s).is_absolute() {
+                *p = dir.join(s).to_string_lossy().into_owned().into();
+            }
+        }
+    };
     let resolve = |item: &mut serde_json::Value| {
-        if item.get("engraving").is_some_and(|v| !v.is_null()) { return; }
-        if let Some(p) = item.get("path").and_then(|p| p.as_str()) {
-            if p != BUILTIN_SAMPLE_PATH && !Path::new(p).is_absolute() {
-                item["path"] = dir.join(p).to_string_lossy().into_owned().into();
+        if item.get("engraving").is_none_or(|v| v.is_null()) {
+            if let Some(p) = item.get_mut("path") {
+                absolute(p);
+            }
+        }
+        // A frame is placed on its own, so it carries its own path.
+        for f in item.get_mut("frames").and_then(|f| f.as_array_mut()).into_iter().flatten() {
+            if let Some(p) = f.get_mut("path") {
+                absolute(p);
             }
         }
     };
@@ -539,7 +551,7 @@ mod tests {
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, engraving: None, layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, engraving: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
@@ -553,7 +565,7 @@ mod tests {
 
     #[test]
     fn editable_engraving_roundtrips_without_a_picture_file() {
-        let dir = std::env::temp_dir().join(format!("holo-engraving-project-{}", std::process::id()));
+        let design = dir("engraving");
         let mut pic = picture("engraving:caption", "caption");
         pic.engraving = Some(crate::holo::model3d::Engraving {
             text: "COVERS".into(), font: "Consolas".into(), size_mm: 3.6,
@@ -563,12 +575,32 @@ mod tests {
         scene.positions.truncate(1);
         scene.positions[0].items = vec![Item::Picture(pic)];
         scene.volume_label = Some("MY_DISC".into());
-        save(&dir, &scene).unwrap();
-        let (reopened, _) = open(&dir).unwrap();
+        save(&design, &scene).unwrap();
+        let (reopened, _) = open(&design).unwrap();
         let reopened: Scene = serde_json::from_value(reopened).unwrap();
         assert_eq!(reopened, scene);
-        assert_eq!(std::fs::read_dir(dir.join(ASSETS_DIR)).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(design.join(ASSETS_DIR)).unwrap().count(), 0);
+
+        let outside = dir("engraving-frames");
+        let first = outside.join("first.png");
+        let next = outside.join("next.png");
+        std::fs::write(&first, [1]).unwrap();
+        std::fs::write(&next, [2]).unwrap();
+        let mut animation = picture(first.to_str().unwrap(), "animation");
+        animation.frames.push(crate::holo::model3d::Frame {
+            id: "next".into(), name: "Next".into(), width: 4, height: 4,
+            layer: Layer { path: next.to_string_lossy().into(), ..Layer::plain() },
+        });
+        scene.positions[0].items.push(Item::Picture(animation));
+        save(&design, &scene).unwrap();
+        let (reopened, _) = open(&design).unwrap();
+        let reopened: Scene = serde_json::from_value(reopened).unwrap();
+        assert_eq!(reopened.positions[0].items[0], scene.positions[0].items[0]);
+        let frames: Vec<_> = reopened.paths().map(|p| std::fs::read(p).unwrap()).collect();
+        assert_eq!(frames, [vec![1], vec![2]]);
+        assert_eq!(std::fs::read_dir(design.join(ASSETS_DIR)).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(&design);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// The scene with only the built-in star: nothing of its own to copy.
@@ -625,6 +657,42 @@ mod tests {
         for d in [outside, moved.parent().unwrap().to_path_buf()] {
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    #[test]
+    fn an_animation_takes_every_frame_in_once_and_reads_them_back() {
+        let outside = dir("frames-outside");
+        for (i, f) in ["f1.png", "f2.png", "f3.png"].iter().enumerate() {
+            std::fs::write(outside.join(f), [i as u8]).unwrap();
+        }
+        let frame = |f: &str| outside.join(f).to_string_lossy().into_owned();
+        let mut s = scene(BUILTIN_SAMPLE_PATH, &frame("f1.png"));
+        let Item::Picture(p) = &mut s.positions[1].items[0] else { unreachable!() };
+        let own = |f: &str| crate::holo::model3d::Frame { id: f.into(), name: f.into(), width: 4, height: 4, layer: crate::artwork::Layer { path: frame(f), ..p.layer.clone() } };
+        p.frames = vec![own("f2.png"), own("f3.png")];
+
+        let design = dir("frames-design");
+        save(&design, &s).unwrap();
+        let design = design.canonicalize().unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(design.join(DESIGN_FILE)).unwrap()).unwrap();
+        let item = &written["positions"][1]["items"][0];
+        assert_eq!(item["path"], "assets/f1.png");
+        let paths: Vec<_> = item["frames"].as_array().unwrap().iter().map(|f| f["path"].clone()).collect();
+        assert_eq!(paths, [serde_json::json!("assets/f2.png"), serde_json::json!("assets/f3.png")]);
+        assert_eq!(item["frames"][0]["id"], "f2.png", "a frame keeps its own id");
+
+        let (opened, _) = open(&design).unwrap();
+        let frames = opened["positions"][1]["items"][0]["frames"].as_array().unwrap();
+        assert_eq!(std::fs::read(frames[1]["path"].as_str().unwrap()).unwrap(), [2u8]);
+        for d in [outside, design] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_still_picture_is_written_as_before() {
+        let item = serde_json::to_value(Item::Picture(picture("p.png", "i"))).unwrap();
+        assert!(item.get("frames").is_none() && item.get("tiltDeg").is_none(), "{item}");
     }
 
     #[test]

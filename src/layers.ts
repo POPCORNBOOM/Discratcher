@@ -1,6 +1,6 @@
 // Pictures placed on the disc as layers: what the carve page and the hologram's flat positions
 // both do with them. Lists are bottom first.
-import { ringCoverSize, ringReach } from './ringMap'
+import { ringCoverSize, ringHalf } from './ringMap'
 import type { ArtworkAnalysis, Layer } from './types'
 
 export const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
@@ -33,9 +33,17 @@ export function makeLayer(file: string, a: ArtworkAnalysis, first: boolean): Lay
   return l
 }
 
-/** A copy of `l`, nudged aside so it can be told apart. */
+/** Move a copy aside so it can be told from what it was copied from. */
+export function nudge(l: Layer) {
+  l.x += 0.03
+  l.y += 0.03
+}
+
+/** A copy of `l`, nudged aside. */
 export function copyLayer<T extends Layer>(l: T): T {
-  return { ...l, id: crypto.randomUUID(), x: l.x + 0.03, y: l.y + 0.03 }
+  const copy = { ...l, id: crypto.randomUUID() }
+  nudge(copy)
+  return copy
 }
 
 /** `list` with `id` moved one place: `by` 1 brings it forward, -1 sends it back; null if it cannot. */
@@ -68,10 +76,10 @@ export function readLayer(raw: unknown): Layer | null {
 }
 
 /** The box a picture fills on the disc, as shares of the diameter: a ring's square, else its own size. */
-export function layerBox(l: Pick<Layer, 'width' | 'height' | 'size' | 'stretchX' | 'stretchY'> & { ring?: boolean }): [number, number] {
+export function layerBox(l: Pick<Layer, 'width' | 'height' | 'size' | 'stretchX' | 'stretchY'> & { ring?: boolean; ringInner?: number }): [number, number] {
   const [w, h] = layerExtent(l)
   if (!l.ring) return [w, h]
-  const d = 2 * ringReach(w, h)
+  const d = 2 * ringHalf(l, w, h)
   return [d, d]
 }
 

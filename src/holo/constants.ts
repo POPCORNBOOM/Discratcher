@@ -54,6 +54,9 @@ export const LAMP_PRESETS: Record<LampPresetId, Vec3> = { held: LAMP_HELD_MM, fa
 export const DEFAULT_TRANSFORM_TILT_DEG = 3.5
 export const MAX_TRANSFORM_TILT_DEG = 30
 
+/** The tilt either way of something that asks for `deg`; absent or 0 takes the default (`turntable::tilt_or_default`). */
+export const tiltOrDefault = (deg: number | undefined) => (deg && deg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, deg) : DEFAULT_TRANSFORM_TILT_DEG)
+
 /** The disc's tilt, degrees, at animation parameter `t` in [0, 1] (`turntable::transform_tilt_at`). */
 export function transformTiltDeg(tiltDeg: number, t: number): number {
   return tiltDeg * (2 * t - 1)

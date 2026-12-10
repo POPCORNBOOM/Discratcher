@@ -48,5 +48,9 @@ project's own model, searches and sweeps:
 - DiscDiffractStudio (GPL-3.0-or-later): a darker run for the background.
   https://github.com/Neo-626/DiscDiffractStudio
 
+A hologram picture can be a tilt animation, its frames shown in turn as the
+disc tilts. The idea comes from whoiswei114514's pull request #112 and was
+reimplemented here on the solver transform models already use.
+
 The source code of Discratcher and of these changes is available at
 https://github.com/POPCORNBOOM/Discratcher

@@ -13,6 +13,7 @@ import { createDiscRenderer, MAX_LAYERS, NO_ART, type ArtPlacement, type DiscSta
 import { isCd } from '../etaModel'
 import { physicalOuterMm, physicalOuterOfSize } from '../holo/constants'
 import { layerExtent } from '../layers'
+import { ringBand } from '../ringMap'
 import { useComposition } from '../stores/composition'
 import { useProcess } from '../stores/process'
 import { useStudio } from '../stores/studio'
@@ -133,7 +134,7 @@ function placement(): ArtPlacement {
     floor: s.config.servoSafeDither ? Math.round(255 * (1 - duty)) / 255 : 0,
     layers: shownLayers.value.map((l) => {
       const [width, height] = layerExtent(l)
-      return { x: l.x, y: l.y, width, height, rotationRad: (l.rotationDeg * Math.PI) / 180, contrast: l.contrast, brightness: l.brightness, invert: l.invert, pixelated: !!l.pixelated, pixelsW: l.width, pixelsH: l.height, repeat: l.repeat ? Math.min(1, Math.max(0.1, l.repeatDensity / 100)) : 0, repeatAngleRad: (l.repeatAngle * Math.PI) / 180, repeatStagger: Math.min(1, Math.max(0, l.repeatStagger / 100)), ring: !!l.ring }
+      return { x: l.x, y: l.y, width, height, rotationRad: (l.rotationDeg * Math.PI) / 180, contrast: l.contrast, brightness: l.brightness, invert: l.invert, pixelated: !!l.pixelated, pixelsW: l.width, pixelsH: l.height, repeat: l.repeat ? Math.min(1, Math.max(0.1, l.repeatDensity / 100)) : 0, repeatAngleRad: (l.repeatAngle * Math.PI) / 180, repeatStagger: Math.min(1, Math.max(0, l.repeatStagger / 100)), ring: !!l.ring, ringBand: ringBand(l, (width || 1) / (height || 1)) }
     }),
     turn: burning ? state.spin - spinAtBurn : 0,
     revealMm,

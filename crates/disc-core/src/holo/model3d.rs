@@ -759,15 +759,14 @@ impl Scene {
         })
     }
 
-    /// Every file the scene uses: models, pictures and mask crops.
+    /// Every file the scene uses: models, pictures with their frames, and mask crops.
     pub fn paths(&self) -> impl Iterator<Item = &str> {
         self.positions.iter().flat_map(|p| {
             p.items
                 .iter()
-                .filter_map(|i| match i {
-                    Item::Model(o) => Some(o.path.as_str()),
-                    Item::Picture(pic) if pic.engraving.is_none() => Some(pic.layer.path.as_str()),
-                    Item::Picture(_) => None,
+                .flat_map(|i| match i {
+                    Item::Model(o) => vec![o.path.as_str()],
+                    Item::Picture(pic) => pic.all_frames().skip(usize::from(pic.engraving.is_some())).map(|l| l.path.as_str()).collect(),
                 })
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
         })
@@ -778,10 +777,9 @@ impl Scene {
         self.positions.iter_mut().flat_map(|p| {
             p.items
                 .iter_mut()
-                .filter_map(|i| match i {
-                    Item::Model(o) => Some(&mut o.path),
-                    Item::Picture(pic) if pic.engraving.is_none() => Some(&mut pic.layer.path),
-                    Item::Picture(_) => None,
+                .flat_map(|i| match i {
+                    Item::Model(o) => vec![&mut o.path],
+                    Item::Picture(pic) => pic.engraving.is_none().then_some(&mut pic.layer).into_iter().chain(pic.frames.iter_mut().map(|f| &mut f.layer)).map(|l| &mut l.path).collect(),
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })
@@ -811,6 +809,48 @@ pub struct SceneImage {
     /// An editable source rendered by the designer before previewing or exporting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engraving: Option<Engraving>,
+    /// The frames after the layer's own picture, in order, each placed and toned on its own.
+    /// With any, the picture is a tilt animation solved as a transform model is: tilting the
+    /// disc across its sweep shows each frame in turn, the layer's own first. Grey only;
+    /// `colour` is not used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<Frame>,
+    /// How far the disc tilts either way across an animation, degrees; 0 takes the default.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tilt_deg: f64,
+    #[serde(flatten)]
+    pub layer: crate::artwork::Layer,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+impl SceneImage {
+    /// A tilt animation rather than one picture.
+    pub fn animated(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Every frame in order: the layer's own, then the rest.
+    pub fn all_frames(&self) -> impl Iterator<Item = &crate::artwork::Layer> {
+        std::iter::once(&self.layer).chain(self.frames.iter().map(|f| &f.layer))
+    }
+}
+
+/// One frame of an animation after its first: a picture of its own, placed and toned on its own.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Frame {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// The picture's own pixel size.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
 }

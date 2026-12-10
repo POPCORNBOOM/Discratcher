@@ -198,9 +198,12 @@ export interface HoloPosition {
 /**
  * A picture placed as on the carve page in its position's own frame: upright with the position at
  * the top (`disc_core::holo::model3d::SceneImage`).
+ *
+ * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
+ * `frames`: the frames after its own picture; with any it is a grey tilt animation
+ * (`animation.ts`), tilting `tiltDeg` either way (absent or 0 takes the default).
  */
-/** `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`. */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; engraving?: Engraving }
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; frames?: Layer[]; tiltDeg?: number; frameId?: string; engraving?: Engraving }
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -302,7 +305,11 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return { ...i, ...(i.engraving ? { engraving: { ...i.engraving } } : {}) }
+  if (i.kind === 'picture') return {
+    ...i,
+    ...(i.frames ? { frames: i.frames.map((f) => ({ ...f })) } : {}),
+    ...(i.engraving ? { engraving: { ...i.engraving } } : {}),
+  }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -334,8 +341,8 @@ export function makePosition(phiDeg: number, crops: HoloCrop[] = []): HoloPositi
   return { id: makeObjectId(), name: '', phiDeg, crops: crops.map((c) => cloneCrop(c)), items: [] }
 }
 
-const isModel = (i: HoloItem): i is HoloSceneObject => i.kind === 'model'
-const isPicture = (i: HoloItem): i is HoloImage => i.kind === 'picture'
+export const isModel = (i: HoloItem): i is HoloSceneObject => i.kind === 'model'
+export const isPicture = (i: HoloItem): i is HoloImage => i.kind === 'picture'
 
 /** Every position's models, the scene's own objects. */
 export const allModels = (scene: HoloScene): HoloSceneObject[] => scene.positions.flatMap((q) => q.items.filter(isModel))
@@ -354,13 +361,37 @@ export const positionOf = (scene: HoloScene, id: string): HoloPosition | undefin
 export function findModel(scene: HoloScene, id: string | null | undefined): HoloSceneObject | undefined {
   return id ? allModels(scene).find((o) => o.id === id) : undefined
 }
-export function findPicture(scene: HoloScene, id: string | null | undefined): HoloImage | undefined {
-  return id ? allPictures(scene).find((i) => i.id === id) : undefined
-}
 
 /** Takes the item `id` out of whichever position holds it. */
 export function removeItem(scene: HoloScene, id: string): void {
   for (const q of scene.positions) q.items = q.items.filter((i) => i.id !== id)
+}
+
+/**
+ * Everything in these positions that names a file of the design, by its `path`: models, pictures
+ * with the frames after their own, and crop masks. Whatever reads, checks or moves files goes
+ * through here, so none is left behind.
+ */
+export function filesIn(positions: HoloPosition[]): { models: HoloSceneObject[]; pictures: (Layer | HoloMaskCrop)[] } {
+  const items = positions.flatMap((q) => q.items)
+  return {
+    models: items.filter(isModel),
+    pictures: [
+      ...items.filter(isPicture).flatMap((i) => i.engraving ? i.frames ?? [] : [i, ...(i.frames ?? [])]),
+      ...positions.flatMap((q) => q.crops.filter((c): c is HoloMaskCrop => c.kind === 'mask')),
+    ],
+  }
+}
+
+/** The item under ids of its own, sharing nothing with `item`: a picture's frames get theirs too. */
+export function itemUnderNewIds(item: HoloItem): HoloItem {
+  const copy = cloneItem(item)
+  if (copy.kind === 'model') return { ...copy, id: makeObjectId() }
+  const fresh = { ...copy, id: crypto.randomUUID() }
+  if (fresh.engraving) fresh.path = engravingPath(fresh.id)
+  return copy.frames
+    ? { ...fresh, frameId: crypto.randomUUID(), frames: copy.frames.map((f) => ({ ...f, id: crypto.randomUUID() })) }
+    : fresh
 }
 
 export const wrapDeg = (d: number) => ((Math.round(d * 10) / 10) % 360 + 360) % 360
@@ -566,12 +597,16 @@ function asPicture(item: unknown): HoloImage | null {
   const { positionId: _, engraving: _savedEngraving, ...l } = read as Layer & { positionId?: unknown; engraving?: unknown }
   const raw = item as Record<string, unknown>
   const engraving = readEngraving(raw.engraving)
+  // Each frame is a picture of its own, placed and toned on its own.
+  const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
   return {
     ...l,
     ...(engraving ? { engraving, name: engraving.text, path: engravingPath(l.id) } : {}),
     kind: 'picture',
-    colour: !engraving && !!raw.colour,
+    colour: !engraving && !!raw.colour && !frames.length,
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
+    ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
+    ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
   }
 }
 
