@@ -1272,6 +1272,7 @@ import {
   discRadiiMm,
   emptyScene,
   fileBaseName,
+  filesIn,
   formatDepthWords,
   freePhi,
   makeCircleCrop,
@@ -1294,14 +1295,13 @@ import {
   type HoloInkStyle,
   DEFAULT_PARALLAX,
   type HoloItem,
-  type HoloMaskCrop,
   type HoloMode,
   type HoloPosition,
   type HoloShapeCrop,
   allModels,
   allPictures,
   findModel,
-  findPicture,
+  itemUnderNewIds,
   placedModels,
   placedPictures,
   positionOf,
@@ -2093,7 +2093,7 @@ function duplicatePosition() {
   copy.id = makeObjectId()
   if (!copy.spin) copy.phiDeg = freePhi(scene.value.positions)
   copy.crops = copy.crops.map((c) => cloneCrop(c, true))
-  copy.items = copy.items.map((i) => ({ ...i, id: i.kind === 'model' ? makeObjectId() : crypto.randomUUID() }))
+  copy.items = copy.items.map(itemUnderNewIds)
   scene.value.positions.splice(scene.value.positions.indexOf(src) + 1, 0, copy)
   goToPosition(copy.id)
 }
@@ -2394,15 +2394,7 @@ const isCropped = computed(() => hasActiveCrop(position.value))
 /** Thumbnails and tone hints, by path. */
 const pictures = ref<Record<string, ArtworkAnalysis>>({})
 const thumbnails = computed(() => Object.fromEntries(Object.entries(pictures.value).map(([p, a]) => [p, a.thumbnail])))
-const allImagePaths = computed(() => {
-  const paths = scenePictures.value.flatMap((i) => framesOf(i).map((f) => f.path))
-  for (const q of scene.value.positions) {
-    for (const c of q.crops) {
-      if (c.kind === 'mask') paths.push(c.path)
-    }
-  }
-  return [...new Set(paths)]
-})
+const allImagePaths = computed(() => [...new Set(filesIn(scene.value.positions).pictures.map((f) => f.path))])
 watch(() => allImagePaths.value.join('\n'), async (joined) => {
   for (const path of joined ? joined.split('\n') : []) {
     if (pictures.value[path]) continue
@@ -3132,10 +3124,8 @@ function setDescription(text: string) {
 function rebaseDesign(from: string, to: string) {
   const rebase = (p: string) => (p === from || p.startsWith(`${from}/`) || p.startsWith(`${from}\\`) ? to + p.slice(from.length) : p)
   const apply = (sc: HoloScene) => {
-    for (const q of sc.positions) {
-      for (const i of q.items) i.path = rebase(i.path)
-      for (const c of q.crops) if (c.kind === 'mask') c.path = rebase(c.path)
-    }
+    const { models, pictures } = filesIn(sc.positions)
+    for (const f of [...models, ...pictures]) f.path = rebase(f.path)
   }
   apply(scene.value)
   undoStack.value.forEach(apply)
@@ -3387,12 +3377,10 @@ async function commitSaveDesign(dir: string, rememberLocation?: string): Promise
     for (const q of scene.value.positions) {
       const sq = saved.positions.find((x) => x.id === q.id)
       if (!sq) continue
-      for (const i of q.items) i.path = sq.items.find((x) => x.id === i.id)?.path ?? i.path
-      for (const c of q.crops) {
-        if (c.kind !== 'mask') continue
-        const sc = sq.crops.find((x): x is HoloMaskCrop => x.kind === 'mask' && x.id === c.id)
-        if (sc) c.path = sc.path
-      }
+      // By id within the position: the save may have taken a while, and the design moved on.
+      const [now, then] = [filesIn([q]), filesIn([sq])]
+      const savedPath = new Map([...then.models, ...then.pictures].map((f) => [f.id, f.path]))
+      for (const f of [...now.models, ...now.pictures]) f.path = savedPath.get(f.id) ?? f.path
     }
     await ensureMeshesLoaded(sceneModels.value)
     designDir.value = dir
@@ -3523,14 +3511,8 @@ async function startDesign(start: DesignStart, target: DesignTarget) {
 
 async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   const missing = await ensureMeshesLoaded(allModels(loaded))
-  const imagePaths = new Set<string>(allPictures(loaded).flatMap((i) => framesOf(i).map((f) => f.path)))
-  for (const q of loaded.positions) {
-    for (const c of q.crops) {
-      if (c.kind === 'mask') imagePaths.add(c.path)
-    }
-  }
   // A picture or crop mask is there if it can be read.
-  for (const path of imagePaths) {
+  for (const path of new Set(filesIn(loaded.positions).pictures.map((f) => f.path))) {
     try {
       pictures.value[path] = await call<ArtworkAnalysis>('analyze_artwork', { imagePath: path })
     } catch {

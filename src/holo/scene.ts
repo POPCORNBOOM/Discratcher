@@ -363,6 +363,32 @@ export function removeItem(scene: HoloScene, id: string): void {
   for (const q of scene.positions) q.items = q.items.filter((i) => i.id !== id)
 }
 
+/**
+ * Everything in these positions that names a file of the design, by its `path`: models, pictures
+ * with the frames after their own, and crop masks. Whatever reads, checks or moves files goes
+ * through here, so none is left behind.
+ */
+export function filesIn(positions: HoloPosition[]): { models: HoloSceneObject[]; pictures: (Layer | HoloMaskCrop)[] } {
+  const items = positions.flatMap((q) => q.items)
+  return {
+    models: items.filter(isModel),
+    pictures: [
+      ...items.filter(isPicture).flatMap((i) => [i, ...(i.frames ?? [])]),
+      ...positions.flatMap((q) => q.crops.filter((c): c is HoloMaskCrop => c.kind === 'mask')),
+    ],
+  }
+}
+
+/** The item under ids of its own, sharing nothing with `item`: a picture's frames get theirs too. */
+export function itemUnderNewIds(item: HoloItem): HoloItem {
+  const copy = cloneItem(item)
+  if (copy.kind === 'model') return { ...copy, id: makeObjectId() }
+  const fresh = { ...copy, id: crypto.randomUUID() }
+  return copy.frames
+    ? { ...fresh, frameId: crypto.randomUUID(), frames: copy.frames.map((f) => ({ ...f, id: crypto.randomUUID() })) }
+    : fresh
+}
+
 export const wrapDeg = (d: number) => ((Math.round(d * 10) / 10) % 360 + 360) % 360
 
 /**
