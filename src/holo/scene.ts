@@ -334,8 +334,8 @@ export function makePosition(phiDeg: number, crops: HoloCrop[] = []): HoloPositi
   return { id: makeObjectId(), name: '', phiDeg, crops: crops.map((c) => cloneCrop(c)), items: [] }
 }
 
-const isModel = (i: HoloItem): i is HoloSceneObject => i.kind === 'model'
-const isPicture = (i: HoloItem): i is HoloImage => i.kind === 'picture'
+export const isModel = (i: HoloItem): i is HoloSceneObject => i.kind === 'model'
+export const isPicture = (i: HoloItem): i is HoloImage => i.kind === 'picture'
 
 /** Every position's models, the scene's own objects. */
 export const allModels = (scene: HoloScene): HoloSceneObject[] => scene.positions.flatMap((q) => q.items.filter(isModel))
@@ -353,9 +353,6 @@ export const positionOf = (scene: HoloScene, id: string): HoloPosition | undefin
 
 export function findModel(scene: HoloScene, id: string | null | undefined): HoloSceneObject | undefined {
   return id ? allModels(scene).find((o) => o.id === id) : undefined
-}
-export function findPicture(scene: HoloScene, id: string | null | undefined): HoloImage | undefined {
-  return id ? allPictures(scene).find((i) => i.id === id) : undefined
 }
 
 /** Takes the item `id` out of whichever position holds it. */

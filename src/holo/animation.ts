@@ -3,9 +3,8 @@
 //
 // The first frame is the item's own layer, so the item's id cannot also name that frame's row:
 // `frameId` does, and an animation always has one. It is the editor's own and is not saved.
-import { copyLayer } from '../layers'
 import type { Layer } from '../types'
-import { DEFAULT_TRANSFORM_TILT_DEG, MAX_TRANSFORM_TILT_DEG, transformTiltDeg } from './constants'
+import { tiltOrDefault, transformTiltDeg } from './constants'
 import type { HoloImage } from './scene'
 
 /** Frames an animation can hold: one for each pose the solve tilts through (`turntable::TRANSFORM_VIEWS`). */
@@ -33,11 +32,6 @@ export function setFrames(img: HoloImage, [first, ...rest]: Layer[]) {
   img.frames = rest
   img.frameId = first.id
   if (tiltDeg !== undefined) img.tiltDeg = tiltDeg
-}
-
-/** A copy of the picture with all its frames, nudged aside. */
-export function copyPicture(img: HoloImage): HoloImage {
-  return img.frames ? { ...copyLayer(img), frames: img.frames.map((f) => copyLayer(f)), frameId: crypto.randomUUID() } : copyLayer(img)
 }
 
 /**
@@ -76,8 +70,5 @@ export function frameTime(k: number, n: number): number {
   return Math.round((first + last) / 2) / LAST_POSE
 }
 
-/** An animation's tilt either way, as a model's (`turntable::tilt_or_default`). */
-export const animationTilt = (i: HoloImage) => (i.tiltDeg && i.tiltDeg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, i.tiltDeg) : DEFAULT_TRANSFORM_TILT_DEG)
-
 /** The tilt frame `k` of an animation shows at, in degrees. */
-export const frameTilt = (i: HoloImage, k: number) => transformTiltDeg(animationTilt(i), frameTime(k, framesOf(i).length))
+export const frameTilt = (i: HoloImage, k: number) => transformTiltDeg(tiltOrDefault(i.tiltDeg), frameTime(k, framesOf(i).length))

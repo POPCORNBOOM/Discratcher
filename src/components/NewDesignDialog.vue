@@ -170,6 +170,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { call, defaultDesignLocation, loadIndex, openInBrowser, pickFolder } from '../api'
 import { contributorHere, contributors, REPOSITORY_URL } from '../catalog'
 import { communityThumb, fetchCommunity, profileOf, TEMPLATES_REPOSITORY_URL, type CommunityTemplate } from '../holo/community'
+import { designNameError, joinFolderPath, type DesignFolderState } from '../holo/designFolder'
 import type { LocalTemplate } from '../holo/templates'
 import { t } from '../i18n'
 import { useStudio } from '../stores/studio'
@@ -198,8 +199,6 @@ const props = defineProps<{
   create: (start: DesignStart, target: DesignTarget) => Promise<void>
   /** The card picked at first, by key. */
   pick?: string
-  nameError: (name: string) => string
-  joinPath: (parent: string, name: string) => string
 }>()
 defineEmits<{ close: [] }>()
 const s = useStudio()
@@ -335,7 +334,7 @@ const description = ref('')
 const location = ref('')
 const error = ref('')
 const busy = ref(false)
-const nameError = computed(() => props.nameError(name.value.trim()))
+const nameError = computed(() => designNameError(name.value.trim()))
 const canCreate = computed(() => !busy.value && !!current.value && !nameError.value && !!location.value.trim())
 
 /** The template's name, numbered past any folder already there. */
@@ -344,7 +343,7 @@ async function suggestName() {
   for (let i = 1; i < 50; i++) {
     const candidate = i === 1 ? base : `${base} ${i}`
     try {
-      const state = await call<string>('design_folder_state', { dir: props.joinPath(location.value, candidate) })
+      const state = await call<DesignFolderState>('design_folder_state', { dir: joinFolderPath(location.value, candidate) })
       if (state === 'missing' || state === 'empty') return candidate
     } catch {
       return candidate
@@ -368,11 +367,11 @@ async function chooseLocation() {
 async function create() {
   const c = current.value
   if (!canCreate.value || !c) return
-  const target: DesignTarget = { name: name.value.trim(), location: location.value.trim(), dir: props.joinPath(location.value.trim(), name.value.trim()), description: description.value.trim() }
+  const target: DesignTarget = { name: name.value.trim(), location: location.value.trim(), dir: joinFolderPath(location.value.trim(), name.value.trim()), description: description.value.trim() }
   busy.value = true
   error.value = ''
   try {
-    const state = await call<string>('design_folder_state', { dir: target.dir })
+    const state = await call<DesignFolderState>('design_folder_state', { dir: target.dir })
     if (state !== 'missing' && state !== 'empty') {
       error.value = t('wizard.folderTaken')
       return

@@ -33,9 +33,17 @@ export function makeLayer(file: string, a: ArtworkAnalysis, first: boolean): Lay
   return l
 }
 
-/** A copy of `l`, nudged aside so it can be told apart. */
+/** Move a copy aside so it can be told from what it was copied from. */
+export function nudge(l: Layer) {
+  l.x += 0.03
+  l.y += 0.03
+}
+
+/** A copy of `l`, nudged aside. */
 export function copyLayer<T extends Layer>(l: T): T {
-  return { ...l, id: crypto.randomUUID(), x: l.x + 0.03, y: l.y + 0.03 }
+  const copy = { ...l, id: crypto.randomUUID() }
+  nudge(copy)
+  return copy
 }
 
 /** `list` with `id` moved one place: `by` 1 brings it forward, -1 sends it back; null if it cannot. */
