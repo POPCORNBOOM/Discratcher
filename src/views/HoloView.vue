@@ -560,7 +560,7 @@
           @transform-change="onTransformChange"
         />
         <div v-if="dropHover" class="drop-scrim">
-          <UiIcon :path="mdiCubeOutline" :size="28" />
+          <UiIcon :path="mdiFilePlusOutline" :size="28" />
           <span>{{ t('holo.dropHint') }}</span>
         </div>
         <div v-if="!hasItems && !loadingMesh" class="hint">{{ t('holo.dropHint') }}</div>
@@ -1437,7 +1437,10 @@ const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric
 /** Add the pictures picked, each an item of its own, in name order and all of one size: filling the disc when the position had none. */
 async function addImage() {
   const files = (await pickImages()).sort(byName)
-  if (!files.length) return
+  if (files.length) await addImagePaths(files)
+}
+
+async function addImagePaths(files: string[]) {
   try {
     const read = await readPictures(files)
     pushHistory()
@@ -2234,6 +2237,13 @@ async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
 
 // ---- Drag & drop (HTML5 + Tauri native file drop) ----
 const MODEL_EXT_RE = /\.(obj|glb|gltf)$/i
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|tiff?)$/i
+/** Dropped files go in as models or pictures by their extensions, the pictures together; anything else is ignored. */
+async function addDropped(files: { path: string; name?: string }[]) {
+  for (const f of files) if (MODEL_EXT_RE.test(f.path)) await addModelPath(f.path, f.name)
+  const images = files.map((f) => f.path).filter((p) => IMAGE_EXT_RE.test(p)).sort(byName)
+  if (images.length) await addImagePaths(images)
+}
 function onDragOver(e: DragEvent) {
   if (e.dataTransfer?.types.includes('Files')) dropHover.value = true
 }
@@ -2244,12 +2254,7 @@ async function onDrop(e: DragEvent) {
   dropHover.value = false
   if (home.value) return
   const files = Array.from(e.dataTransfer?.files ?? [])
-  for (const f of files) {
-    const p = (f as File & { path?: string }).path ?? f.name
-    if (MODEL_EXT_RE.test(p)) {
-      await addModelPath(p, fileBaseName(f.name))
-    }
-  }
+  await addDropped(files.map((f) => ({ path: (f as File & { path?: string }).path ?? f.name, name: fileBaseName(f.name) })))
 }
 
 let unlistenTauriDrop: (() => void) | null = null
@@ -2265,9 +2270,7 @@ async function setupTauriFileDrop() {
         dropHover.value = false
       } else if (ev.payload.type === 'drop') {
         dropHover.value = false
-        for (const fp of ev.payload.paths) {
-          if (MODEL_EXT_RE.test(fp)) void addModelPath(fp)
-        }
+        void addDropped(ev.payload.paths.map((path) => ({ path })))
       }
     })
   } catch {

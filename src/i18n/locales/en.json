@@ -167,7 +167,7 @@
   "holo.distance": "Viewing distance",
   "holo.distanceUnit": "{n} mm",
   "holo.loadingModel": "Loading model…",
-  "holo.dropHint": "Drop OBJ / GLB / glTF model",
+  "holo.dropHint": "Drop a model or picture",
   "holo.duplicate": "Duplicate",
   "holo.focus": "Focus selected (F)",
   "holo.guideTitle": "How to view",

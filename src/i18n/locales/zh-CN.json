@@ -167,7 +167,7 @@
   "holo.distance": "观察距离",
   "holo.distanceUnit": "{n} mm",
   "holo.loadingModel": "正在载入模型…",
-  "holo.dropHint": "拖入 OBJ / GLB / glTF 模型",
+  "holo.dropHint": "拖入模型或图片",
   "holo.duplicate": "复制",
   "holo.focus": "聚焦所选 (F)",
   "holo.guideTitle": "观盘示意图",
