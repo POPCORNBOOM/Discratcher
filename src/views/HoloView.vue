@@ -2403,9 +2403,11 @@ async function solveScene() {
       previewBusy.value = true
       const deadZoneCarriers = !!request.scene.deadZoneCarriers
       const key = `${request.preset.id} ${request.preset.channelBitLengthNm} ${request.preset.basePitchUm} ${deadZoneCarriers}`
-      if (tablesFor !== key) {
-        tables.value = await call<ArrayBuffer>('holo_response_tables', { preset: request.preset, deadZoneCarriers })
-        tablesFor = key
+      let fresh = tablesFor === key ? null : await call<ArrayBuffer>('holo_response_tables', { preset: request.preset, deadZoneCarriers })
+      // The tables change with the weights solved for them: what is shown until then needs its own.
+      const show = (solved: ArrayBuffer) => {
+        if (fresh) [tables.value, tablesFor, fresh] = [fresh, key, null]
+        weights.value = solved
       }
       const began = performance.now()
       for (const stride of LOOK_STRIDES) {
@@ -2413,10 +2415,10 @@ async function solveScene() {
         const solved = await call<ArrayBuffer>('holo_scene_weights', { ...request, options, tone: carveTone() })
         if (version !== sceneVersion) break
         if (stride === 1) {
-          weights.value = solved
+          show(solved)
           solvedVersion = version
         } else if (!weights.value || performance.now() - began >= COARSE_AFTER_MS) {
-          weights.value = solved
+          show(solved)
         }
       }
     }

@@ -815,14 +815,31 @@ pub(crate) fn solve_colour_cell(
     w.into_iter().map(|v| v as f32).collect()
 }
 
+/// The patch solved from `on`, everything it depends on but the codebook, taken from the last few
+/// when it is there. The codebook counts by its size: a design can ask for more entries than the
+/// one before (`design::codebook_for`).
+fn kept_patch(on: &impl serde::Serialize, resp: &Responses, solve: impl FnOnce() -> Result<Patch, String>) -> Result<Arc<Patch>, String> {
+    const KEEP: usize = 16;
+    static CACHE: Mutex<Vec<(String, Arc<Patch>)>> = Mutex::new(Vec::new());
+    let key = serde_json::to_string(&(on, resp.options)).map_err(|e| e.to_string())?;
+    if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key) {
+        return Ok(c.1.clone());
+    }
+    let p = Arc::new(solve()?);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= KEEP {
+        cache.remove(0);
+    }
+    cache.push((key, p.clone()));
+    Ok(p)
+}
+
 /// Solve every position and lay the patches out on the disc. Groups already solved, and not
 /// changed since, are taken from the last few.
 ///
 /// Where two things want the same cell, the later position wins, and within a position the one
 /// higher in its list; a group of models stands where its top member does.
 pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Solution, String> {
-    const KEEP: usize = 16;
-    static CACHE: Mutex<Vec<(String, Arc<Patch>)>> = Mutex::new(Vec::new());
     // The design says where the lamp and the eye are; the options only fill in what it leaves out.
     let fine = opts.grid.clamp(64, 1024);
     let stride = if opts.stride > 1 && fine % opts.stride == 0 && fine / opts.stride >= 32 { opts.stride } else { 1 };
@@ -855,22 +872,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
             })
             .collect();
         let p_opts = position_options(pos, g.mode, &opts);
-        // The codebook's size too: a design can ask for more entries than the one before.
-        let key = serde_json::to_string(&(pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset, resp.options)).map_err(|e| e.to_string())?;
-        let held = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key).map(|c| c.1.clone());
-        let patch = match held {
-            Some(p) => p,
-            None => {
-                let p = Arc::new(solve_position(pos, g.mode, g.shape, &g.objects, lamp, &p_opts, resp, preset)?);
-                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.len() >= KEEP {
-                    cache.remove(0);
-                }
-                cache.push((key, p.clone()));
-                p
-            }
-        };
-        patches.push(patch);
+        let on = (pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset);
+        patches.push(kept_patch(&on, resp, || solve_position(pos, g.mode, g.shape, &g.objects, lamp, &p_opts, resp, preset))?);
     }
     // An animation is solved as its position's transform models are, and kept with them.
     let mut animation_patches = Vec::with_capacity(animations.len());
@@ -879,21 +882,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(&f.path).and_then(|m| m.modified()).ok()).collect();
         let same = model3d::SceneImage { id: String::new(), name: String::new(), ..a.image.clone() };
         let p_opts = position_options(pos, model3d::Mode::Transform, &opts);
-        let key = serde_json::to_string(&("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset)).map_err(|e| e.to_string())?;
-        let held = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key).map(|c| c.1.clone());
-        let patch = match held {
-            Some(p) => p,
-            None => {
-                let p = Arc::new(solve_animation(a.image, pos, lamp, &p_opts, resp, preset)?);
-                let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.len() >= KEEP {
-                    cache.remove(0);
-                }
-                cache.push((key, p.clone()));
-                p
-            }
-        };
-        animation_patches.push(patch);
+        let on = ("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset);
+        animation_patches.push(kept_patch(&on, resp, || solve_animation(a.image, pos, lamp, &p_opts, resp, preset))?);
     }
 
     let mut weights = vec![0.0f32; n * n * k];
@@ -1198,6 +1188,44 @@ mod tests {
         spinning.positions[0].spin = true;
         let still = solve(&spinning, &opts, &shared.0, &shared.1, &preset).unwrap();
         assert_eq!(still.flat.pictures.len(), 1, "carved flat, not dropped");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What was solved with one codebook is never taken for the other: a model, an animation and a
+    /// colour picture, with the dead-zone carriers turned on and off again.
+    #[test]
+    fn turning_dead_zone_carriers_on_and_off_solves_everything_afresh() {
+        let preset = reference_preset();
+        let dir = std::env::temp_dir().join(format!("holo-carriers-toggle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.png");
+        image::RgbImage::from_fn(16, 16, |x, y| image::Rgb([(x * 16) as u8, (y * 16) as u8, 180])).save(&path).unwrap();
+        let across = 2.0 * preset.outer_radius_mm;
+        let layer = crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
+        let picture = |colour: bool, frames: Vec<model3d::Frame>| {
+            Item::Picture(SceneImage { id: "p".into(), name: "p".into(), width: 16, height: 16, colour, exposure: None, text: None, tilt_deg: 0.0, frames, layer: layer.clone() })
+        };
+        let frame = model3d::Frame { id: "f".into(), name: "f".into(), width: 16, height: 16, layer: crate::artwork::Layer { invert: true, ..layer.clone() } };
+        let off = Scene::of(vec![
+            pos("0", 0.0, 30.0).holding(vec![Item::Model(star(0.0, 41.0))]),
+            pos("1", 90.0, 30.0).holding(vec![picture(false, vec![frame])]),
+            pos("2", 180.0, 30.0).holding(vec![picture(true, vec![])]),
+        ]);
+        let on = Scene { dead_zone_carriers: true, ..off.clone() };
+        let opts = Options { grid: 64, ..Default::default() };
+        let look = |sc: &Scene| {
+            let cb = design::codebook_for(sc, 0.1333);
+            let sol = solve(sc, &opts, &cb.0, &cb.1, &preset).unwrap();
+            assert_eq!(sol.solved.weights.len(), 64 * 64 * cb.1.options);
+            for cell in sol.solved.weights.chunks_exact(cb.1.options) {
+                let sum: f32 = cell.iter().sum();
+                assert!((sum - 1.0).abs() < 1e-3, "a cell's shares add up to {sum}");
+            }
+            sol.solved.weights.clone()
+        };
+        let before = look(&off);
+        look(&on);
+        assert!(look(&off) == before, "turned off again, the design is as it was");
         std::fs::remove_dir_all(&dir).ok();
     }
 
