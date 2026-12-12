@@ -131,6 +131,19 @@ export async function defaultDesignLocation(): Promise<string> {
   }
 }
 
+export interface TempDirInfo {
+  /** Where working files are put now. */
+  path: string
+  /** A folder was chosen rather than the system's. */
+  custom: boolean
+  /** One was chosen but is gone, so the system's is used. */
+  missing: boolean
+}
+
+export const tempDirInfo = () => call<TempDirInfo>('temp_dir_info')
+/** `null` goes back to the system's folder. */
+export const setTempDir = (path: string | null) => call<TempDirInfo>('set_temp_dir', { path })
+
 let mockSaved = '/Users/demo/flowers.discratch'
 const COMPOSITION = { name: '', extensions: ['discratch'] }
 

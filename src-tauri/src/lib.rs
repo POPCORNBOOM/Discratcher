@@ -279,9 +279,86 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, St
 }
 
 fn iso_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("burn");
+    let dir = cache_root(app)?.join("burn");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
+}
+
+const TEMP_DIR_FILE: &str = "temp-dir.json";
+/// Made inside the folder chosen in settings, so that only our own files are ever put in it.
+const TEMP_SUBDIR: &str = "Discratcher";
+
+/// The system's folder for the app's working files.
+fn default_cache(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_cache_dir().map_err(|e| e.to_string())
+}
+
+/// The folder chosen in settings, if any.
+fn chosen_temp(app: &AppHandle) -> Option<PathBuf> {
+    let bytes = std::fs::read(data_file(app, TEMP_DIR_FILE).ok()?).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    v.get("path")?.as_str().filter(|p| !p.is_empty()).map(PathBuf::from)
+}
+
+/// Where the app keeps the images and files it makes between steps: the chosen folder when it
+/// is there, else the system's. A chosen folder that has gone away (a drive taken off) is not
+/// made again.
+pub(crate) fn cache_root(app: &AppHandle) -> Result<PathBuf, String> {
+    match chosen_temp(app) {
+        Some(p) if p.is_dir() => Ok(p.join(TEMP_SUBDIR)),
+        _ => default_cache(app),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TempDirInfo {
+    /// Where files are put now.
+    path: String,
+    /// A folder was chosen in settings.
+    custom: bool,
+    /// It was, but it is gone, so the system's is used.
+    missing: bool,
+}
+
+fn temp_dir_info_of(app: &AppHandle) -> Result<TempDirInfo, String> {
+    let chosen = chosen_temp(app);
+    Ok(TempDirInfo {
+        path: cache_root(app)?.to_string_lossy().into_owned(),
+        custom: chosen.is_some(),
+        missing: chosen.is_some_and(|p| !p.is_dir()),
+    })
+}
+
+#[tauri::command]
+fn temp_dir_info(app: AppHandle) -> Result<TempDirInfo, String> {
+    temp_dir_info_of(&app)
+}
+
+/// Choose the folder for working files, or with None go back to the system's. Files already
+/// made stay where they are.
+#[tauri::command]
+fn set_temp_dir(app: AppHandle, path: Option<String>) -> Result<TempDirInfo, String> {
+    let file = data_file(&app, TEMP_DIR_FILE)?;
+    match path.filter(|p| !p.is_empty()) {
+        Some(p) => {
+            let chosen = PathBuf::from(&p);
+            if !chosen.is_dir() {
+                return Err("所选文件夹不存在".into());
+            }
+            let ours = chosen.join(TEMP_SUBDIR);
+            std::fs::create_dir_all(&ours).map_err(|e| format!("所选文件夹无法写入：{e}"))?;
+            let probe = ours.join(".write-test");
+            std::fs::write(&probe, b"").map_err(|e| format!("所选文件夹无法写入：{e}"))?;
+            let _ = std::fs::remove_file(probe);
+            write_atomic(&file, &serde_json::to_vec_pretty(&serde_json::json!({ "path": p })).map_err(|e| e.to_string())?)?;
+        }
+        None => match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        },
+    }
+    temp_dir_info_of(&app)
 }
 
 /// Where a full-disc image lives between composing and burning.
@@ -295,7 +372,9 @@ fn cache_iso_path(app: AppHandle, name: String) -> Result<String, String> {
 #[tauri::command]
 fn remove_cached_iso(app: AppHandle, path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
-    if path.parent() != Some(iso_cache_dir(&app)?.as_path()) {
+    // An image made before the folder was changed is still ours to remove.
+    let ours = [iso_cache_dir(&app)?, default_cache(&app)?.join("burn")];
+    if !path.parent().is_some_and(|d| ours.iter().any(|o| o == d)) {
         return Err("只能删除缓存目录里的镜像".into());
     }
     match std::fs::remove_file(path) {
@@ -828,7 +907,7 @@ struct ThanksKit {
 /// `png`, its picture (a PNG data URL). Saving the design copies them into its folder.
 #[tauri::command]
 async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("thanks");
+    let dir = cache_root(&app)?.join("thanks");
     blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let put = |name: &str, bytes: &[u8]| -> Result<String, String> {
@@ -848,7 +927,7 @@ async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
 async fn text_picture_save(app: AppHandle, png: String) -> Result<String, String> {
     use std::hash::{Hash, Hasher};
     const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("text");
+    let dir = cache_root(&app)?.join("text");
     blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -869,7 +948,7 @@ async fn text_picture_save(app: AppHandle, png: String) -> Result<String, String
 /// A development aid: write a PNG data URL into the app's cache and say where.
 #[tauri::command]
 async fn dev_image_save(app: AppHandle, png: String) -> Result<String, String> {
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("dev");
+    let dir = cache_root(&app)?.join("dev");
     blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -999,6 +1078,8 @@ pub fn run() {
             set_unsaved,
             quit_app,
             cache_iso_path,
+            temp_dir_info,
+            set_temp_dir,
             remove_cached_iso,
         ])
         .on_window_event(|w, e| {

@@ -37,6 +37,19 @@
                 <UiButton variant="soft" :icon="mdiFolderOutline" @click="chooseDesignLocation">{{ t('holo.chooseLocation') }}</UiButton>
               </div>
             </div>
+
+            <div class="setting-row">
+              <div class="setting-label">
+                <span>{{ t('settings.tempDir') }}</span>
+                <span v-if="temp" class="small muted ellipsis selectable" :data-tooltip="temp.path" data-tooltip-overflow>{{ temp.path }}</span>
+                <span class="small muted">{{ t('settings.tempDirHint') }}</span>
+                <span v-if="temp?.missing" class="small danger-text">{{ t('settings.tempDirMissing') }}</span>
+              </div>
+              <div class="setting-control">
+                <UiButton variant="ghost" :disabled="!temp?.custom" @click="changeTempDir(null)">{{ t('settings.restoreDefault') }}</UiButton>
+                <UiButton variant="soft" :icon="mdiFolderOutline" @click="chooseTempDir">{{ t('holo.chooseLocation') }}</UiButton>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -175,7 +188,7 @@
 <script setup lang="ts">
 import { mdiAlertOctagonOutline, mdiCogOutline, mdiFolderOpenOutline, mdiFolderOutline, mdiPaletteOutline, mdiRefresh, mdiShieldCheckOutline, mdiUpdate } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
-import { defaultDesignLocation, pickFolder, revealPath } from '../api'
+import { defaultDesignLocation, pickFolder, revealPath, setTempDir, tempDirInfo, type TempDirInfo } from '../api'
 import UiButton from '../components/UiButton.vue'
 import UiColorPicker from '../components/UiColorPicker.vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -185,6 +198,7 @@ import UiSlider from '../components/UiSlider.vue'
 import UiSwitch from '../components/UiSwitch.vue'
 import { poseTuner } from '../discPose'
 import { locales, missingLocale, preference, setLocale, SYSTEM, t } from '../i18n'
+import { notifyError } from '../notices'
 import { localeDir, reloadUserLocales } from '../userLocales'
 import { useProcess } from '../stores/process'
 import { useStudio } from '../stores/studio'
@@ -226,13 +240,33 @@ async function chooseDesignLocation() {
   if (picked) s.designLocation = picked
 }
 
+const temp = ref<TempDirInfo | null>(null)
+
+async function changeTempDir(path: string | null) {
+  try {
+    temp.value = await setTempDir(path)
+  } catch (e) {
+    notifyError(String(e))
+  }
+}
+
+async function chooseTempDir() {
+  const picked = await pickFolder()
+  if (picked) await changeTempDir(picked)
+}
+
 onMounted(async () => {
   fallbackLocation.value = await defaultDesignLocation()
+  temp.value = await tempDirInfo().catch(() => null)
 })
 
 </script>
 
 <style scoped>
+.danger-text {
+  color: var(--oc-fg-danger);
+}
+
 .settings {
   flex: 1;
   min-width: 0;

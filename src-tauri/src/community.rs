@@ -161,7 +161,7 @@ pub async fn community_template_download(app: AppHandle, template: Template) -> 
 pub async fn community_export(app: AppHandle, scene: disc_core::holo::model3d::Scene, name: String, description: String, thumb: String) -> Result<String, String> {
     let png = thumb.split_once("base64,").map(|(_, b)| b).ok_or("缩略图无效")?;
     let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| e.to_string())?;
-    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("submissions");
+    let dir = crate::cache_root(&app)?.join("submissions");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file: String = name.trim().chars().map(|c| if r#"/\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     let out = dir.join(format!("{}.zip", if file.is_empty() { "template".into() } else { file }));

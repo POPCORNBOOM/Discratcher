@@ -54,6 +54,7 @@ function mockTables(): ArrayBuffer {
 let saved: { id: string }[] = []
 const log: { id: string }[] = []
 let stop = false
+let mockTemp = ''
 const compositions = new Map<string, unknown>()
 const holoScenes = new Map<string, string>()
 /** The user's saved templates, by name: each a design's scene as JSON. */
@@ -351,6 +352,10 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       throw '这个文件夹不是设计'
     }
     case 'cache_iso_path': return `/cache/${a.name}`
+    case 'temp_dir_info':
+    case 'set_temp_dir':
+      if (cmd === 'set_temp_dir') mockTemp = typeof a.path === 'string' && a.path ? `${a.path}/Discratcher` : ''
+      return { path: mockTemp || '/Users/demo/Library/Caches/discratcher', custom: !!mockTemp, missing: false }
     case 'burn_iso_to_drive':
       stop = false
       for (let p = 0; p <= 100; p += 4) {
