@@ -189,6 +189,15 @@ function isPresetActive(btn: PresetButtonSpec, allControls: UiControlSpec[]): bo
           <div v-else-if="ctrl.type === 'segmented'" class="field plugin-ui-field">
             <div class="row">
               <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+              <span
+                v-if="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+                class="muted info-tip"
+                tabindex="0"
+                :aria-label="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+                :data-tooltip="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+              >
+                <UiIcon :path="mdiInformationOutline" :size="15" />
+              </span>
             </div>
             <UiSegmented
               :model-value="encodeOption(readValue(ctrl))"

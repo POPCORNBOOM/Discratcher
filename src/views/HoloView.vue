@@ -299,7 +299,7 @@
                 @update:model-value="setSelectedImageExposure"
               />
               <PluginUiPanels
-                v-if="s.uiPanels.length"
+                v-if="!isAnimation(selectedImage) && s.uiPanels.length"
                 :panels="s.uiPanels"
                 slot="picture"
                 :target="(selectedImage as unknown as Record<string, unknown>)"
