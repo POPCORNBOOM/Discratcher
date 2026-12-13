@@ -2666,18 +2666,6 @@ function discImage() {
   return { guidePos, note, build }
 }
 
-function viewingOf(guidePos: HoloPosition | null): ViewingSetup | undefined {
-  return guidePos
-    ? {
-        ...lookOf(guidePos),
-        lampMm: [...opts.lampMm] as Vec3,
-        distanceMm: opts.distanceMm,
-        ...(sceneEyeOffset.value ? { eyeOffsetMm: sceneEyeOffset.value } : {}),
-        discOuterMm: physicalOuterOfSize(designSize.value),
-      }
-    : undefined
-}
-
 // ---- External Bridge automation ----
 const KNOWN_BRIDGE_IMPORT_KEYS = new Set([
   'kind',

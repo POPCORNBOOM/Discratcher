@@ -15,7 +15,35 @@ export const isAnimation = (i: HoloImage) => !!i.frames?.length
 /** The picture's frames in order, its own layer first; a still picture is its own only frame. */
 export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
-const LAYER_FIELDS = new Set(['id', 'name', 'path', 'x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'opacity', 'centerMm', 'scale'])
+const LAYER_FIELDS = new Set([
+  'id',
+  'path',
+  'name',
+  'width',
+  'height',
+  'x',
+  'y',
+  'size',
+  'rotationDeg',
+  'invert',
+  'contrast',
+  'brightness',
+  'pixelated',
+  'repeat',
+  'repeatDensity',
+  'repeatAngle',
+  'repeatStagger',
+  'stretchX',
+  'stretchY',
+  'ring',
+  'ringInner',
+  'ringCopies',
+  'ringSpanDeg',
+  'ringFill',
+  'ringMirror',
+  'ringInward',
+  'ringCcw',
+])
 
 /** Copies of the frames in order, each under its own id: the rows of the list, and what `setFrames` takes. */
 export function frameRows(img: HoloImage): Layer[] {
@@ -24,7 +52,7 @@ export function frameRows(img: HoloImage): Layer[] {
   for (const [k, v] of Object.entries(img)) {
     if (LAYER_FIELDS.has(k)) own[k] = v
   }
-  return [{ ...(own as Layer), id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
+  return [{ ...(own as unknown as Layer), id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
 }
 
 /** Give `img` these frames, in order. With one left it is a still picture again. */
