@@ -1762,6 +1762,12 @@ pub fn shutdown_workers() {
     }
 }
 
+fn read_installed_manifests(app: &AppHandle) -> Vec<(PathBuf, PluginManifest)> {
+    plugins_dir(app)
+        .map(|d| load_installed_manifests(&d))
+        .unwrap_or_default()
+}
+
 fn active_holo_solver(
     app: &AppHandle,
 ) -> Option<(PathBuf, PluginManifest, PluginHoloSolverSpec)> {

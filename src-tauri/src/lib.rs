@@ -846,7 +846,7 @@ pub(crate) fn build_holo_scene_iso_from_value(
     output_iso_path: &str,
     disc_image: Option<u32>,
     cancel: &AtomicBool,
-    on_percent: &dyn Fn(f64),
+    on_percent: &(dyn Fn(f64) + Sync),
 ) -> Result<serde_json::Value, String> {
     if plugins::has_holo_solver(app) && plugins::active_holo_solver_supports(app, "buildIso") {
         let req_json = serde_json::json!({
