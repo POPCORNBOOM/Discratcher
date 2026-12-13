@@ -46,6 +46,15 @@ export const LAMP_HELD_MM: Vec3 = cylindricalToLampMm(LAMP_RIGHT_MM, 90, LAMP_UP
 export const LAMP_FAR_MM: Vec3 = cylindricalToLampMm(LAMP_RIGHT_MM, 0, LAMP_UP_MM)
 export const LAMP_FAR_RIGHT_MM: Vec3 = cylindricalToLampMm(LAMP_RIGHT_MM, 45, LAMP_UP_MM)
 
+/** Scene-space Rodrigues tilt axis perpendicular to the lamp azimuth (`turntable::tilted_eye_and_lamp`). */
+export function lampTiltAxisScene(lampMm: Vec3): Vec3 {
+  const r = Math.hypot(lampMm[0], lampMm[1])
+  if (r < 1e-6) return [0, 1, 0]
+  const ux = lampMm[0] / r
+  const uy = lampMm[1] / r
+  return [Math.abs(uy) < 1e-9 ? 0 : -uy, ux, 0]
+}
+
 /** The lamp positions offered by name: to the right, above, and above right. */
 export type LampPresetId = 'held' | 'far' | 'farRight'
 export const LAMP_PRESETS: Record<LampPresetId, Vec3> = { held: LAMP_HELD_MM, far: LAMP_FAR_MM, farRight: LAMP_FAR_RIGHT_MM }

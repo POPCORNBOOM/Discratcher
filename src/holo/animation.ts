@@ -15,23 +15,36 @@ export const isAnimation = (i: HoloImage) => !!i.frames?.length
 /** The picture's frames in order, its own layer first; a still picture is its own only frame. */
 export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
+const LAYER_FIELDS = new Set(['id', 'name', 'path', 'x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'opacity', 'centerMm', 'scale'])
+
 /** Copies of the frames in order, each under its own id: the rows of the list, and what `setFrames` takes. */
 export function frameRows(img: HoloImage): Layer[] {
-  const { kind: _k, colour: _c, exposure: _e, frames, tiltDeg: _t, frameId, ...own } = img
-  return [{ ...own, id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
+  const { frames, frameId } = img
+  const own: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(img)) {
+    if (LAYER_FIELDS.has(k)) own[k] = v
+  }
+  return [{ ...(own as Layer), id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
 }
 
 /** Give `img` these frames, in order. With one left it is a still picture again. */
 export function setFrames(img: HoloImage, [first, ...rest]: Layer[]) {
-  // What a layer leaves out takes its default, so nothing of the old first frame may stay.
-  const { id, kind, colour, exposure, tiltDeg } = img
+  // Preserve item-level metadata (colour, exposure, tiltDeg, and any plugin extension fields).
+  const preserved: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(img)) {
+    if (!LAYER_FIELDS.has(k) && k !== 'frames' && k !== 'frameId') preserved[k] = v
+  }
+  const { id, kind } = img
   for (const k of Object.keys(img)) Reflect.deleteProperty(img, k)
-  Object.assign(img, first, { id, kind, colour: colour && !rest.length })
-  if (exposure !== undefined) img.exposure = exposure
-  if (!rest.length) return
+  Object.assign(img, preserved, first, { id, kind })
+  if (!rest.length) {
+    delete img.frames
+    delete img.frameId
+    delete img.tiltDeg
+    return
+  }
   img.frames = rest
   img.frameId = first.id
-  if (tiltDeg !== undefined) img.tiltDeg = tiltDeg
 }
 
 /**

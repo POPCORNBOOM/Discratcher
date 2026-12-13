@@ -141,6 +141,8 @@
             <!-- What the position shows, top first: where two want the same disc, the higher wins. -->
             <UiSection name="contents" :icon="mdiLayersOutline" :title="t('holo.contents')">
             <template #actions>
+              <UiButton icon-only variant="ghost" :icon="mdiFilePlusOutline" :disabled="!!s.job" :aria-label="t('holo.addSequenceFiles')" :data-tooltip="t('holo.addSequenceFiles')" @click="addSequenceFromFiles" />
+              <UiButton icon-only variant="ghost" :icon="mdiFolderPlusOutline" :disabled="!!s.job" :aria-label="t('holo.addSequenceFolder')" :data-tooltip="t('holo.addSequenceFolder')" @click="addSequenceFromFolder" />
               <UiButton icon-only variant="ghost" :icon="mdiFormatText" :disabled="!!s.job" :aria-label="t('holo.addText')" :data-tooltip="t('holo.addText')" @click="addText" />
             </template>
             <div ref="itemList" class="obj-list" role="listbox" :aria-label="t('holo.contents')">
@@ -246,7 +248,7 @@
               <button v-if="!position.spin" type="button" class="half model" :disabled="loadingMesh || !!s.job" @click="addModelFromPicker">
                 <UiIcon :path="mdiCubeOutline" :size="24" />
                 <span class="title">{{ t('holo.addModel') }}</span>
-                <span class="formats small muted">OBJ / GLB / glTF</span>
+                <span class="formats small muted">{{ modelDropFormats }}</span>
               </button>
               <button type="button" class="half picture" :disabled="!!s.job" @click="addImage">
                 <UiIcon :path="mdiImagePlusOutline" :size="24" />
@@ -261,17 +263,26 @@
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
               <section v-if="isAnimation(selectedImage)" class="section">
                 <div class="title">{{ selectedFrame === null ? t('holo.animation') : t('holo.frameN', { n: selectedFrame + 1 }) }}</div>
-                <div v-if="position.spin" class="notice warn">
+                <div v-if="position.spin && !s.hasPluginCapability('holoSolver')" class="notice warn">
                   <UiIcon :path="mdiAlertOutline" />
                   <div class="grow">{{ t('holo.animationSpin') }}</div>
                 </div>
                 <template v-if="selectedFrame === null">
                   <p class="small muted">{{ t('holo.framesHint') }}</p>
                   <HoloTiltSlider v-if="!position.spin" :tilt-deg="selectedImage.tiltDeg" @pointerdown="beginControlEdit" @change="selectedImage.tiltDeg = $event" />
+                  <PluginUiPanels
+                    v-if="s.uiPanels.length"
+                    :panels="s.uiPanels"
+                    slot="animation"
+                    :target="(selectedImage as unknown as Record<string, unknown>)"
+                    @step="pushHistory"
+                    @edit="beginControlEdit"
+                    @patch="patchSelectedPictures"
+                  />
                 </template>
               </section>
               <UiSegmented
-                v-if="!isAnimation(selectedImage)"
+                v-if="!isAnimation(selectedImage) || s.hasPluginCapability('holoSolver')"
                 :model-value="selectedImage.colour ? 'colour' : 'mono'"
                 :options="pictureColourOptions"
                 @update:model-value="setSelectedImageColour($event === 'colour')"
@@ -286,6 +297,15 @@
                 :ends="[t('holo.pictureExposureLow'), t('holo.pictureExposureHigh')]"
                 @pointerdown="beginControlEdit"
                 @update:model-value="setSelectedImageExposure"
+              />
+              <PluginUiPanels
+                v-if="s.uiPanels.length"
+                :panels="s.uiPanels"
+                slot="picture"
+                :target="(selectedImage as unknown as Record<string, unknown>)"
+                @step="pushHistory"
+                @edit="beginControlEdit"
+                @patch="patchSelectedPictures"
               />
               <div v-if="editLayer && !selectedImage.colour && pictures[editLayer.path]?.suggestInvert && !editLayer.invert" class="notice warn">
                 <UiIcon :path="mdiAlertOutline" />
@@ -393,6 +413,15 @@
               @update:model-value="setDistance"
             />
             <UiSwitch v-model="showEye">{{ t('holo.showEye') }}</UiSwitch>
+            <PluginUiPanels
+              v-if="s.uiPanels.length"
+              :panels="s.uiPanels"
+              slot="sceneLighting"
+              :target="lightingTarget"
+              @step="pushHistory"
+              @edit="beginControlEdit"
+              @patch="patchSceneLighting"
+            />
           </UiSection>
 
         </UiAccordion>
@@ -556,6 +585,7 @@
           :show-light="openGroup === 'lighting' || selectedId === LAMP_ID"
           :show-eye="showEye"
           :distance-mm="opts.distanceMm"
+          :eye-offset-mm="sceneEyeOffset"
           :preview-t="previewT"
           :images="drawnPictures"
           :thumbnails="thumbnails"
@@ -563,6 +593,7 @@
           :selected-crop-id="selectedCropId"
           :isolate="isolate"
           :zones="zones"
+          :zones-spin="selectedImageZonesSpin"
           :dead-zone-carriers="!!scene.deadZoneCarriers"
           @select="selectObject"
           @select-image="choosePicture"
@@ -608,7 +639,7 @@
       <!-- Preview: drag round the disc to turn it, move across it to tilt it -->
       <Transition name="stage">
       <div v-show="shownTab === 'preview'" class="stage-body">
-        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :mode="previewMode.mode" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="opts.lampMm" :distance-mm="opts.distanceMm" :tilt-deg="previewMode.tiltDeg" />
+        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :mode="previewMode.mode" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="opts.lampMm" :distance-mm="opts.distanceMm" :eye-offset-mm="sceneEyeOffset" :tilt-deg="previewMode.tiltDeg" />
         <div v-if="!hasPreviewSource" class="hint">{{ t('holo.previewEmpty') }}</div>
         <div v-if="previewBusy" class="float small muted">{{ t('holo.previewSolve') }}</div>
         <div v-if="hasPreviewSource" class="float left small muted gestures">
@@ -659,7 +690,7 @@ import { composeThumb, THUMB_DISC } from '../holo/designThumb'
 import { thanksScene } from '../holo/thanksDisc'
 import { mdiAlertOctagonOutline, mdiAlertOutline, mdiAxisArrow, mdiChevronDown, mdiClose, mdiCloseBoxOutline, mdiContentCopy, mdiContentCut, mdiContentSaveOutline, mdiCrosshairsGps, mdiCubeOutline, mdiCursorDefaultOutline, mdiCursorMove, mdiEarthArrowUp, mdiEyeOffOutline, mdiEyeOutline, mdiFire, mdiFolderOpenOutline, mdiFilePlusOutline, mdiFileOutline, mdiFolderPlusOutline, mdiFormatText, mdiGrid, mdiHarddisk, mdiImageFilterCenterFocus, mdiImageOutline, mdiImagePlusOutline, mdiLayersOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiPencilOutline, mdiPlus, mdiRedo, mdiResize, mdiRestore, mdiRotateOrbit, mdiShapePlusOutline, mdiTrashCanOutline, mdiUndo } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, shallowRef, watch } from 'vue'
-import { call, on, defaultDesignLocation, pickDesign, pickImage, pickImages, pickModel, pickSavePath, revealPath, openInBrowser } from '../api'
+import { call, on, defaultDesignLocation, pickDesign, pickFolder, pickImage, pickImages, pickModel, pickSavePath, revealPath, openInBrowser } from '../api'
 import { discImageFor } from '../disc'
 import type { LocalTemplate } from '../holo/templates'
 import type { ZoneKind } from '../holo/usability'
@@ -671,6 +702,7 @@ import HoloStart from '../components/HoloStart.vue'
 import HoloTextSettings from '../components/HoloTextSettings.vue'
 import HoloTiltSlider from '../components/HoloTiltSlider.vue'
 import HoloViewport3D, { type GizmoMode } from '../components/HoloViewport3D.vue'
+import PluginUiPanels from '../components/PluginUiPanels.vue'
 import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
 import UiIcon from '../components/UiIcon.vue'
@@ -703,11 +735,23 @@ import {
   type LampPresetId,
   type Vec3,
 } from '../holo/constants'
-import { defaultMotion } from '../holo/motion'
+import {
+  defaultMotion,
+  IDENTITY_MATRIX_STRINGS,
+  makeMotion,
+  readMotion,
+  VAR_NAME,
+  type HoloMotion,
+  type MotionVar,
+} from '../holo/motion'
 import { decodeDisplayMesh, type DisplayMeshData } from '../holo/sampleMesh'
 import {
+  asVolumeLabel,
   cloneCrop,
   cloneScene,
+  CROP_MODES,
+  CROP_SIDES,
+  DEFAULT_CROP_DEG,
   defaultInkStyle,
   defaultObjectPlacement,
   discRadiiMm,
@@ -722,16 +766,20 @@ import {
   makePolygonCrop,
   makePosition,
   makeSectorCrop,
+  MAX_CROP_OFFSET_DEG,
   wrapDeg,
   round1,
   sceneDiscSize,
   validateScene,
+  type CropSide,
   type HoloCrop,
   type HoloImage,
   DEFAULT_PARALLAX,
   type HoloItem,
   type HoloMode,
   type HoloPosition,
+  type HoloScene,
+  type HoloSceneObject,
   allModels,
   allPictures,
   findModel,
@@ -743,8 +791,6 @@ import {
   placedPictures,
   positionOf,
   removeItem,
-  type HoloScene,
-  type HoloSceneObject,
 } from '../holo/scene'
 import { hasActiveCrop } from '../holo/cropGlsl'
 import { issueOf, sizeCm } from '../catalog'
@@ -752,7 +798,7 @@ import { t } from '../i18n'
 import { notifyError, notifySuccess } from '../notices'
 import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } from '../stores/process'
 import { COMPOSE_SECONDS } from '../etaModel'
-import { useStudio } from '../stores/studio'
+import { useStudio, type BridgeImportPayload, type BridgeSceneCommand } from '../stores/studio'
 import type { ArtworkAnalysis, Layer } from '../types'
 import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
 import { placedGroup, useListDrag } from '../holo/listDrag'
@@ -845,6 +891,35 @@ const viewportRef = ref<InstanceType<typeof HoloViewport3D> | null>(null)
 
 // Cached decoded meshes keyed by model path
 const meshCache = shallowReactive(new Map<string, DisplayMeshData>())
+
+interface PluginFileImporterView {
+  pluginId: string
+  pluginName: string
+  extensions: string[]
+  label: string
+  labelZh?: string | null
+}
+const pluginImporters = ref<PluginFileImporterView[]>([])
+async function refreshPluginImporters() {
+  try {
+    pluginImporters.value = await call<PluginFileImporterView[]>('plugin_file_importers')
+  } catch {
+    pluginImporters.value = []
+  }
+}
+const pluginImportExtensions = computed(() => {
+  const seen = new Set<string>()
+  for (const imp of pluginImporters.value) {
+    for (const raw of imp.extensions) {
+      const ext = raw.replace(/^\./, '').trim().toLowerCase()
+      if (ext) seen.add(ext)
+    }
+  }
+  return [...seen]
+})
+const modelDropFormats = computed(() =>
+  ['OBJ', 'GLB', 'glTF', ...pluginImportExtensions.value.map((e) => e.toUpperCase())].join(' / '),
+)
 
 // Shared hologram optical parameters
 const opts = reactive<{
@@ -1049,9 +1124,33 @@ async function addModelPath(path: string, displayName?: string) {
   }
 }
 
+async function importViaPlugin(path: string) {
+  loadingMesh.value = true
+  loadError.value = ''
+  try {
+    await call('plugin_import_file', { filePath: path })
+    await drainBridgeImports()
+  } catch (e) {
+    const msg = String(e)
+    loadError.value = msg
+    notifyError(msg)
+  } finally {
+    loadingMesh.value = false
+  }
+}
+
+function isPluginImporterPath(path: string): boolean {
+  const ext = path.split('.').pop()?.toLowerCase() ?? ''
+  return !!ext && pluginImportExtensions.value.includes(ext) && !MODEL_EXT_RE.test(path) && !IMAGE_EXT_RE.test(path)
+}
+
 async function addModelFromPicker() {
-  const path = await pickModel()
+  const path = await pickModel(pluginImportExtensions.value)
   if (!path) return
+  if (isPluginImporterPath(path)) {
+    await importViaPlugin(path)
+    return
+  }
   await addModelPath(path)
 }
 
@@ -1598,8 +1697,9 @@ function invertSelectedImage() {
 }
 
 function setSelectedImageColour(colour: boolean) {
-  // An animation or a text picked with them stays grey.
-  const imgs = pickedPictures.value.filter((i) => !isAnimation(i) && !i.text)
+  // Texts stay monochrome; animations stay monochrome unless an active solver plugin supports colour sequences.
+  const allowAnim = s.hasPluginCapability('holoSolver')
+  const imgs = pickedPictures.value.filter((i) => !i.text && (allowAnim || !isAnimation(i)))
   if (imgs.every((i) => i.colour === colour)) return
   pushHistory()
   for (const i of imgs) i.colour = colour
@@ -1661,6 +1761,78 @@ async function addFrames(img: HoloImage) {
   } catch (e) {
     notifyError(String(e))
   }
+}
+
+async function addSequenceFromFiles() {
+  const files = (await pickImages()).sort(byName)
+  if (files.length) await addAnimationFrames(files)
+}
+
+async function addSequenceFromFolder() {
+  const dir = await pickFolder()
+  if (!dir) return
+  try {
+    const files = await call<string[]>('bridge_list_sequence_dir', { dir })
+    if (!files.length) {
+      notifyError(t('holo.framesEmpty'))
+      return
+    }
+    await addAnimationFrames(files, { name: fileBaseName(dir) })
+  } catch (e) {
+    notifyError(String(e))
+  }
+}
+
+function patchSelectedPictures(patch: Record<string, unknown>) {
+  for (const img of pickedPictures.value) {
+    if (img.text) continue
+    const raw = img as unknown as Record<string, unknown>
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined || v === null) delete raw[k]
+      else raw[k] = v
+    }
+  }
+  sceneChanged()
+}
+
+const selectedImageZonesSpin = computed<boolean | undefined>(() => {
+  const img = selectedImage.value
+  if (!img || !isAnimation(img)) return undefined
+  const raw = (img as unknown as Record<string, unknown>).spin
+  return typeof raw === 'boolean' ? raw : undefined
+})
+
+const sceneEyeOffset = computed<[number, number] | undefined>(() => {
+  const raw = (scene.value as unknown as Record<string, unknown>).eyeOffsetMm
+  if (Array.isArray(raw) && raw.length >= 2 && typeof raw[0] === 'number' && typeof raw[1] === 'number') {
+    return [raw[0], raw[1]]
+  }
+  return undefined
+})
+
+const lightingTarget = computed<Record<string, unknown>>(() => ({
+  ...(scene.value as unknown as Record<string, unknown>),
+  lampMm: [...opts.lampMm],
+  distanceMm: opts.distanceMm,
+}))
+
+function patchSceneLighting(patch: Record<string, unknown>) {
+  const raw = scene.value as unknown as Record<string, unknown>
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === 'lampMm' && Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+      opts.lampMm = [...v] as Vec3
+      syncCylindricalFromLampMm(opts.lampMm)
+      nameLamp()
+    } else if (k === 'distanceMm' && typeof v === 'number' && Number.isFinite(v)) {
+      opts.distanceMm = Math.round(v)
+      nameLamp()
+    } else if (v === undefined || v === null) {
+      delete raw[k]
+    } else {
+      raw[k] = v
+    }
+  }
+  sceneChanged()
 }
 
 /** The experimental dead-zone carriers, for the whole design; off is left unsaved. */
@@ -2337,7 +2509,10 @@ const MODEL_EXT_RE = /\.(obj|glb|gltf)$/i
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|tiff?)$/i
 /** Dropped files go in as models or pictures by their extensions, the pictures together; anything else is ignored. */
 async function addDropped(files: { path: string; name?: string }[]) {
-  for (const f of files) if (MODEL_EXT_RE.test(f.path)) await addModelPath(f.path, f.name)
+  for (const f of files) {
+    if (MODEL_EXT_RE.test(f.path)) await addModelPath(f.path, f.name)
+    else if (isPluginImporterPath(f.path)) await importViaPlugin(f.path)
+  }
   const images = files.map((f) => f.path).filter((p) => IMAGE_EXT_RE.test(p)).sort(byName)
   if (images.length) await addImagePaths(images)
 }
@@ -2376,7 +2551,28 @@ async function setupTauriFileDrop() {
 }
 
 // ---- Preview & Burn pipeline ----
+const KNOWN_SCENE_KEYS = new Set([
+  'version',
+  'discSizeCm',
+  'positions',
+  'lampMm',
+  'distanceMm',
+  'data',
+  'description',
+  'volumeLabel',
+  'deadZoneCarriers',
+])
+
+function extraSceneOptions(): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(scene.value as unknown as Record<string, unknown>)) {
+    if (!KNOWN_SCENE_KEYS.has(k) && v !== undefined && v !== null) out[k] = v
+  }
+  return out
+}
+
 const sceneOptions = () => ({
+  ...extraSceneOptions(),
   distanceMm: opts.distanceMm,
   chromaWeight: opts.chromaWeight,
   exposure: opts.exposure,
@@ -2470,10 +2666,904 @@ function discImage() {
   return { guidePos, note, build }
 }
 
+function viewingOf(guidePos: HoloPosition | null): ViewingSetup | undefined {
+  return guidePos
+    ? {
+        ...lookOf(guidePos),
+        lampMm: [...opts.lampMm] as Vec3,
+        distanceMm: opts.distanceMm,
+        ...(sceneEyeOffset.value ? { eyeOffsetMm: sceneEyeOffset.value } : {}),
+        discOuterMm: physicalOuterOfSize(designSize.value),
+      }
+    : undefined
+}
+
+// ---- External Bridge automation ----
+const KNOWN_BRIDGE_IMPORT_KEYS = new Set([
+  'kind',
+  'path',
+  'dir',
+  'frames',
+  'name',
+  'colour',
+  'tiltDeg',
+  'exposure',
+  'analysis',
+  'sourceKey',
+  'liveUpdate',
+  'focusWindow',
+  'motion',
+  'mode',
+  'positionMm',
+  'rotationDeg',
+  'scaleMm',
+  'firstAnalysis',
+])
+
+function extractExtraKeys(raw: Record<string, unknown>, known: Set<string>): Record<string, unknown> {
+  const extra: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!known.has(k) && v !== undefined && v !== null) extra[k] = v
+  }
+  return extra
+}
+
+function applyExtraPatch(target: Record<string, unknown>, raw: Record<string, unknown>, known: Set<string>) {
+  for (const [k, v] of Object.entries(raw)) {
+    if (known.has(k)) continue
+    if (v === null) delete target[k]
+    else if (v !== undefined) target[k] = v
+  }
+}
+
+function ensureOpenSceneForAutomation(discSizeCm?: DiscSizeCm, name?: string) {
+  if (!home.value) return
+  const defaultSize: DiscSizeCm = discSizeCm ?? (s.preset && s.preset.media !== 'cd' ? sizeCm(s.preset) : 12)
+  const fresh = emptyScene(defaultSize)
+  fresh.lampMm = [...LAMP_HELD_MM] as Vec3
+  fresh.distanceMm = DEFAULT_DISTANCE_MM
+  scene.value = fresh
+  positionId.value = fresh.positions[0].id
+  lookTurn.value = fresh.positions[0].phiDeg
+  pickedRaw.value = []
+  selectedId.value = null
+  selectedImageId.value = null
+  selectedCropId.value = null
+  designDir.value = null
+  draftName.value = name ?? ''
+  editing.value = null
+  missingFiles.value = []
+  clearHistory()
+  markSaved()
+  enterDesign()
+}
+
+function findBySourceKey<K extends HoloItem['kind']>(
+  kind: K,
+  sourceKey: string | undefined,
+): { pos: HoloPosition; item: Extract<HoloItem, { kind: K }> } | null {
+  if (!sourceKey) return null
+  for (const pos of scene.value.positions) {
+    for (const item of pos.items) {
+      if (item.kind === kind && (item as unknown as Record<string, unknown>).sourceKey === sourceKey) {
+        return { pos, item: item as Extract<HoloItem, { kind: K }> }
+      }
+    }
+  }
+  return null
+}
+
+function evictUnusedModelCache(oldPath: string) {
+  if (!sceneModels.value.some((m) => m.path === oldPath)) {
+    meshCache.delete(oldPath)
+  }
+}
+
+function evictUnusedPictureCache(oldPath: string) {
+  const stillUsed = filesIn(scene.value.positions).pictures.some((p) => p.path === oldPath)
+  if (!stillUsed) {
+    delete pictures.value[oldPath]
+  }
+}
+
+async function addAnimationFrames(
+  rawFrames: string[],
+  optsArg?: {
+    name?: string
+    colour?: boolean
+    tiltDeg?: number
+    exposure?: number
+    firstAnalysis?: ArtworkAnalysis
+    sourceKey?: string
+    [key: string]: unknown
+  },
+) {
+  const frames = rawFrames.filter((f) => typeof f === 'string' && f.trim().length > 0).slice(0, MAX_ANIMATION_FRAMES)
+  if (!frames.length) return
+  try {
+    const first = frames[0]
+    const a0 = optsArg?.firstAnalysis ?? pictures.value[first] ?? (await call<ArtworkAnalysis>('analyze_artwork', { imagePath: first }))
+    pictures.value[first] = a0
+    const tailReads = await Promise.all(
+      frames.slice(1).map(async (f) => {
+        const a = pictures.value[f] ?? (await call<ArtworkAnalysis>('analyze_artwork', { imagePath: f }))
+        pictures.value[f] = a
+        return { path: f, a }
+      }),
+    )
+    pushHistory()
+    const fill = positionImages.value.length === 0
+    const base = makeLayer(first, a0, fill)
+    const rest: Layer[] = tailReads.map(({ path, a }) => makeLayer(path, a, fill))
+    const extra = optsArg ? extractExtraKeys(optsArg, KNOWN_BRIDGE_IMPORT_KEYS) : {}
+    const animated: HoloImage = {
+      ...extra,
+      ...base,
+      invert: false,
+      kind: 'picture',
+      name: optsArg?.name || (frames.length > 1 ? `${fileBaseName(first)} (${frames.length}f)` : base.name),
+      colour: optsArg?.colour ?? true,
+      ...(typeof optsArg?.exposure === 'number' && Number.isFinite(optsArg.exposure)
+        ? { exposure: Math.min(1.5, Math.max(0.3, optsArg.exposure)) }
+        : {}),
+      ...(rest.length ? { frames: rest, frameId: crypto.randomUUID() } : {}),
+      ...(typeof optsArg?.tiltDeg === 'number' && Number.isFinite(optsArg.tiltDeg)
+        ? { tiltDeg: Math.min(30, Math.max(1, optsArg.tiltDeg)) }
+        : rest.length
+          ? { tiltDeg: 5 }
+          : {}),
+      ...(optsArg?.sourceKey ? { sourceKey: optsArg.sourceKey } : {}),
+    }
+    position.value.items.unshift(animated)
+    previewT.value = 0
+    choosePicture(animated.id)
+    if (rest.length) expandedId.value = animated.id
+    openPositionPart('contents')
+    tab.value = 'edit'
+  } catch (e) {
+    notifyError(String(e))
+  }
+}
+
+function buildMotionPatch(raw: Record<string, unknown>): HoloMotion {
+  const preset = typeof raw.preset === 'string' ? raw.preset : 'none'
+  if (preset !== 'custom' && !Array.isArray(raw.matrix)) {
+    const vars: MotionVar[] = []
+    if (typeof raw.angle === 'number' && Number.isFinite(raw.angle)) vars.push({ name: 'angle', value: raw.angle })
+    if (typeof raw.distance === 'number' && Number.isFinite(raw.distance)) vars.push({ name: 'distance', value: raw.distance })
+    if (typeof raw.start === 'number' && Number.isFinite(raw.start)) vars.push({ name: 'start', value: raw.start })
+    if (Array.isArray(raw.vars)) {
+      for (const v of raw.vars) {
+        const x = v as Record<string, unknown> | null
+        if (x && typeof x.name === 'string' && VAR_NAME.test(x.name) && typeof x.value === 'number' && Number.isFinite(x.value)) {
+          if (!vars.some((e) => e.name === x.name)) vars.push({ name: x.name, value: x.value })
+        }
+      }
+    }
+    const built = makeMotion(preset, [], vars)
+    if (built) return built
+  }
+  const matrix =
+    Array.isArray(raw.matrix) && raw.matrix.length === 16 && raw.matrix.every((v) => typeof v === 'string')
+      ? [...(raw.matrix as string[])]
+      : [...IDENTITY_MATRIX_STRINGS]
+  const vars: MotionVar[] = Array.isArray(raw.vars)
+    ? (raw.vars as unknown[]).flatMap((v) => {
+        const x = v as Record<string, unknown> | null
+        return x && typeof x.name === 'string' && VAR_NAME.test(x.name) && typeof x.value === 'number' && Number.isFinite(x.value)
+          ? [{ name: x.name, value: x.value }]
+          : []
+      })
+    : []
+  return readMotion(preset, matrix, vars) ?? defaultMotion()
+}
+
+async function handleBridgeImport(payload: BridgeImportPayload) {
+  ensureOpenSceneForAutomation()
+  const isLive = !!payload.liveUpdate && !!payload.sourceKey
+  const rawPayload = payload as unknown as Record<string, unknown>
+  const extraFields = extractExtraKeys(rawPayload, KNOWN_BRIDGE_IMPORT_KEYS)
+
+  if (payload.kind === 'model') {
+    const linked = isLive ? findBySourceKey('model', payload.sourceKey) : null
+    if (linked) {
+      loadingMesh.value = true
+      loadError.value = ''
+      try {
+        await loadMeshForPath(payload.path)
+        const oldPath = linked.item.path
+        linked.item.path = payload.path
+        if (payload.motion && typeof payload.motion === 'object') {
+          linked.item.motion = buildMotionPatch(payload.motion)
+        }
+        applyExtraPatch(linked.item as unknown as Record<string, unknown>, rawPayload, KNOWN_BRIDGE_IMPORT_KEYS)
+        if (oldPath !== payload.path) evictUnusedModelCache(oldPath)
+      } catch (e) {
+        const msg = String(e)
+        loadError.value = msg
+        if (!payload.liveUpdate) notifyError(msg)
+      } finally {
+        loadingMesh.value = false
+      }
+      return
+    }
+
+    if (position.value.spin) {
+      const nonSpin = scene.value.positions.find((q) => !q.spin)
+      if (nonSpin) {
+        goToPosition(nonSpin.id)
+      } else {
+        const q = makePosition(freePhi(scene.value.positions))
+        scene.value.positions.push(q)
+        goToPosition(q.id)
+      }
+    }
+    loadingMesh.value = true
+    loadError.value = ''
+    try {
+      await loadMeshForPath(payload.path)
+      pushHistory()
+      const place = defaultObjectPlacement(s.preset, positionObjects.value.length, designSize.value)
+      const obj: HoloSceneObject = {
+        ...extraFields,
+        kind: 'model',
+        id: makeObjectId(),
+        path: payload.path,
+        name: payload.name || fileBaseName(payload.path),
+        visible: true,
+        style: defaultInkStyle(),
+        motion: payload.motion ? buildMotionPatch(payload.motion) : defaultMotion(),
+        mode: payload.mode === 'transform' ? 'transform' : 'real',
+        parallax: DEFAULT_PARALLAX,
+        tiltDeg: typeof payload.tiltDeg === 'number' && Number.isFinite(payload.tiltDeg) ? Math.min(30, Math.max(0, payload.tiltDeg)) : 0,
+        ...(payload.sourceKey ? { sourceKey: payload.sourceKey } : {}),
+        positionMm: payload.positionMm ?? place.positionMm,
+        rotationDeg: payload.rotationDeg ?? place.rotationDeg,
+        scaleMm: payload.scaleMm ?? place.scaleMm,
+      }
+      position.value.items.unshift(obj)
+      chooseModel(obj.id)
+      openPositionPart('contents')
+      tab.value = 'edit'
+    } catch (e) {
+      const msg = String(e)
+      loadError.value = msg
+      notifyError(msg)
+    } finally {
+      loadingMesh.value = false
+    }
+    return
+  }
+
+  if (payload.kind === 'picture') {
+    try {
+      const analysisPayload = rawPayload.analysis as ArtworkAnalysis | undefined
+      const a = analysisPayload ?? (await call<ArtworkAnalysis>('analyze_artwork', { imagePath: payload.path }))
+      pictures.value[payload.path] = a
+      const linked = isLive ? findBySourceKey('picture', payload.sourceKey) : null
+      if (linked) {
+        const oldPath = linked.item.path
+        linked.item.path = payload.path
+        linked.item.width = a.width
+        linked.item.height = a.height
+        if (typeof payload.colour === 'boolean') linked.item.colour = payload.colour
+        if (typeof payload.exposure === 'number' && Number.isFinite(payload.exposure)) {
+          linked.item.exposure = Math.min(1.5, Math.max(0.3, payload.exposure))
+        }
+        applyExtraPatch(linked.item as unknown as Record<string, unknown>, rawPayload, KNOWN_BRIDGE_IMPORT_KEYS)
+        if (oldPath !== payload.path) evictUnusedPictureCache(oldPath)
+        return
+      }
+      pushHistory()
+      const l = makeLayer(payload.path, a, positionImages.value.length === 0)
+      if (payload.name) l.name = payload.name
+      position.value.items.unshift({
+        ...extraFields,
+        ...l,
+        invert: false,
+        kind: 'picture',
+        colour: payload.colour ?? true,
+        ...(typeof payload.exposure === 'number' && Number.isFinite(payload.exposure)
+          ? { exposure: Math.min(1.5, Math.max(0.3, payload.exposure)) }
+          : {}),
+        ...(payload.sourceKey ? { sourceKey: payload.sourceKey } : {}),
+      })
+      choosePicture(l.id)
+      openPositionPart('contents')
+      tab.value = 'edit'
+    } catch (e) {
+      if (!payload.liveUpdate) notifyError(String(e))
+    }
+    return
+  }
+
+  if (payload.kind === 'sequence') {
+    const frames = payload.frames.filter((f) => typeof f === 'string' && f.trim().length > 0).slice(0, MAX_ANIMATION_FRAMES)
+    if (!frames.length) return
+    const analysisPayload = rawPayload.analysis as ArtworkAnalysis | undefined
+    const linked = isLive ? findBySourceKey('picture', payload.sourceKey) : null
+    if (linked) {
+      try {
+        const oldRows = frameRows(linked.item)
+        const oldPaths = oldRows.map((r) => r.path)
+        const analyses = await Promise.all(
+          frames.map(async (f, idx) => {
+            const a = (idx === 0 ? analysisPayload : undefined) ?? pictures.value[f] ?? (await call<ArtworkAnalysis>('analyze_artwork', { imagePath: f }))
+            pictures.value[f] = a
+            return { path: f, a }
+          }),
+        )
+        const fallbackTemplate = oldRows[0] ?? makeLayer(frames[0], analyses[0].a, positionImages.value.length === 0)
+        const nextRows: Layer[] = analyses.map(({ path, a }, idx) => {
+          const prev = oldRows[idx] ?? fallbackTemplate
+          return {
+            ...prev,
+            id: oldRows[idx]?.id ?? crypto.randomUUID(),
+            path,
+            name: fileName(path),
+            width: a.width,
+            height: a.height,
+          }
+        })
+        setFrames(linked.item, nextRows)
+        if (typeof payload.colour === 'boolean') linked.item.colour = payload.colour
+        if (typeof payload.tiltDeg === 'number' && Number.isFinite(payload.tiltDeg)) {
+          linked.item.tiltDeg = Math.min(30, Math.max(1, payload.tiltDeg))
+        }
+        if (typeof payload.exposure === 'number' && Number.isFinite(payload.exposure)) {
+          linked.item.exposure = Math.min(1.5, Math.max(0.3, payload.exposure))
+        }
+        applyExtraPatch(linked.item as unknown as Record<string, unknown>, rawPayload, KNOWN_BRIDGE_IMPORT_KEYS)
+        for (const oldP of oldPaths) {
+          if (!frames.includes(oldP)) evictUnusedPictureCache(oldP)
+        }
+      } catch (e) {
+        if (!payload.liveUpdate) notifyError(String(e))
+      }
+      return
+    }
+
+    await addAnimationFrames(frames, {
+      ...extraFields,
+      name: payload.name,
+      colour: payload.colour,
+      tiltDeg: payload.tiltDeg,
+      exposure: payload.exposure,
+      firstAnalysis: analysisPayload,
+      sourceKey: payload.sourceKey,
+    })
+  }
+}
+
+function locateItem(id: string): { pos: HoloPosition; idx: number; item: HoloItem } | null {
+  for (const pos of scene.value.positions) {
+    const idx = pos.items.findIndex((i) => i.id === id)
+    if (idx >= 0) return { pos, idx, item: pos.items[idx] }
+  }
+  return null
+}
+
+function moveItemToPosition(loc: { pos: HoloPosition; idx: number; item: HoloItem }, targetPosId?: string, index?: number) {
+  const dest = targetPosId ? scene.value.positions.find((q) => q.id === targetPosId) : loc.pos
+  if (!dest) return
+  if (dest.spin && loc.item.kind === 'model') return
+  const [moved] = loc.pos.items.splice(loc.idx, 1)
+  const insertAt =
+    typeof index === 'number' && Number.isFinite(index)
+      ? Math.max(0, Math.min(dest.items.length, Math.round(index)))
+      : dest.id === loc.pos.id
+        ? Math.max(0, Math.min(dest.items.length, loc.idx))
+        : 0
+  dest.items.splice(insertAt, 0, moved)
+}
+
+const KNOWN_LIGHTING_CMD_KEYS = new Set([
+  'op',
+  'lampMm',
+  'distanceMm',
+  'chromaWeight',
+  'exposure',
+  'lampPreset',
+  'discSizeCm',
+  'description',
+  'volumeLabel',
+  'deadZoneCarriers',
+  'presetId',
+  'burnSafety',
+  'dataArea',
+  'previewTab',
+  'previewT',
+  'lookTurn',
+])
+
+const KNOWN_ITEM_PATCH_KEYS = new Set([
+  'name',
+  'visible',
+  'positionMm',
+  'rotationDeg',
+  'scaleMm',
+  'mode',
+  'parallax',
+  'tiltDeg',
+  'colour',
+  'style',
+  'motion',
+  'x',
+  'y',
+  'size',
+  'stretchX',
+  'stretchY',
+  'contrast',
+  'brightness',
+  'repeatDensity',
+  'repeatAngle',
+  'repeatStagger',
+  'invert',
+  'pixelated',
+  'repeat',
+  'ring',
+  'exposure',
+  'positionId',
+  'index',
+])
+
+function applyLightingCommand(cmd: Record<string, unknown>) {
+  if (Array.isArray(cmd.lampMm) && cmd.lampMm.length === 3 && cmd.lampMm.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+    opts.lampMm = [...cmd.lampMm] as Vec3
+    syncCylindricalFromLampMm(opts.lampMm)
+  }
+  if (typeof cmd.distanceMm === 'number' && Number.isFinite(cmd.distanceMm)) {
+    opts.distanceMm = Math.round(Math.min(1200, Math.max(120, cmd.distanceMm)))
+  }
+  if (typeof cmd.chromaWeight === 'number' && Number.isFinite(cmd.chromaWeight)) {
+    opts.chromaWeight = Math.min(10, Math.max(0, cmd.chromaWeight))
+  }
+  if (typeof cmd.exposure === 'number' && Number.isFinite(cmd.exposure)) {
+    opts.exposure = Math.min(3, Math.max(0.05, cmd.exposure))
+  }
+  applyExtraPatch(scene.value as unknown as Record<string, unknown>, cmd, KNOWN_LIGHTING_CMD_KEYS)
+  nameLamp()
+}
+
+async function handleSceneCommand(cmd: BridgeSceneCommand) {
+  if (cmd.op === 'open_design') {
+    await openDesignAt(String(cmd.path))
+    return
+  }
+
+  if (cmd.op === 'new_design') {
+    const size: DiscSizeCm = cmd.discSizeCm === 8 ? 8 : 12
+    const fresh = emptyScene(size)
+    fresh.lampMm = [...LAMP_HELD_MM] as Vec3
+    fresh.distanceMm = DEFAULT_DISTANCE_MM
+    scene.value = fresh
+    positionId.value = fresh.positions[0].id
+    lookTurn.value = fresh.positions[0].phiDeg
+    pickedRaw.value = []
+    selectedId.value = null
+    selectedImageId.value = null
+    selectedCropId.value = null
+    designDir.value = null
+    draftName.value = typeof cmd.name === 'string' ? cmd.name : ''
+    editing.value = null
+    missingFiles.value = []
+    clearHistory()
+    markSaved()
+    enterDesign()
+    return
+  }
+
+  if (home.value) ensureOpenSceneForAutomation()
+
+  if (cmd.op === 'save_design') {
+    const dir = typeof cmd.dir === 'string' && cmd.dir.trim() ? cmd.dir.trim() : null
+    if (dir) {
+      await commitSaveDesign(dir)
+    } else if (designDir.value) {
+      await commitSaveDesign(designDir.value)
+    } else {
+      await saveDesign(false)
+    }
+    return
+  }
+
+  if (cmd.op === 'set_params') {
+    pushHistory()
+    if (typeof cmd.lampPreset === 'string' && cmd.lampPreset in LAMP_PRESETS) {
+      applyLampPreset(cmd.lampPreset as LampPresetId)
+    }
+    applyLightingCommand(cmd)
+    if (cmd.discSizeCm === 8 || cmd.discSizeCm === 12) {
+      scene.value.discSizeCm = cmd.discSizeCm
+    }
+    if (typeof cmd.description === 'string') {
+      scene.value.description = cmd.description.trim() || undefined
+    }
+    if (typeof cmd.volumeLabel === 'string') {
+      const v = asVolumeLabel(cmd.volumeLabel)
+      if (v) scene.value.volumeLabel = v
+      else delete scene.value.volumeLabel
+    }
+    if (typeof cmd.deadZoneCarriers === 'boolean') {
+      if (cmd.deadZoneCarriers) scene.value.deadZoneCarriers = true
+      else delete scene.value.deadZoneCarriers
+    }
+    if (typeof cmd.presetId === 'string' && s.presets.some((p) => p.id === cmd.presetId)) {
+      s.presetId = cmd.presetId
+    }
+    if (cmd.burnSafety && typeof cmd.burnSafety === 'object') {
+      const bs = cmd.burnSafety as Record<string, unknown>
+      if (typeof bs.servoSafeDither === 'boolean') s.config.servoSafeDither = bs.servoSafeDither
+      if (typeof bs.maxDarkDutyCycle === 'number' && Number.isFinite(bs.maxDarkDutyCycle)) {
+        s.config.maxDarkDutyCycle = Math.min(0.85, Math.max(0.5, Math.round(bs.maxDarkDutyCycle * 100) / 100))
+      }
+    }
+    if (cmd.dataArea && typeof cmd.dataArea === 'object') {
+      const da = cmd.dataArea as Record<string, unknown>
+      const sources = Array.isArray(da.sources)
+        ? da.sources.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map((path) => ({ path }))
+        : dataSources.value
+      const outerMm = da.outerMm === null ? undefined : typeof da.outerMm === 'number' && Number.isFinite(da.outerMm) ? da.outerMm : scene.value.data?.outerMm
+      scene.value.data = sources.length || outerMm != null ? { sources, ...(outerMm != null ? { outerMm } : {}) } : undefined
+    }
+    if (cmd.previewTab === 'scene' || cmd.previewTab === 'edit') tab.value = 'edit'
+    else if (cmd.previewTab === 'preview') tab.value = 'preview'
+    if (typeof cmd.previewT === 'number' && Number.isFinite(cmd.previewT)) {
+      previewT.value = Math.min(1, Math.max(0, cmd.previewT))
+    }
+    if (typeof cmd.lookTurn === 'number' && Number.isFinite(cmd.lookTurn)) {
+      lookTurn.value = cmd.lookTurn
+    }
+    return
+  }
+
+  if (cmd.op === 'manage_position') {
+    const action = cmd.action
+    if (action === 'select') {
+      const target = typeof cmd.id === 'string' ? scene.value.positions.find((q) => q.id === cmd.id) : null
+      if (target) goToPosition(target.id)
+      return
+    }
+    if (action === 'add') {
+      if (scene.value.positions.length >= MAX_POSITIONS) return
+      pushHistory()
+      const phi = typeof cmd.phiDeg === 'number' && Number.isFinite(cmd.phiDeg) ? wrapDeg(cmd.phiDeg) : freePhi(scene.value.positions)
+      const q = makePosition(cmd.spin === true ? 0 : phi)
+      if (typeof cmd.name === 'string') q.name = cmd.name
+      if (typeof cmd.neutral === 'number' && Number.isFinite(cmd.neutral)) q.neutral = Math.max(0, cmd.neutral)
+      if (cmd.spin === true) q.spin = true
+      const idx =
+        typeof cmd.index === 'number' && Number.isFinite(cmd.index)
+          ? Math.max(0, Math.min(scene.value.positions.length, Math.round(cmd.index)))
+          : scene.value.positions.length
+      scene.value.positions.splice(idx, 0, q)
+      goToPosition(q.id)
+      return
+    }
+    if (action === 'duplicate') {
+      if (scene.value.positions.length >= MAX_POSITIONS) return
+      const src = (typeof cmd.id === 'string' ? scene.value.positions.find((q) => q.id === cmd.id) : null) ?? position.value
+      pushHistory()
+      const copy: HoloPosition = JSON.parse(JSON.stringify(src))
+      copy.id = makeObjectId()
+      copy.name = typeof cmd.name === 'string' ? cmd.name : src.name ? `${src.name} copy` : ''
+      if (typeof cmd.phiDeg === 'number' && Number.isFinite(cmd.phiDeg)) {
+        copy.phiDeg = copy.spin ? 0 : wrapDeg(cmd.phiDeg)
+      } else if (!copy.spin) {
+        copy.phiDeg = freePhi(scene.value.positions)
+      }
+      copy.crops = copy.crops.map((c) => cloneCrop(c, true))
+      copy.items = copy.items.map(itemUnderNewIds)
+      const at = scene.value.positions.indexOf(src)
+      scene.value.positions.splice(at + 1, 0, copy)
+      goToPosition(copy.id)
+      return
+    }
+    if (action === 'update') {
+      const target = (typeof cmd.id === 'string' ? scene.value.positions.find((q) => q.id === cmd.id) : null) ?? position.value
+      pushHistory()
+      if (typeof cmd.name === 'string') target.name = cmd.name
+      if (typeof cmd.spin === 'boolean') {
+        if (cmd.spin) {
+          if (!target.items.some((i) => i.kind === 'model')) {
+            target.spin = true
+            target.phiDeg = 0
+          }
+        } else {
+          delete target.spin
+        }
+      }
+      if (typeof cmd.phiDeg === 'number' && Number.isFinite(cmd.phiDeg) && !target.spin) {
+        target.phiDeg = wrapDeg(cmd.phiDeg)
+        if (target.id === position.value.id) lookTurn.value = target.phiDeg
+      }
+      if (cmd.neutral === null) {
+        delete target.neutral
+      } else if (typeof cmd.neutral === 'number' && Number.isFinite(cmd.neutral)) {
+        target.neutral = Math.max(0, cmd.neutral)
+      }
+      return
+    }
+    if (action === 'remove') {
+      if (scene.value.positions.length < 2) return
+      const target = (typeof cmd.id === 'string' ? scene.value.positions.find((q) => q.id === cmd.id) : null) ?? position.value
+      const at = scene.value.positions.indexOf(target)
+      pushHistory()
+      scene.value.positions = scene.value.positions.filter((q) => q.id !== target.id)
+      if (positionId.value === target.id) {
+        goToPosition(scene.value.positions[Math.max(0, at - 1)].id)
+      }
+      return
+    }
+    if (action === 'reorder') {
+      const target = typeof cmd.id === 'string' ? scene.value.positions.find((q) => q.id === cmd.id) : position.value
+      if (!target || typeof cmd.index !== 'number' || !Number.isFinite(cmd.index)) return
+      const from = scene.value.positions.indexOf(target)
+      if (from < 0) return
+      pushHistory()
+      scene.value.positions.splice(from, 1)
+      const to = Math.max(0, Math.min(scene.value.positions.length, Math.round(cmd.index)))
+      scene.value.positions.splice(to, 0, target)
+      return
+    }
+    return
+  }
+
+  if (cmd.op === 'manage_crop') {
+    const targetPos = (typeof cmd.positionId === 'string' ? scene.value.positions.find((q) => q.id === cmd.positionId) : null) ?? position.value
+    const action = cmd.action
+    const applyCropPatch = (crop: HoloCrop, src: Record<string, unknown>) => {
+      if (typeof src.name === 'string') crop.name = src.name
+      if (typeof src.visible === 'boolean') crop.visible = src.visible
+      if (typeof src.mode === 'string' && (CROP_MODES as readonly string[]).includes(src.mode)) crop.mode = src.mode as HoloCrop['mode']
+      if (crop.kind === 'sector') {
+        if (typeof src.side === 'string' && (CROP_SIDES as readonly string[]).includes(src.side)) crop.side = src.side as CropSide
+        if (typeof src.deg === 'number' && Number.isFinite(src.deg)) {
+          crop.deg = Math.min(crop.side === 'both' ? 90 : 180, Math.max(5, src.deg))
+        }
+        if (typeof src.offsetDeg === 'number' && Number.isFinite(src.offsetDeg)) {
+          crop.offsetDeg = Math.min(MAX_CROP_OFFSET_DEG, Math.max(-MAX_CROP_OFFSET_DEG, src.offsetDeg))
+        }
+      } else {
+        for (const k of ['x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg'] as const) {
+          if (typeof src[k] === 'number' && Number.isFinite(src[k])) crop[k] = src[k] as number
+        }
+        if (crop.kind === 'polygon' && typeof src.sides === 'number' && Number.isFinite(src.sides)) {
+          crop.sides = Math.min(12, Math.max(3, Math.round(src.sides)))
+        }
+        if (crop.kind === 'mask' && (src.channel === 'luma' || src.channel === 'alpha')) {
+          crop.channel = src.channel
+        }
+      }
+    }
+
+    if (action === 'clear') {
+      pushHistory()
+      targetPos.crops = []
+      if (targetPos.id === position.value.id) selectedCropId.value = null
+      return
+    }
+    if (action === 'add') {
+      const kind = typeof cmd.kind === 'string' ? cmd.kind : 'sector'
+      let created: HoloCrop
+      if (kind === 'circle') {
+        created = makeCircleCrop()
+      } else if (kind === 'polygon') {
+        created = makePolygonCrop(typeof cmd.sides === 'number' ? cmd.sides : 6)
+      } else if (kind === 'mask' && typeof cmd.path === 'string' && cmd.path.trim()) {
+        const a = pictures.value[cmd.path] ?? (await call<ArtworkAnalysis>('analyze_artwork', { imagePath: cmd.path }))
+        pictures.value[cmd.path] = a
+        created = makeMaskCrop(cmd.path, a)
+      } else {
+        const side: CropSide = cmd.side === 'up' || cmd.side === 'down' || cmd.side === 'both' ? cmd.side : 'both'
+        const deg = typeof cmd.deg === 'number' && Number.isFinite(cmd.deg) ? cmd.deg : DEFAULT_CROP_DEG
+        const offsetDeg = typeof cmd.offsetDeg === 'number' && Number.isFinite(cmd.offsetDeg) ? cmd.offsetDeg : 0
+        created = makeSectorCrop(deg, side, offsetDeg)
+      }
+      applyCropPatch(created, cmd as Record<string, unknown>)
+      pushHistory()
+      const idx =
+        typeof cmd.index === 'number' && Number.isFinite(cmd.index)
+          ? Math.max(0, Math.min(targetPos.crops.length, Math.round(cmd.index)))
+          : targetPos.crops.length
+      targetPos.crops.splice(idx, 0, created)
+      if (targetPos.id === position.value.id) {
+        chooseCrop(created.id)
+        openPositionPart('crops')
+      }
+      return
+    }
+    const cropId = typeof cmd.cropId === 'string' ? cmd.cropId : ''
+    const idx = targetPos.crops.findIndex((c) => c.id === cropId)
+    if (idx < 0) return
+    if (action === 'update') {
+      pushHistory()
+      applyCropPatch(targetPos.crops[idx], cmd as Record<string, unknown>)
+      return
+    }
+    if (action === 'remove') {
+      pushHistory()
+      targetPos.crops.splice(idx, 1)
+      if (selectedCropId.value === cropId) selectedCropId.value = null
+      return
+    }
+    if (action === 'reorder' && typeof cmd.index === 'number' && Number.isFinite(cmd.index)) {
+      pushHistory()
+      const [moved] = targetPos.crops.splice(idx, 1)
+      const to = Math.max(0, Math.min(targetPos.crops.length, Math.round(cmd.index)))
+      targetPos.crops.splice(to, 0, moved)
+      return
+    }
+    return
+  }
+
+  if (cmd.op === 'reorder_item') {
+    const loc = locateItem(String(cmd.id))
+    if (!loc) return
+    pushHistory()
+    moveItemToPosition(loc, typeof cmd.positionId === 'string' ? cmd.positionId : undefined, typeof cmd.index === 'number' ? cmd.index : undefined)
+    return
+  }
+
+  if (cmd.op === 'update_item') {
+    const loc = locateItem(cmd.id)
+    if (!loc) return
+    const { item: target } = loc
+    const patch = cmd.patch
+    pushHistory()
+    if (typeof patch.name === 'string') target.name = patch.name
+    if (isModel(target)) {
+      if (typeof patch.visible === 'boolean') target.visible = patch.visible
+      if (Array.isArray(patch.positionMm) && patch.positionMm.length === 3) target.positionMm = [...patch.positionMm] as Vec3
+      if (Array.isArray(patch.rotationDeg) && patch.rotationDeg.length === 3) target.rotationDeg = [...patch.rotationDeg] as Vec3
+      if (Array.isArray(patch.scaleMm) && patch.scaleMm.length === 3) target.scaleMm = [...patch.scaleMm] as Vec3
+      if (patch.mode === 'real' || patch.mode === 'transform') target.mode = patch.mode
+      if (typeof patch.parallax === 'number' && Number.isFinite(patch.parallax)) target.parallax = Math.min(6, Math.max(1, round1(patch.parallax)))
+      if (typeof patch.tiltDeg === 'number' && Number.isFinite(patch.tiltDeg)) target.tiltDeg = Math.min(30, Math.max(0, patch.tiltDeg))
+      if (patch.style && typeof patch.style === 'object') {
+        const st = patch.style as Record<string, unknown>
+        for (const k of ['lines', 'shading', 'texture'] as const) {
+          if (typeof st[k] === 'number' && Number.isFinite(st[k])) target.style[k] = Math.min(1, Math.max(0, st[k] as number))
+        }
+      }
+      if (patch.motion && typeof patch.motion === 'object') {
+        target.motion = buildMotionPatch(patch.motion as Record<string, unknown>)
+      }
+    } else {
+      for (const k of ['x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'contrast', 'brightness', 'repeatDensity', 'repeatAngle', 'repeatStagger'] as const) {
+        if (typeof patch[k] === 'number' && Number.isFinite(patch[k])) target[k] = patch[k] as number
+      }
+      for (const k of ['invert', 'pixelated', 'repeat', 'ring', 'colour'] as const) {
+        if (typeof patch[k] === 'boolean') target[k] = patch[k] as boolean
+      }
+      if (typeof patch.exposure === 'number' && Number.isFinite(patch.exposure)) {
+        target.exposure = Math.min(2, Math.max(0.1, patch.exposure))
+      }
+      if (isAnimation(target) && typeof patch.tiltDeg === 'number' && Number.isFinite(patch.tiltDeg)) {
+        target.tiltDeg = Math.min(30, Math.max(1, patch.tiltDeg))
+      }
+    }
+    applyExtraPatch(target as unknown as Record<string, unknown>, patch, KNOWN_ITEM_PATCH_KEYS)
+    if (typeof patch.positionId === 'string' || typeof patch.index === 'number') {
+      const updatedLoc = locateItem(cmd.id)
+      if (updatedLoc) {
+        moveItemToPosition(
+          updatedLoc,
+          typeof patch.positionId === 'string' ? patch.positionId : undefined,
+          typeof patch.index === 'number' ? patch.index : undefined,
+        )
+      }
+    }
+    return
+  }
+
+  if (cmd.op === 'remove_item') {
+    pushHistory()
+    removeItem(scene.value, String(cmd.id))
+    if (selectedId.value === cmd.id) selectedId.value = null
+    if (selectedImageId.value === cmd.id) selectedImageId.value = null
+    return
+  }
+
+  if (cmd.op === 'set_lighting') {
+    pushHistory()
+    applyLightingCommand(cmd)
+  }
+}
+
+let drainingImports = false
+async function drainBridgeImports() {
+  if (drainingImports) return
+  drainingImports = true
+  try {
+    while (s.pendingBridgeImports.length > 0) {
+      const next = s.pendingBridgeImports.shift()!
+      await handleBridgeImport(next)
+    }
+  } finally {
+    drainingImports = false
+  }
+}
+
+let drainingCommands = false
+async function drainSceneCommands() {
+  if (drainingCommands) return
+  drainingCommands = true
+  try {
+    while (s.pendingSceneCommands.length > 0) {
+      const next = s.pendingSceneCommands.shift()!
+      await handleSceneCommand(next)
+    }
+  } finally {
+    drainingCommands = false
+  }
+}
+
+watch(() => s.pendingBridgeImports.length, () => void drainBridgeImports(), { immediate: true })
+watch(() => s.pendingSceneCommands.length, () => void drainSceneCommands(), { immediate: true })
+
+let liveSyncTimer = 0
+function scheduleLiveSync() {
+  window.clearTimeout(liveSyncTimer)
+  liveSyncTimer = window.setTimeout(() => {
+    const syncedScene = home.value
+      ? null
+      : {
+          ...cloneScene(scene.value),
+          lampMm: [...opts.lampMm] as Vec3,
+          distanceMm: opts.distanceMm,
+        }
+    void call('holo_sync_live_scene', {
+      scene: syncedScene,
+      designDir: home.value ? null : designDir.value,
+      presetId: s.preset?.id ?? null,
+      options: home.value
+        ? null
+        : {
+            ...extraSceneOptions(),
+            chromaWeight: opts.chromaWeight,
+            exposure: opts.exposure,
+            servoSafeDither: s.config.servoSafeDither,
+            maxDarkDutyCycle: s.config.maxDarkDutyCycle,
+            activePositionId: position.value.id,
+            tab: tab.value === 'edit' ? 'scene' : 'preview',
+            previewT: previewT.value,
+            lookTurn: lookTurn.value,
+          },
+    }).catch(() => {})
+  }, 150)
+}
+watch(
+  [
+    scene,
+    designDir,
+    () => s.preset?.id,
+    home,
+    () => opts.lampMm,
+    () => opts.distanceMm,
+    () => opts.chromaWeight,
+    () => opts.exposure,
+    () => s.config.servoSafeDither,
+    () => s.config.maxDarkDutyCycle,
+    positionId,
+    tab,
+    previewT,
+    lookTurn,
+  ],
+  scheduleLiveSync,
+  { deep: true, immediate: true },
+)
+
 /** How the burn page shows the disc being looked at, from `guidePos`. */
 function viewingOf(guidePos: HoloPosition | null): ViewingSetup | undefined {
   return guidePos
-    ? { ...lookOf(guidePos), lampMm: [...opts.lampMm] as Vec3, distanceMm: opts.distanceMm, discOuterMm: physicalOuterOfSize(designSize.value) }
+    ? {
+        ...lookOf(guidePos),
+        lampMm: [...opts.lampMm] as Vec3,
+        distanceMm: opts.distanceMm,
+        ...(sceneEyeOffset.value ? { eyeOffsetMm: sceneEyeOffset.value } : {}),
+        discOuterMm: physicalOuterOfSize(designSize.value),
+      }
     : undefined
 }
 
@@ -2637,15 +3727,19 @@ onMounted(async () => {
   }
   window.addEventListener('keydown', onKeyDown)
   void setupTauriFileDrop()
+  void refreshPluginImporters()
 
   void loadRecents()
 })
+
+watch(() => s.pluginCapabilities.join(), () => void refreshPluginImporters())
 
 onBeforeUnmount(() => {
   s.holo = null
   window.removeEventListener('keydown', onKeyDown)
   unlistenQuit?.()
   clearTimeout(previewTimer)
+  window.clearTimeout(liveSyncTimer)
   unlistenTauriDrop?.()
 })
 </script>
@@ -2670,7 +3764,7 @@ onBeforeUnmount(() => {
 .drop { position: relative; width: 100%; height: 148px; border: 1px dashed var(--oc-border-strong); border-radius: var(--oc-radius-control); background: var(--oc-bg-base); overflow: hidden; transition: height var(--oc-duration-layout) var(--oc-ease); }
 .drop.compact { height: 72px; }
 .drop.compact .formats { display: none; }
-.half .formats { white-space: nowrap; }
+.half .formats { white-space: normal; text-align: center; line-height: 1.25; padding: 0 var(--oc-space-xs); }
 .drop.over { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
 .slash { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .slash line { stroke: var(--oc-border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }

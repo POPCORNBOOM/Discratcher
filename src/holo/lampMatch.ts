@@ -6,6 +6,7 @@ import { userLamps } from './userLamps'
 export interface Lamp {
   lampMm: Vec3
   distanceMm: number
+  eyeOffsetMm?: [number, number]
 }
 
 interface Tolerance {
@@ -24,11 +25,13 @@ export function lampsNear(a: Lamp, b: Lamp, tol: Tolerance): boolean {
   const turn = Math.abs(((p.azimuthDeg - q.azimuthDeg + 540) % 360) - 180)
   // Straight overhead, the lamp has no direction to compare.
   const overhead = Math.max(p.radiusMm, q.radiusMm) < tol.radiusMm
+  const eo = Math.hypot((a.eyeOffsetMm?.[0] ?? 0) - (b.eyeOffsetMm?.[0] ?? 0), (a.eyeOffsetMm?.[1] ?? 0) - (b.eyeOffsetMm?.[1] ?? 0))
   return (
     (overhead || turn <= tol.azimuthDeg) &&
     Math.abs(p.radiusMm - q.radiusMm) <= tol.radiusMm &&
     Math.abs(p.upMm - q.upMm) <= tol.upMm &&
-    Math.abs(a.distanceMm - b.distanceMm) <= tol.distanceMm
+    Math.abs(a.distanceMm - b.distanceMm) <= tol.distanceMm &&
+    eo <= tol.radiusMm
   )
 }
 

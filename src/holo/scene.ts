@@ -63,6 +63,7 @@ export interface HoloSceneObject {
   parallax: number
   /** How far the disc tilts either way in transform mode, degrees; 0 takes the default. */
   tiltDeg: number
+  [extra: string]: unknown
 }
 
 /** Which ends of a position's crop axis are kept: the top, the bottom, or both (`model3d::CropSide`). */
@@ -204,7 +205,16 @@ export interface HoloPosition {
  * (`animation.ts`), tilting `tiltDeg` either way (absent or 0 takes the default).
  * `text`: the words the app drew the picture from (`discText.ts`).
  */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; tiltDeg?: number; frameId?: string }
+export type HoloImage = Layer & {
+  kind: 'picture'
+  colour: boolean
+  exposure?: number
+  text?: DiscText
+  frames?: Layer[]
+  tiltDeg?: number
+  frameId?: string
+  [extra: string]: unknown
+}
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -232,7 +242,23 @@ export interface HoloScene {
    * experiment for colour near the dead diameter that changes the codebook for the whole design.
    */
   deadZoneCarriers?: boolean
+  [extra: string]: unknown
 }
+
+function extraProps(raw: Record<string, unknown>, known: Set<string>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (!known.has(k) && v !== undefined) {
+      out[k] = typeof v === 'object' && v !== null ? structuredClone(v) : v
+    }
+  }
+  return out
+}
+
+const KNOWN_SCENE_KEYS = new Set(['version', 'discSizeCm', 'positions', 'lampMm', 'distanceMm', 'description', 'volumeLabel', 'data', 'deadZoneCarriers', 'objects', 'images'])
+const KNOWN_POSITION_KEYS = new Set(['id', 'name', 'phiDeg', 'crops', 'neutral', 'spin', 'items', 'order'])
+const KNOWN_MODEL_KEYS = new Set(['kind', 'id', 'path', 'name', 'visible', 'positionMm', 'rotationDeg', 'scaleMm', 'style', 'motion', 'mode', 'parallax', 'tiltDeg', 'positionId'])
+const KNOWN_PICTURE_KEYS = new Set(['kind', 'id', 'name', 'path', 'x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'opacity', 'colour', 'exposure', 'text', 'frames', 'tiltDeg', 'frameId', 'positionId', 'centerMm', 'scale'])
 
 export function sceneDiscSize(scene: Pick<HoloScene, 'discSizeCm'> | null | undefined): DiscSizeCm {
   return scene?.discSizeCm === 8 ? 8 : 12
@@ -333,6 +359,7 @@ function cloneItem(i: HoloItem): HoloItem {
 
 export function cloneScene(scene: HoloScene): HoloScene {
   return {
+    ...extraProps(scene as unknown as Record<string, unknown>, KNOWN_SCENE_KEYS),
     version: SCENE_VERSION,
     discSizeCm: sceneDiscSize(scene),
     ...(scene.lampMm ? { lampMm: [...scene.lampMm] as Vec3 } : {}),
@@ -584,6 +611,7 @@ function asModel(item: unknown): HoloSceneObject | null {
   if (typeof o.path !== 'string' || !o.path.trim()) return null
   const scale: Vec3 = [DEFAULT_OBJECT_SCALE_MM, DEFAULT_OBJECT_SCALE_MM, DEFAULT_OBJECT_SCALE_MM]
   return {
+    ...extraProps(o, KNOWN_MODEL_KEYS),
     kind: 'model',
     id: typeof o.id === 'string' && o.id ? o.id : makeObjectId(),
     path: o.path,
@@ -611,12 +639,39 @@ function asPicture(item: unknown): HoloImage | null {
   const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
   const text = frames.length ? undefined : readDiscText(words)
   return {
+    ...extraProps(raw, KNOWN_PICTURE_KEYS),
     ...l,
     kind: 'picture',
-    colour: !!raw.colour && !frames.length && !text,
+    colour: !!raw.colour && !text,
     ...(text ? { text } : {}),
-    ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
+    ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(2.0, Math.max(0.1, raw.exposure)) } : {}),
     ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
+    ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
+  }
+}
+
+function asLegacySequence(item: unknown): HoloImage | null {
+  if (!item || typeof item !== 'object') return null
+  const raw = item as Record<string, unknown>
+  if (!Array.isArray(raw.frames) || !raw.frames.length || typeof raw.frames[0] !== 'string') return null
+  const framePaths = raw.frames.filter((p): p is string => typeof p === 'string' && !!p)
+  if (!framePaths.length) return null
+  const base = readLayer({ ...raw, path: framePaths[0] }) as (Layer & { positionId?: unknown }) | null
+  if (!base) return null
+  const { positionId: _, ...l } = base
+  const tailFrames: Layer[] = framePaths.slice(1).map((path) => ({
+    ...l,
+    id: crypto.randomUUID(),
+    path,
+    name: fileName(path),
+  }))
+  return {
+    ...extraProps(raw, KNOWN_PICTURE_KEYS),
+    ...l,
+    kind: 'picture',
+    colour: !!raw.colour,
+    ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(2.0, Math.max(0.1, raw.exposure)) } : {}),
+    ...(tailFrames.length ? { frames: tailFrames, frameId: crypto.randomUUID() } : {}),
     ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
   }
 }
@@ -669,8 +724,16 @@ export function validateScene(raw: unknown): HoloScene {
       const crops = legacy ? [...parsed.filter((c) => c.mode === 'add'), ...parsed.filter((c) => c.mode === 'subtract')] : parsed
       const items = old || !Array.isArray(q.items)
         ? []
-        : q.items.map((i) => ((i as Record<string, unknown> | null)?.kind === 'picture' ? asPicture(i) : asModel(i))).filter((i): i is HoloItem => i !== null)
+        : q.items
+            .map((i) => {
+              const kind = (i as Record<string, unknown> | null)?.kind
+              if (kind === 'picture') return asPicture(i)
+              if (kind === 'sequence') return asLegacySequence(i)
+              return asModel(i)
+            })
+            .filter((i): i is HoloItem => i !== null)
       positions.push({
+        ...extraProps(q, KNOWN_POSITION_KEYS),
         id: q.id,
         name: typeof q.name === 'string' ? q.name : '',
         phiDeg: wrapDeg(q.phiDeg),
@@ -688,6 +751,7 @@ export function validateScene(raw: unknown): HoloScene {
   const discSizeCm: DiscSizeCm = rec.discSizeCm === 8 ? 8 : 12
   const scene: HoloScene = { version: SCENE_VERSION, discSizeCm, positions }
   return {
+    ...extraProps(rec, KNOWN_SCENE_KEYS),
     ...scene,
     ...(Array.isArray(rec.lampMm) ? { lampMm: asVec3(rec.lampMm, LAMP_HELD_MM) } : {}),
     // A design from before the distance was saved was solved at the usual one.

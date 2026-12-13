@@ -6,6 +6,14 @@
     </div>
     <div v-if="models.length > 1" class="small muted">{{ t('holo.pickedModels', { n: models.length }) }}</div>
     <UiSegmented :model-value="model.mode" :options="modeOptions" @update:model-value="setMode($event as HoloMode)" />
+    <PluginUiPanels
+      :panels="s.uiPanels"
+      slot="model"
+      :target="(model as unknown as Record<string, unknown>)"
+      @step="emit('step')"
+      @edit="emit('edit')"
+      @patch="patchModels"
+    />
     <!-- Kept per position: its models are solved together. -->
     <UiSlider
       :model-value="neutral"
@@ -136,7 +144,9 @@ import { computed, ref, watch } from 'vue'
 import { evaluateMatrixSamples, makePresetMotion, MOTION_PRESET_IDS, VAR_NAME, type MotionPresetId, type MotionVar } from '../holo/motion'
 import { formatDepthWords, round1, type HoloInkStyle, type HoloMode, type HoloSceneObject } from '../holo/scene'
 import { t } from '../i18n'
+import { useStudio } from '../stores/studio'
 import HoloTiltSlider from './HoloTiltSlider.vue'
+import PluginUiPanels from './PluginUiPanels.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
@@ -162,8 +172,12 @@ const emit = defineEmits<{
 const exact = defineModel<boolean>('exact', { required: true })
 const matrixOpen = defineModel<boolean>('matrixOpen', { required: true })
 
+const s = useStudio()
 const model = computed(() => props.models[0])
 const forAll = (change: (o: HoloSceneObject) => void) => props.models.forEach(change)
+function patchModels(patch: Record<string, unknown>) {
+  forAll((o) => Object.assign(o, patch))
+}
 
 const STYLE_KEYS: readonly (keyof HoloInkStyle)[] = ['lines', 'shading', 'texture']
 /** The model's size along each of its own axes: width, height and thickness. */

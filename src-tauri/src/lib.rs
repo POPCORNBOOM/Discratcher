@@ -1,7 +1,11 @@
 //! Tauri shell: thin commands over disc-core. Long jobs run on blocking threads and report
 //! through events, so the window stays live.
 
+#![recursion_limit = "256"]
+
+mod bridge;
 mod community;
+mod plugins;
 
 use disc_core::artwork::{self, ArtworkAnalysis, Composition, Picture};
 use disc_core::composition;
@@ -20,12 +24,37 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
-struct Studio {
+pub(crate) struct Studio {
     cancel: Arc<AtomicBool>,
     /// Jobs holding a drive exclusively. Quitting waits for them to let go.
     holding: Arc<AtomicUsize>,
     /// Pictures decoded for the fallback preview, by path.
     pictures: Mutex<std::collections::HashMap<String, Arc<Picture>>>,
+    pub(crate) live_scene: Mutex<Option<serde_json::Value>>,
+    pub(crate) live_options: Mutex<Option<serde_json::Value>>,
+    pub(crate) live_design_dir: Mutex<Option<String>>,
+    pub(crate) live_preset_id: Mutex<Option<String>>,
+    pub(crate) bridge: std::sync::OnceLock<Arc<bridge::BridgeState>>,
+}
+
+impl Studio {
+    pub(crate) fn bridge(&self) -> &Arc<bridge::BridgeState> {
+        self.bridge
+            .get_or_init(|| Arc::new(bridge::BridgeState::default()))
+    }
+
+    pub(crate) fn is_holding(&self) -> bool {
+        self.holding.load(Ordering::SeqCst) > 0
+    }
+
+    pub(crate) fn fresh_cancel(&self) -> Arc<AtomicBool> {
+        self.cancel.store(false, Ordering::Relaxed);
+        self.cancel.clone()
+    }
+
+    pub(crate) fn hold(&self) -> Holding {
+        Holding::acquire(&self.holding)
+    }
 }
 
 /// Long edge of the pictures the previews work from.
@@ -42,13 +71,13 @@ fn presets_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Temp file then rename: a crash mid-write must not cost hours of measuring.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| e.to_string())
 }
 
-fn user_presets(app: &AppHandle) -> Result<Vec<DiscGeometryPreset>, String> {
+pub(crate) fn user_presets(app: &AppHandle) -> Result<Vec<DiscGeometryPreset>, String> {
     match std::fs::read(presets_path(app)?) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("预设文件已损坏：{e}")),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
@@ -85,7 +114,10 @@ fn add_calibration_record(app: AppHandle, record: serde_json::Value) -> Result<(
 /// Probing a drive costs tens of milliseconds, and the page asks every three
 /// seconds, so it runs on a blocking thread rather than the UI one.
 #[tauri::command]
-async fn list_optical_drives(fresh: Option<bool>) -> Result<Vec<OpticalDriveInfo>, String> {
+async fn list_optical_drives(state: State<'_, Studio>, fresh: Option<bool>) -> Result<Vec<OpticalDriveInfo>, String> {
+    if state.is_holding() {
+        return Err("busy".into());
+    }
     blocking(move || {
         // A disc the drive struggles to read answers drutil in seconds, so a poll reads the
         // one already known; only a user's refresh or the end of a job asks the drive again.
@@ -205,12 +237,16 @@ fn fresh_cancel(state: &State<Studio>) -> Arc<AtomicBool> {
 
 /// Counts a job as holding the drive for as long as it lives. Declared before the drive, so
 /// it is dropped after it: the count falls only once the drive is released and remounted.
-struct Holding(Arc<AtomicUsize>);
+pub(crate) struct Holding(Arc<AtomicUsize>);
 
 impl Holding {
+    fn acquire(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(counter.clone())
+    }
+
     fn new(state: &State<Studio>) -> Self {
-        state.holding.fetch_add(1, Ordering::SeqCst);
-        Self(state.holding.clone())
+        Self::acquire(&state.holding)
     }
 }
 
@@ -249,6 +285,15 @@ fn set_unsaved(unsaved: bool) {
 #[tauri::command]
 fn quit_app(app: AppHandle) {
     UNSAVED.store(false, Ordering::SeqCst);
+    plugins::shutdown_workers();
+    bridge::cleanup_bridge_file_if_owner(&app);
+    app.exit(0);
+}
+
+pub(crate) fn force_quit_for_takeover(app: &AppHandle) {
+    UNSAVED.store(false, Ordering::SeqCst);
+    plugins::shutdown_workers();
+    bridge::cleanup_bridge_file_if_owner(&app);
     app.exit(0);
 }
 
@@ -278,7 +323,7 @@ pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, St
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
-fn iso_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn iso_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = cache_root(app)?.join("burn");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -634,19 +679,27 @@ async fn build_carved_iso(
     .await
 }
 
+pub(crate) fn load_mesh_bytes(app: Option<&AppHandle>, path: &str) -> Result<Vec<u8>, String> {
+    if let Some(a) = app {
+        if plugins::has_holo_solver(a) && plugins::active_holo_solver_supports(a, "loadMesh") {
+            let res = plugins::run_holo_solver_rpc(a, "loadMesh", serde_json::json!({ "path": path }))?;
+            return plugins::decode_base64_field(&res, "bytesBase64");
+        }
+    }
+    let mesh = disc_core::holo::model3d::load_mesh_or_builtin(path)?;
+    disc_core::holo::model3d::mesh_to_display_bytes(&mesh)
+}
+
 /// Load a 3D mesh (OBJ / glTF / GLB or `builtin:star`) into a normalized, size-limited binary
 /// buffer for the 3D scene editor viewport: `[v_count:u32][i_count:u32][positions][normals][indices]`.
 #[tauri::command]
-async fn holo_load_mesh(path: String) -> Result<tauri::ipc::Response, String> {
-    blocking(move || {
-        let mesh = disc_core::holo::model3d::load_mesh_or_builtin(&path)?;
-        disc_core::holo::model3d::mesh_to_display_bytes(&mesh)
-    })
-    .await
-    .map(tauri::ipc::Response::new)
+async fn holo_load_mesh(app: AppHandle, path: String) -> Result<tauri::ipc::Response, String> {
+    blocking(move || load_mesh_bytes(Some(&app), &path))
+        .await
+        .map(tauri::ipc::Response::new)
 }
 
-fn solved_scene(
+pub(crate) fn solved_scene(
     scene: &disc_core::holo::model3d::Scene,
     options: &disc_core::holo::turntable::Options,
     preset: &DiscGeometryPreset,
@@ -682,19 +735,39 @@ async fn holo_data_area(data: disc_core::holo::data_area::DataArea, preset: Disc
 /// The solved scene's weights, for the page to draw on the graphics card.
 #[tauri::command]
 async fn holo_scene_weights(
-    scene: disc_core::holo::model3d::Scene,
-    options: disc_core::holo::turntable::Options,
+    app: AppHandle,
+    scene: serde_json::Value,
+    options: serde_json::Value,
     preset: DiscGeometryPreset,
     tone: FlatTone,
 ) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        let s = solved_scene(&scene, &options, &preset)?;
+        if plugins::has_holo_solver(&app) && plugins::active_holo_solver_supports(&app, "solveWeights") {
+            let res = plugins::run_holo_solver_rpc(
+                &app,
+                "solveWeights",
+                serde_json::json!({
+                    "scene": scene,
+                    "options": options,
+                    "preset": preset,
+                    "tone": tone,
+                }),
+            )?;
+            let bytes = plugins::decode_base64_field(&res, "bytesBase64")?;
+            return Ok(tauri::ipc::Response::new(bytes));
+        }
+
+        let scene_core: disc_core::holo::model3d::Scene = serde_json::from_value(scene)
+            .map_err(|e| format!("Failed to deserialize scene: {e}"))?;
+        let opts_core: disc_core::holo::turntable::Options = serde_json::from_value(options)
+            .map_err(|e| format!("Failed to deserialize options: {e}"))?;
+        let s = solved_scene(&scene_core, &opts_core, &preset)?;
         // Pictures are drawn at the solve grid's size, so a long edge of 1024 is plenty.
         let flat = if s.flat.pictures.is_empty() {
             vec![]
         } else {
-            let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
-            disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, Some(1024))?.preview_layer(tone)
+            let t = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
+            disc_core::holo::flat::Flat::load(s.flat.clone(), &scene_core, Some(1024))?.preview_layer(t)
         };
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::weight_layers(&s.solved, &flat)))
     })
@@ -704,8 +777,16 @@ async fn holo_scene_weights(
 /// Works out what the hologram designer needs for discs of this bit length ahead of time: the
 /// codebook takes seconds, which would otherwise come out of the first preview.
 #[tauri::command]
-async fn holo_prepare(channel_bit_length_nm: f64) -> Result<(), String> {
+async fn holo_prepare(app: AppHandle, channel_bit_length_nm: f64) -> Result<(), String> {
     blocking(move || {
+        if plugins::has_holo_solver(&app) && plugins::active_holo_solver_supports(&app, "prepare") {
+            plugins::run_holo_solver_rpc(
+                &app,
+                "prepare",
+                serde_json::json!({ "channelBitLengthNm": channel_bit_length_nm }),
+            )?;
+            return Ok(());
+        }
         disc_core::holo::design::shared_codebook(channel_bit_length_nm * 1e-3);
         disc_core::holo::design::carve_looks(channel_bit_length_nm * 1e-3);
         Ok(())
@@ -716,8 +797,25 @@ async fn holo_prepare(channel_bit_length_nm: f64) -> Result<(), String> {
 /// What each sequence looks like by angle, for the page to draw on the graphics card; with
 /// `dead_zone_carriers`, the codebook a design that asks for them is solved with.
 #[tauri::command]
-async fn holo_response_tables(preset: DiscGeometryPreset, dead_zone_carriers: Option<bool>) -> Result<tauri::ipc::Response, String> {
+async fn holo_response_tables(
+    app: AppHandle,
+    preset: DiscGeometryPreset,
+    dead_zone_carriers: Option<bool>,
+) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
+        if plugins::has_holo_solver(&app) && plugins::active_holo_solver_supports(&app, "responseTables") {
+            let res = plugins::run_holo_solver_rpc(
+                &app,
+                "responseTables",
+                serde_json::json!({
+                    "preset": preset,
+                    "deadZoneCarriers": dead_zone_carriers.unwrap_or(false),
+                }),
+            )?;
+            let bytes = plugins::decode_base64_field(&res, "bytesBase64")?;
+            return Ok(tauri::ipc::Response::new(bytes));
+        }
+
         let bit_um = preset.channel_bit_length_nm * 1e-3;
         let shared = if dead_zone_carriers.unwrap_or(false) {
             disc_core::holo::design::dead_zone_codebook(bit_um)
@@ -731,38 +829,173 @@ async fn holo_response_tables(preset: DiscGeometryPreset, dead_zone_carriers: Op
 }
 
 /// How flat pictures are dithered: the carve page's own settings.
-#[derive(serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlatTone {
     servo_safe_dither: bool,
     max_dark_duty_cycle: f64,
 }
 
+pub(crate) fn build_holo_scene_iso_from_value(
+    app: &AppHandle,
+    scene: &serde_json::Value,
+    options: &serde_json::Value,
+    preset: &DiscGeometryPreset,
+    servo_safe_dither: bool,
+    max_dark_duty_cycle: f64,
+    output_iso_path: &str,
+    disc_image: Option<u32>,
+    cancel: &AtomicBool,
+    on_percent: &dyn Fn(f64),
+) -> Result<serde_json::Value, String> {
+    if plugins::has_holo_solver(app) && plugins::active_holo_solver_supports(app, "buildIso") {
+        let req_json = serde_json::json!({
+            "scene": scene,
+            "options": options,
+            "preset": preset,
+            "tone": {
+                "servoSafeDither": servo_safe_dither,
+                "maxDarkDutyCycle": max_dark_duty_cycle,
+            },
+            "outputIsoPath": output_iso_path,
+            "discImage": disc_image,
+        });
+        return plugins::run_holo_solver_build_iso(app, &req_json, cancel, &|pct, mb, dark| {
+            on_percent(pct);
+            let _ = app.emit(
+                "carve://progress",
+                serde_json::json!({
+                    "percent": pct,
+                    "mbPerS": mb,
+                    "maxSectorDarkRatio": dark,
+                }),
+            );
+        });
+    }
+
+    let scene_core: disc_core::holo::model3d::Scene = serde_json::from_value(scene.clone())
+        .map_err(|e| format!("Failed to deserialize scene: {e}"))?;
+    let opts_core: disc_core::holo::turntable::Options = serde_json::from_value(options.clone())
+        .map_err(|e| format!("Failed to deserialize options: {e}"))?;
+    let image_sectors = preset.image_sectors(disc_image);
+    let s = solved_scene(&scene_core, &opts_core, preset)?;
+    let shared = disc_core::holo::design::codebook_for(&scene_core, preset.channel_bit_length_nm * 1e-3);
+    // Flat pictures at full size, as the carve page burns them.
+    let flat = if s.flat.pictures.is_empty() {
+        None
+    } else {
+        Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene_core, None)?)
+    };
+    let tone = disc_core::carver::Tone::from_duty(servo_safe_dither, max_dark_duty_cycle);
+    let data = disc_core::holo::data_area::plan_scene(&scene_core, preset, image_sectors)?;
+    let summary = disc_core::holo::design::build_iso(
+        preset,
+        image_sectors,
+        &shared.0,
+        &s.solved,
+        flat.as_ref().map(|f| (f, tone)),
+        data.as_ref(),
+        output_iso_path,
+        cancel,
+        &|p| {
+            on_percent(p.percent);
+            let _ = app.emit("carve://progress", p);
+        },
+    )?;
+    serde_json::to_value(summary).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn holo_build_scene_iso(
     app: AppHandle,
     state: State<'_, Studio>,
-    scene: disc_core::holo::model3d::Scene,
-    options: disc_core::holo::turntable::Options,
+    scene: serde_json::Value,
+    options: serde_json::Value,
     preset: DiscGeometryPreset,
     tone: FlatTone,
     output_iso_path: String,
     disc_image: Option<u32>,
-) -> Result<disc_core::holo::design::DesignSummary, String> {
+) -> Result<serde_json::Value, String> {
     let cancel = fresh_cancel(&state);
     blocking(move || {
-        let image_sectors = preset.image_sectors(disc_image);
-        let s = solved_scene(&scene, &options, &preset)?;
-        let shared = disc_core::holo::design::codebook_for(&scene, preset.channel_bit_length_nm * 1e-3);
-        // Flat pictures at full size, as the carve page burns them.
-        let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
-        let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
-        let data = disc_core::holo::data_area::plan_scene(&scene, &preset, image_sectors)?;
-        disc_core::holo::design::build_iso(&preset, image_sectors, &shared.0, &s.solved, flat.as_ref().map(|f| (f, tone)), data.as_ref(), &output_iso_path, &cancel, &|p| {
-            let _ = app.emit("carve://progress", p);
-        })
+        build_holo_scene_iso_from_value(
+            &app,
+            &scene,
+            &options,
+            &preset,
+            tone.servo_safe_dither,
+            tone.max_dark_duty_cycle,
+            &output_iso_path,
+            disc_image,
+            &cancel,
+            &|_| {},
+        )
     })
     .await
+}
+
+/// Merge any extra plugin fields from `source` (top-level, per-position, per-item) into `saved`,
+/// preserving path rewrites produced by `disc_core::holo::project::save`.
+pub(crate) fn merge_scene_extra_fields(saved: &mut serde_json::Value, source: &serde_json::Value) {
+    let (Some(dst_obj), Some(src_obj)) = (saved.as_object_mut(), source.as_object()) else {
+        return;
+    };
+    for (k, v) in src_obj {
+        if !dst_obj.contains_key(k) && !v.is_null() {
+            dst_obj.insert(k.clone(), v.clone());
+        }
+    }
+
+    let (Some(dst_pos), Some(src_pos)) = (
+        dst_obj.get_mut("positions").and_then(serde_json::Value::as_array_mut),
+        src_obj.get("positions").and_then(serde_json::Value::as_array),
+    ) else {
+        return;
+    };
+    for (idx, dp) in dst_pos.iter_mut().enumerate() {
+        let dp_id = dp.get("id").and_then(serde_json::Value::as_str).map(str::to_string);
+        let sp_opt = dp_id
+            .as_deref()
+            .and_then(|id| {
+                src_pos
+                    .iter()
+                    .find(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id))
+            })
+            .or_else(|| src_pos.get(idx));
+        let Some(sp) = sp_opt else { continue };
+        if let (Some(dp_obj), Some(sp_obj)) = (dp.as_object_mut(), sp.as_object()) {
+            for (k, v) in sp_obj {
+                if !dp_obj.contains_key(k) && !v.is_null() {
+                    dp_obj.insert(k.clone(), v.clone());
+                }
+            }
+            if let (Some(dst_items), Some(src_items)) = (
+                dp_obj.get_mut("items").and_then(serde_json::Value::as_array_mut),
+                sp_obj.get("items").and_then(serde_json::Value::as_array),
+            ) {
+                for (item_idx, di) in dst_items.iter_mut().enumerate() {
+                    let di_id = di.get("id").and_then(serde_json::Value::as_str).map(str::to_string);
+                    let si_opt = di_id
+                        .as_deref()
+                        .and_then(|id| {
+                            src_items
+                                .iter()
+                                .find(|it| it.get("id").and_then(serde_json::Value::as_str) == Some(id))
+                        })
+                        .or_else(|| src_items.get(item_idx));
+                    if let (Some(di_obj), Some(si_obj)) =
+                        (di.as_object_mut(), si_opt.and_then(serde_json::Value::as_object))
+                    {
+                        for (k, v) in si_obj {
+                            if !di_obj.contains_key(k) && !v.is_null() {
+                                di_obj.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Inspect a target folder before saving a design into it.
@@ -772,15 +1005,22 @@ async fn design_folder_state(dir: String) -> Result<disc_core::holo::project::Fo
 }
 
 /// Save a design into its folder, bringing every file it uses inside. Returns the scene with its
-/// paths pointing at those copies.
+/// paths pointing at those copies, preserving extra plugin metadata.
 #[tauri::command]
-async fn design_save(app: AppHandle, dir: String, scene: disc_core::holo::model3d::Scene) -> Result<disc_core::holo::model3d::Scene, String> {
+async fn design_save(app: AppHandle, dir: String, scene: serde_json::Value) -> Result<serde_json::Value, String> {
     let recents = recents_path(&app)?;
     blocking(move || {
-        let saved = disc_core::holo::project::save(Path::new(&dir), &scene)?;
+        let core_scene: disc_core::holo::model3d::Scene = serde_json::from_value(scene.clone())
+            .map_err(|e| format!("Failed to deserialize scene: {e}"))?;
+        let saved = disc_core::holo::project::save(Path::new(&dir), &core_scene)?;
+        let mut merged = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
+        merge_scene_extra_fields(&mut merged, &scene);
+        let design_file = Path::new(&dir).join(disc_core::holo::project::DESIGN_FILE);
+        let bytes = serde_json::to_vec_pretty(&merged).map_err(|e| e.to_string())?;
+        write_atomic(&design_file, &bytes)?;
         // The list is a convenience: a failure to update it never fails the save.
         let _ = disc_core::holo::project::remember_recent(&recents, Path::new(&dir));
-        Ok(saved)
+        Ok(merged)
     })
     .await
 }
@@ -862,9 +1102,26 @@ async fn design_templates(app: AppHandle) -> Result<Vec<disc_core::holo::project
 
 /// Save a design, files and all, as a template named `name`, replacing one of that name.
 #[tauri::command]
-async fn design_template_save(app: AppHandle, name: String, scene: disc_core::holo::model3d::Scene) -> Result<(), String> {
+async fn design_template_save(app: AppHandle, name: String, scene: serde_json::Value) -> Result<(), String> {
     let root = templates_root(&app)?;
-    blocking(move || disc_core::holo::project::save_template(&root, &name, &scene)).await
+    blocking(move || {
+        let core_scene: disc_core::holo::model3d::Scene = serde_json::from_value(scene.clone())
+            .map_err(|e| format!("Failed to deserialize scene: {e}"))?;
+        disc_core::holo::project::save_template(&root, &name, &core_scene)?;
+        let tpl_json = root.join(&name).join(disc_core::holo::project::DESIGN_FILE);
+        if tpl_json.is_file() {
+            if let Ok(bytes) = std::fs::read(&tpl_json) {
+                if let Ok(mut saved_val) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    merge_scene_extra_fields(&mut saved_val, &scene);
+                    if let Ok(out) = serde_json::to_vec_pretty(&saved_val) {
+                        let _ = write_atomic(&tpl_json, &out);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Delete a template and its files.
@@ -966,6 +1223,70 @@ async fn design_template_open(app: AppHandle, name: String) -> Result<OpenedDesi
     blocking(move || Ok(OpenedDesign { scene: disc_core::holo::project::open_template(&root, &name)?, dir: None })).await
 }
 
+pub(crate) fn burn_iso_with_plugin(
+    app: &AppHandle,
+    drive_id: &str,
+    iso_path: &str,
+    speed: u8,
+    verify: bool,
+    is_erasable: bool,
+    cancel: &Arc<AtomicBool>,
+    mut on_status: impl FnMut(&str, Option<f64>, &str),
+) -> Result<(), String> {
+    disc_core::drive::check_burnable(drive_id, iso_path)?;
+    if plugins::has_burn_backend(app) {
+        return plugins::run_burn_backend(
+            app,
+            drive_id,
+            iso_path,
+            speed,
+            verify,
+            cancel,
+            &mut |pct, msg| {
+                let p = burner::BurnProgress {
+                    percent: Some(pct),
+                    message: msg.to_string(),
+                    ..Default::default()
+                };
+                let _ = app.emit("burn://progress", &p);
+                on_status("write", Some(pct), msg);
+            },
+        );
+    }
+
+    if is_erasable {
+        disc_core::drive::erase(drive_id, cancel, &mut |p| {
+            let _ = app.emit("burn://progress", &p);
+            on_status("erase", p.percent, &p.message);
+        })?;
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let reporter = app.clone();
+        return disc_core::drive::windows::burn(drive_id, iso_path, speed, verify, Arc::clone(cancel), move |percent, phase| {
+            let p = burner::BurnProgress {
+                percent: Some(percent),
+                message: phase.to_string(),
+                ..Default::default()
+            };
+            let _ = reporter.emit("burn://progress", p);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let argv = burner::burn_command(drive_id, iso_path, speed, verify)?;
+        let mut emit = |p: burner::BurnProgress| {
+            let _ = app.emit("burn://progress", &p);
+            on_status("write", p.percent, &p.message);
+        };
+        burner::burn(&argv, cancel, &mut emit)
+    }
+}
+
 #[tauri::command]
 async fn burn_iso_to_drive(
     app: AppHandle,
@@ -981,10 +1302,25 @@ async fn burn_iso_to_drive(
     blocking(move || {
         let _held = held;
         disc_core::drive::check_burnable(&drive_id, &iso_path)?;
-        // A written rewritable disc is erased first, here and nowhere else: the page
-        // warned about it before the user pressed the burn button. It is a step of its
-        // own, so its progress is never taken for the write's.
-        // Asked for now: a disc a failed burn left written has to be erased first.
+        if plugins::has_burn_backend(&app) {
+            return plugins::run_burn_backend(
+                &app,
+                &drive_id,
+                &iso_path,
+                speed,
+                verify,
+                &cancel,
+                &mut |pct, msg| {
+                    let p = burner::BurnProgress {
+                        percent: Some(pct),
+                        message: msg.to_string(),
+                        ..Default::default()
+                    };
+                    let _ = app.emit("burn://progress", p);
+                },
+            );
+        }
+
         let erasable = disc_core::drive::list_drives_fresh()
             .into_iter()
             .any(|d| d.id == drive_id && d.disc == disc_core::drive::DiscUse::Erasable);
@@ -996,8 +1332,6 @@ async fn burn_iso_to_drive(
                 return Err("已取消".into());
             }
         }
-        // Windows burns inside the app: IMAPI2 is called straight from Rust, so progress
-        // arrives from the drive and no window or helper process is involved.
         #[cfg(target_os = "windows")]
         {
             let reporter = app.clone();
@@ -1018,14 +1352,228 @@ async fn burn_iso_to_drive(
     .await
 }
 
+#[tauri::command]
+fn holo_sync_live_scene(
+    state: State<'_, Studio>,
+    scene: Option<serde_json::Value>,
+    design_dir: Option<String>,
+    preset_id: Option<String>,
+    options: Option<serde_json::Value>,
+) {
+    *state.live_scene.lock().unwrap() = scene.filter(|v| !v.is_null());
+    *state.live_design_dir.lock().unwrap() = design_dir;
+    *state.live_preset_id.lock().unwrap() = preset_id;
+    *state.live_options.lock().unwrap() = options.filter(|v| !v.is_null());
+}
+
+#[tauri::command]
+async fn bridge_status(
+    app: AppHandle,
+    state: State<'_, Studio>,
+) -> Result<bridge::BridgeStatus, String> {
+    let _ = state.bridge();
+    blocking(move || Ok(bridge::get_status(&app))).await
+}
+
+#[tauri::command]
+async fn bridge_list_sequence_dir(dir: String) -> Result<Vec<String>, String> {
+    blocking(move || bridge::list_sequence_dir(&dir)).await
+}
+
+#[tauri::command]
+async fn plugins_list(app: AppHandle, refresh_status: Option<bool>) -> Result<Vec<plugins::PluginInfo>, String> {
+    let refresh = refresh_status.unwrap_or(false);
+    blocking(move || plugins::list_plugins(&app, refresh)).await
+}
+
+#[tauri::command]
+async fn plugin_ui_panels(app: AppHandle) -> Result<Vec<plugins::UiPanelInfo>, String> {
+    blocking(move || Ok(plugins::list_ui_panels(&app))).await
+}
+
+#[tauri::command]
+async fn plugin_refresh_status(app: AppHandle, id: String) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::refresh_status(&app, &id)).await
+}
+
+#[tauri::command]
+async fn plugin_install_from_url(app: AppHandle, source: String) -> Result<plugins::PluginInfo, String> {
+    plugins::install_from_url(app, source).await
+}
+
+#[tauri::command]
+async fn plugin_install_from_path(app: AppHandle, path: String) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::install_from_path(&app, &path)).await
+}
+
+#[tauri::command]
+async fn plugin_update(app: AppHandle, id: String) -> Result<plugins::PluginInfo, String> {
+    plugins::update_plugin(app, id).await
+}
+
+#[tauri::command]
+async fn plugin_remove(app: AppHandle, id: String, uninstall_host: Option<bool>) -> Result<(), String> {
+    blocking(move || plugins::remove_plugin(&app, &id, uninstall_host.unwrap_or(false))).await
+}
+
+#[tauri::command]
+async fn plugin_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::set_enabled(&app, &id, enabled)).await
+}
+
+#[tauri::command]
+async fn plugin_set_host_path(app: AppHandle, id: String, path: String) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::set_host_path(&app, &id, path)).await
+}
+
+#[tauri::command]
+async fn plugin_install_host_addon(app: AppHandle, id: String) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::install_host_addon(&app, &id)).await
+}
+
+#[tauri::command]
+async fn plugin_uninstall_host_addon(app: AppHandle, id: String) -> Result<plugins::PluginInfo, String> {
+    blocking(move || plugins::uninstall_host_addon(&app, &id)).await
+}
+
+#[tauri::command]
+async fn plugin_launch(app: AppHandle, id: String, target: String) -> Result<(), String> {
+    blocking(move || plugins::launch_plugin(&app, &id, &target)).await
+}
+
+#[tauri::command]
+async fn plugin_run_action(app: AppHandle, id: String, action_id: String) -> Result<serde_json::Value, String> {
+    blocking(move || plugins::run_custom_action(&app, &id, &action_id)).await
+}
+
+#[tauri::command]
+async fn plugin_file_importers(app: AppHandle) -> Result<Vec<plugins::PluginFileImporterView>, String> {
+    blocking(move || plugins::file_importers(&app)).await
+}
+
+#[tauri::command]
+async fn plugin_import_file(
+    app: AppHandle,
+    file_path: String,
+    options: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    blocking(move || plugins::import_file(&app, &file_path, options)).await
+}
+
+fn default_bridge_json_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        return std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|d| d.join("dev.popcornboom.discratcher").join("bridge.json"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join("Library").join("Application Support").join("dev.popcornboom.discratcher").join("bridge.json"));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        return std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+            .map(|d| d.join("dev.popcornboom.discratcher").join("bridge.json"));
+    }
+}
+
+fn cleanup_stale_webview_dirs(local_data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(local_data_dir) else {
+        return;
+    };
+    let my_pid = std::process::id();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(pid_str) = name.strip_prefix("EBWebView-session-") else {
+            continue;
+        };
+        if let Ok(pid) = pid_str.parse::<u32>() {
+            if pid != my_pid && !bridge::is_pid_alive(pid) {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+}
+
+fn build_main_window_with(app: &AppHandle, data_dir: Option<PathBuf>) -> tauri::Result<tauri::WebviewWindow> {
+    let mut builder = if let Some(cfg) = app.config().app.windows.first() {
+        tauri::WebviewWindowBuilder::from_config(app, cfg)?
+    } else {
+        tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+            .title("Discratcher")
+            .inner_size(1360.0, 860.0)
+    };
+    if let Some(dir) = data_dir {
+        builder = builder.data_directory(dir);
+    }
+    builder.build()
+}
+
+fn create_main_window(app: &tauri::App, action: bridge::StartupAction) -> tauri::Result<()> {
+    let handle = app.handle();
+    let local_dir = handle.path().app_local_data_dir().ok();
+    if let Some(ref dir) = local_dir {
+        cleanup_stale_webview_dirs(dir);
+    }
+    let isolated_dir = local_dir
+        .as_ref()
+        .map(|d| d.join(format!("EBWebView-session-{}", std::process::id())));
+    let res = match action {
+        bridge::StartupAction::LaunchIsolatedFallback => build_main_window_with(handle, isolated_dir),
+        bridge::StartupAction::LaunchNormal => match build_main_window_with(handle, None) {
+            Ok(win) => Ok(win),
+            Err(first_err) if handle.get_webview_window("main").is_none() => {
+                if let Some(ref dir) = local_dir {
+                    let _ = std::fs::create_dir_all(dir);
+                    let _ = std::fs::write(
+                        dir.join("startup-fallback.log"),
+                        format!("Default WebView2 init failed ({first_err}); retrying isolated profile.\n"),
+                    );
+                }
+                build_main_window_with(handle, isolated_dir)
+            }
+            Err(first_err) => Err(first_err),
+        },
+        bridge::StartupAction::ExitFocusedExisting => return Ok(()),
+    };
+    if let Err(ref err) = res {
+        if let Some(ref dir) = local_dir {
+            let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join("startup-error.log"), format!("{err}\n"));
+        }
+    }
+    res.map(|_| ())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let action = bridge::coordinate_existing_instance(default_bridge_json_path().as_deref());
+    if action == bridge::StartupAction::ExitFocusedExisting {
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Studio::default())
+        .setup(move |app| {
+            create_main_window(app, action)?;
+            bridge::start(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_optical_drives,
             get_presets,
@@ -1081,6 +1629,24 @@ pub fn run() {
             temp_dir_info,
             set_temp_dir,
             remove_cached_iso,
+            holo_sync_live_scene,
+            bridge_status,
+            bridge_list_sequence_dir,
+            plugins_list,
+            plugin_ui_panels,
+            plugin_refresh_status,
+            plugin_install_from_url,
+            plugin_install_from_path,
+            plugin_update,
+            plugin_remove,
+            plugin_set_enabled,
+            plugin_set_host_path,
+            plugin_install_host_addon,
+            plugin_uninstall_host_addon,
+            plugin_launch,
+            plugin_run_action,
+            plugin_file_importers,
+            plugin_import_file,
         ])
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
@@ -1091,11 +1657,73 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, e| {
-            if let tauri::RunEvent::ExitRequested { api, .. } = e {
+        .run(|app, e| match e {
+            tauri::RunEvent::ExitRequested { api, .. } => {
                 if hold_for_unsaved(app) || release_then_exit(app) {
                     api.prevent_exit();
                 }
             }
+            tauri::RunEvent::Exit => {
+                plugins::shutdown_workers();
+                bridge::cleanup_bridge_file_if_owner(app);
+            }
+            _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_scene_extra_fields;
+    use serde_json::json;
+
+    #[test]
+    fn merge_scene_extra_fields_preserves_plugin_extensions() {
+        let source = json!({
+            "version": 1,
+            "eyeOffsetMm": [0, 70],
+            "fiducial": true,
+            "positions": [
+                {
+                    "id": "p1",
+                    "items": [
+                        {
+                            "id": "i1",
+                            "kind": "model",
+                            "path": "/tmp/outside.obj",
+                            "colour": true,
+                            "sourceKey": "blender:cube"
+                        },
+                        {
+                            "id": "i2",
+                            "kind": "picture",
+                            "pluginMode": "gridA",
+                            "pluginScale": 0.65,
+                            "spin": true
+                        }
+                    ]
+                }
+            ]
+        });
+        let mut saved = json!({
+            "version": 1,
+            "positions": [
+                {
+                    "id": "p1",
+                    "items": [
+                        { "id": "i1", "kind": "model", "path": "assets/outside.obj" },
+                        { "id": "i2", "kind": "picture", "path": "assets/f0.png" }
+                    ]
+                }
+            ]
+        });
+        merge_scene_extra_fields(&mut saved, &source);
+        assert_eq!(saved["eyeOffsetMm"], json!([0, 70]));
+        assert_eq!(saved["fiducial"], json!(true));
+        assert_eq!(saved["positions"][0]["items"][0]["path"], "assets/outside.obj");
+        assert_eq!(saved["positions"][0]["items"][0]["colour"], true);
+        assert_eq!(saved["positions"][0]["items"][0]["sourceKey"], "blender:cube");
+        assert_eq!(saved["positions"][0]["items"][1]["pluginMode"], "gridA");
+        assert_eq!(saved["positions"][0]["items"][1]["pluginScale"], 0.65);
+        assert_eq!(saved["positions"][0]["items"][1]["spin"], true);
+    }
 }

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { call, CANCELLED } from '../api'
+import { call, CANCELLED, pluginUiPanels, type PluginUiPanelSpec } from '../api'
 import { normalizeCode } from '../catalog'
 import { isCd } from '../etaModel'
 import { notifyError } from '../notices'
@@ -8,6 +8,59 @@ import { useComposition } from './composition'
 import type { DiscSizeCm } from '../holo/constants'
 import type { DiscGeometryPreset, OpticalDriveInfo, PresetLook } from '../types'
 import type { BurnPlan } from './process'
+
+export type BridgeImportPayload =
+  | {
+      kind: 'model'
+      path: string
+      name?: string
+      mode?: 'real' | 'transform'
+      tiltDeg?: number
+      motion?: Record<string, unknown>
+      positionMm?: [number, number, number]
+      rotationDeg?: [number, number, number]
+      scaleMm?: [number, number, number]
+      sourceKey?: string
+      liveUpdate?: boolean
+      focusWindow?: boolean
+      [key: string]: unknown
+    }
+  | {
+      kind: 'picture'
+      path: string
+      name?: string
+      colour?: boolean
+      exposure?: number
+      sourceKey?: string
+      liveUpdate?: boolean
+      focusWindow?: boolean
+      [key: string]: unknown
+    }
+  | {
+      kind: 'sequence'
+      frames: string[]
+      path: string
+      name?: string
+      colour?: boolean
+      tiltDeg?: number
+      exposure?: number
+      sourceKey?: string
+      liveUpdate?: boolean
+      focusWindow?: boolean
+      [key: string]: unknown
+    }
+
+export type BridgeSceneCommand =
+  | { op: 'new_design'; discSizeCm?: number; name?: string }
+  | { op: 'update_item'; id: string; patch: Record<string, unknown> }
+  | { op: 'remove_item'; id: string }
+  | { op: 'set_lighting'; lampMm?: [number, number, number]; distanceMm?: number; chromaWeight?: number; exposure?: number; [key: string]: unknown }
+  | { op: 'set_params'; [key: string]: unknown }
+  | { op: 'manage_position'; action: string; [key: string]: unknown }
+  | { op: 'manage_crop'; action: string; [key: string]: unknown }
+  | { op: 'reorder_item'; id: string; positionId?: string; index?: number }
+  | { op: 'save_design'; dir?: string }
+  | { op: 'open_design'; path: string }
 
 export type View = 'home' | 'models' | 'calibrate' | 'carve' | 'holo' | 'settings' | 'process'
 
@@ -107,6 +160,33 @@ export const useStudio = defineStore('studio', () => {
   const codeFocus = ref(false)
   /** False where WebGL is unavailable, so the page falls back to a plain image. */
   const discRendered = ref(false)
+  const pendingBridgeImports = ref<BridgeImportPayload[]>([])
+  const pendingSceneCommands = ref<BridgeSceneCommand[]>([])
+  const uiPanels = ref<PluginUiPanelSpec[]>([])
+  const pluginCapabilities = ref<string[]>([])
+
+  async function refreshPlugins() {
+    try {
+      const [list, panels] = await Promise.all([
+        call<{ enabled: boolean; platformSupported: boolean; manifest?: { capabilities?: string[] } }[]>('plugins_list', { refreshStatus: false }),
+        pluginUiPanels(),
+      ])
+      const caps = new Set<string>()
+      for (const p of list ?? []) {
+        if (p.enabled && p.platformSupported) {
+          for (const c of p.manifest?.capabilities ?? []) caps.add(c)
+        }
+      }
+      pluginCapabilities.value = [...caps]
+      uiPanels.value = panels ?? []
+    } catch {
+      /* ignore plugin refresh errors in mock/startup */
+    }
+  }
+
+  function hasPluginCapability(cap: string): boolean {
+    return pluginCapabilities.value.includes(cap)
+  }
 
   const drive = computed(() => drives.value.find((d) => keyOf(d) === driveKey.value) ?? null)
   const preset = computed(() => presets.value.find((p) => p.id === presetId.value) ?? presets.value[0] ?? null)
@@ -263,5 +343,5 @@ export const useStudio = defineStore('studio', () => {
     }
   }
 
-  return { view, drives, driveStuck, driveBusy, presets, driveKey, presetId, drive, preset, config, designLocation, error, job, carve, holo, carveReady, canBack, back, pendingCode, discPreview, thanksOpen, discZoom, discPan, discRendered, codeFocus, keyOf, refreshDrives, refreshPresets, markBurned, run }
+  return { view, drives, driveStuck, driveBusy, presets, driveKey, presetId, drive, preset, config, designLocation, error, job, carve, holo, carveReady, canBack, back, pendingCode, discPreview, thanksOpen, discZoom, discPan, discRendered, codeFocus, pendingBridgeImports, pendingSceneCommands, uiPanels, pluginCapabilities, refreshPlugins, hasPluginCapability, keyOf, refreshDrives, refreshPresets, markBurned, run }
 })

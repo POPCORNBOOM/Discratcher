@@ -1,0 +1,303 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { mdiInformationOutline } from '@mdi/js'
+import { locale } from '../i18n'
+import type { PluginUiPanelSpec } from '../api'
+import UiIcon from './UiIcon.vue'
+import UiSegmented from './UiSegmented.vue'
+import UiSelect, { type UiSelectOption } from './UiSelect.vue'
+import UiSlider from './UiSlider.vue'
+import UiSwitch from './UiSwitch.vue'
+import UiButton from './UiButton.vue'
+
+interface ControlOption {
+  value: unknown
+  label: string
+  labelZh?: string
+  help?: string
+  helpZh?: string
+}
+
+interface PresetButtonSpec {
+  id: string
+  label: string
+  labelZh?: string
+  patch: Record<string, unknown>
+}
+
+interface VisibleWhenRule {
+  field: string
+  equals?: unknown
+  notEquals?: unknown
+  in?: unknown[]
+}
+
+interface UiControlSpec {
+  type: 'toggle' | 'segmented' | 'select' | 'slider' | 'vec2' | 'presetButtons'
+  field: string
+  label: string
+  labelZh?: string
+  help?: string
+  helpZh?: string
+  default?: unknown
+  min?: number
+  max?: number
+  step?: number
+  unit?: string
+  options?: ControlOption[]
+  buttons?: PresetButtonSpec[]
+  visibleWhen?: VisibleWhenRule
+}
+
+const props = defineProps<{
+  panels: PluginUiPanelSpec[]
+  slot: string
+  target: Record<string, unknown>
+  disabled?: boolean
+}>()
+
+const emit = defineEmits<{
+  step: []
+  edit: []
+  patch: [patch: Record<string, unknown>]
+}>()
+
+const isZh = computed(() => locale.value.toLowerCase().startsWith('zh'))
+
+const matchedPanels = computed(() =>
+  props.panels.filter((p) => p.slot === props.slot && Array.isArray(p.controls) && p.controls.length > 0),
+)
+
+function pickText(en?: string, zh?: string): string {
+  if (isZh.value && zh) return zh
+  return en || zh || ''
+}
+
+function defaultOfField(allControls: UiControlSpec[], field: string): unknown {
+  return allControls.find((x) => x.field === field)?.default
+}
+
+function isControlVisible(c: UiControlSpec, allControls: UiControlSpec[]): boolean {
+  const rule = c.visibleWhen
+  if (!rule) return true
+  const raw = props.target[rule.field]
+  const cur = raw !== undefined ? raw : defaultOfField(allControls, rule.field)
+  if (rule.equals !== undefined && cur !== rule.equals) return false
+  if (rule.notEquals !== undefined && cur === rule.notEquals) return false
+  if (Array.isArray(rule.in) && !rule.in.includes(cur)) return false
+  return true
+}
+
+function readValue(c: UiControlSpec): unknown {
+  const cur = props.target[c.field]
+  return cur !== undefined ? cur : c.default
+}
+
+function updateField(field: string, val: unknown) {
+  emit('step')
+  emit('patch', { [field]: val })
+}
+
+function updateContinuousField(field: string, val: unknown) {
+  emit('patch', { [field]: val })
+}
+
+function applyPresetPatch(patch: Record<string, unknown>) {
+  emit('step')
+  emit('patch', { ...patch })
+}
+
+function selectOptionsOf(c: UiControlSpec): UiSelectOption[] {
+  return (c.options ?? []).map((o) => ({
+    value: encodeOption(o.value),
+    label: pickText(o.label, o.labelZh),
+  }))
+}
+
+function encodeOption(v: unknown): string {
+  if (typeof v === 'boolean') return v ? '__bool_true__' : '__bool_false__'
+  return String(v ?? '')
+}
+
+function decodeOption(c: UiControlSpec, encoded: string): unknown {
+  const matched = (c.options ?? []).find((o) => encodeOption(o.value) === encoded)
+  return matched ? matched.value : encoded
+}
+
+function optionHelpOf(c: UiControlSpec): string {
+  const cur = encodeOption(readValue(c))
+  const matched = (c.options ?? []).find((o) => encodeOption(o.value) === cur)
+  return matched ? pickText(matched.help, matched.helpZh) : ''
+}
+
+function vec2Value(c: UiControlSpec): [number, number] {
+  const raw = readValue(c)
+  if (Array.isArray(raw) && raw.length >= 2) {
+    return [Number(raw[0]) || 0, Number(raw[1]) || 0]
+  }
+  return [0, 0]
+}
+
+function updateVec2Axis(c: UiControlSpec, axis: 0 | 1, val: number) {
+  const cur = vec2Value(c)
+  const next: [number, number] = axis === 0 ? [val, cur[1]] : [cur[0], val]
+  updateContinuousField(c.field, next)
+}
+
+function formatSlider(c: UiControlSpec, v: number): string {
+  const step = c.step ?? 1
+  const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0
+  return `${v.toFixed(decimals)}${c.unit ?? ''}`
+}
+
+function isPresetActive(btn: PresetButtonSpec, allControls: UiControlSpec[]): boolean {
+  return Object.entries(btn.patch).every(([k, v]) => {
+    const raw = props.target[k]
+    const cur = raw !== undefined ? raw : defaultOfField(allControls, k)
+    if (Array.isArray(v) && Array.isArray(cur)) {
+      return v.length === cur.length && v.every((n, i) => Math.abs(Number(n) - Number(cur[i])) < 0.5)
+    }
+    return cur === v
+  })
+}
+</script>
+
+<template>
+  <template v-for="panel in matchedPanels" :key="`${panel.pluginId}:${panel.slot}`">
+    <div class="plugin-ui-panel">
+      <template v-for="ctrl in (panel.controls as unknown as UiControlSpec[])" :key="ctrl.field">
+        <template v-if="isControlVisible(ctrl, panel.controls as unknown as UiControlSpec[])">
+          <div v-if="ctrl.type === 'toggle'" class="row plugin-ui-row">
+            <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+            <span
+              v-if="pickText(ctrl.help, ctrl.helpZh)"
+              class="muted info-tip"
+              tabindex="0"
+              :aria-label="pickText(ctrl.help, ctrl.helpZh)"
+              :data-tooltip="pickText(ctrl.help, ctrl.helpZh)"
+            >
+              <UiIcon :path="mdiInformationOutline" :size="15" />
+            </span>
+            <UiSwitch
+              :model-value="Boolean(readValue(ctrl))"
+              :disabled="disabled"
+              :aria-label="pickText(ctrl.label, ctrl.labelZh)"
+              @update:model-value="updateField(ctrl.field, $event)"
+            />
+          </div>
+
+          <div v-else-if="ctrl.type === 'segmented'" class="field plugin-ui-field">
+            <div class="row">
+              <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+            </div>
+            <UiSegmented
+              :model-value="encodeOption(readValue(ctrl))"
+              :options="selectOptionsOf(ctrl)"
+              @update:model-value="updateField(ctrl.field, decodeOption(ctrl, $event))"
+            />
+          </div>
+
+          <div v-else-if="ctrl.type === 'select'" class="field plugin-ui-field">
+            <div class="row">
+              <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+              <span
+                v-if="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+                class="muted info-tip"
+                tabindex="0"
+                :aria-label="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+                :data-tooltip="optionHelpOf(ctrl) || pickText(ctrl.help, ctrl.helpZh)"
+              >
+                <UiIcon :path="mdiInformationOutline" :size="15" />
+              </span>
+            </div>
+            <UiSelect
+              :model-value="encodeOption(readValue(ctrl))"
+              :label="pickText(ctrl.label, ctrl.labelZh)"
+              :options="selectOptionsOf(ctrl)"
+              @update:model-value="updateField(ctrl.field, decodeOption(ctrl, $event))"
+            />
+          </div>
+
+          <UiSlider
+            v-else-if="ctrl.type === 'slider'"
+            :model-value="Number(readValue(ctrl) ?? ctrl.min ?? 0)"
+            :label="pickText(ctrl.label, ctrl.labelZh)"
+            :min="ctrl.min ?? 0"
+            :max="ctrl.max ?? 10"
+            :step="ctrl.step ?? 0.1"
+            :format="(v: number) => formatSlider(ctrl, v)"
+            @pointerdown="emit('edit')"
+            @update:model-value="updateContinuousField(ctrl.field, $event)"
+          />
+
+          <div v-else-if="ctrl.type === 'vec2'" class="field plugin-ui-field">
+            <div class="row">
+              <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+            </div>
+            <UiSlider
+              :model-value="vec2Value(ctrl)[0]"
+              label="X"
+              :min="ctrl.min ?? -150"
+              :max="ctrl.max ?? 150"
+              :step="ctrl.step ?? 1"
+              :format="(v: number) => formatSlider(ctrl, v)"
+              @pointerdown="emit('edit')"
+              @update:model-value="updateVec2Axis(ctrl, 0, $event)"
+            />
+            <UiSlider
+              :model-value="vec2Value(ctrl)[1]"
+              label="Y"
+              :min="ctrl.min ?? -150"
+              :max="ctrl.max ?? 150"
+              :step="ctrl.step ?? 1"
+              :format="(v: number) => formatSlider(ctrl, v)"
+              @pointerdown="emit('edit')"
+              @update:model-value="updateVec2Axis(ctrl, 1, $event)"
+            />
+          </div>
+
+          <div v-else-if="ctrl.type === 'presetButtons'" class="field plugin-ui-field">
+            <div class="row">
+              <span class="grow small muted">{{ pickText(ctrl.label, ctrl.labelZh) }}</span>
+            </div>
+            <div class="plugin-preset-row">
+              <UiButton
+                v-for="btn in (ctrl.buttons ?? [])"
+                :key="btn.id"
+                :variant="isPresetActive(btn, panel.controls as unknown as UiControlSpec[]) ? 'solid' : 'soft'"
+                :disabled="disabled"
+                @click="applyPresetPatch(btn.patch)"
+              >
+                {{ pickText(btn.label, btn.labelZh) }}
+              </UiButton>
+            </div>
+          </div>
+        </template>
+      </template>
+    </div>
+  </template>
+</template>
+
+<style scoped>
+.plugin-ui-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-ui-row,
+.plugin-ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.plugin-ui-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.plugin-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+</style>
