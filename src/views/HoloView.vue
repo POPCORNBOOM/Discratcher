@@ -748,6 +748,7 @@ import { decodeDisplayMesh, type DisplayMeshData } from '../holo/sampleMesh'
 import {
   asVolumeLabel,
   cloneCrop,
+  clonePlain,
   cloneScene,
   CROP_MODES,
   CROP_SIDES,
@@ -800,7 +801,7 @@ import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } fro
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio, type BridgeImportPayload, type BridgeSceneCommand } from '../stores/studio'
 import type { ArtworkAnalysis, Layer } from '../types'
-import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
+import { fileName, makeLayer, nudge, readLayer, resetPlacement } from '../layers'
 import { placedGroup, useListDrag } from '../holo/listDrag'
 import { frameAt, frameRows, frameTilt, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
 import { drawDiscText, layText, textPlace, type DiscText } from '../holo/discText'
@@ -1822,14 +1823,16 @@ function patchSceneLighting(patch: Record<string, unknown>) {
     if (k === 'lampMm' && Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n))) {
       opts.lampMm = [...v] as Vec3
       syncCylindricalFromLampMm(opts.lampMm)
+      scene.value.lampMm = [...opts.lampMm] as Vec3
       nameLamp()
     } else if (k === 'distanceMm' && typeof v === 'number' && Number.isFinite(v)) {
       opts.distanceMm = Math.round(v)
+      scene.value.distanceMm = opts.distanceMm
       nameLamp()
     } else if (v === undefined || v === null) {
       delete raw[k]
     } else {
-      raw[k] = v
+      raw[k] = clonePlain(v)
     }
   }
   sceneChanged()
@@ -2566,7 +2569,7 @@ const KNOWN_SCENE_KEYS = new Set([
 function extraSceneOptions(): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(scene.value as unknown as Record<string, unknown>)) {
-    if (!KNOWN_SCENE_KEYS.has(k) && v !== undefined && v !== null) out[k] = v
+    if (!KNOWN_SCENE_KEYS.has(k) && v !== undefined && v !== null) out[k] = clonePlain(v)
   }
   return out
 }
@@ -2700,7 +2703,7 @@ function applyExtraPatch(target: Record<string, unknown>, raw: Record<string, un
   for (const [k, v] of Object.entries(raw)) {
     if (known.has(k)) continue
     if (v === null) delete target[k]
-    else if (v !== undefined) target[k] = v
+    else if (v !== undefined) target[k] = clonePlain(v)
   }
 }
 
@@ -3047,6 +3050,8 @@ function moveItemToPosition(loc: { pos: HoloPosition; idx: number; item: HoloIte
 
 const KNOWN_LIGHTING_CMD_KEYS = new Set([
   'op',
+  'name',
+  'focusWindow',
   'lampMm',
   'distanceMm',
   'chromaWeight',
@@ -3090,6 +3095,14 @@ const KNOWN_ITEM_PATCH_KEYS = new Set([
   'pixelated',
   'repeat',
   'ring',
+  'ringInner',
+  'ringCopies',
+  'ringSpanDeg',
+  'ringFill',
+  'ringMirror',
+  'ringInward',
+  'ringCcw',
+  'frames',
   'exposure',
   'positionId',
   'index',
@@ -3099,9 +3112,11 @@ function applyLightingCommand(cmd: Record<string, unknown>) {
   if (Array.isArray(cmd.lampMm) && cmd.lampMm.length === 3 && cmd.lampMm.every((n) => typeof n === 'number' && Number.isFinite(n))) {
     opts.lampMm = [...cmd.lampMm] as Vec3
     syncCylindricalFromLampMm(opts.lampMm)
+    scene.value.lampMm = [...opts.lampMm] as Vec3
   }
   if (typeof cmd.distanceMm === 'number' && Number.isFinite(cmd.distanceMm)) {
     opts.distanceMm = Math.round(Math.min(1200, Math.max(120, cmd.distanceMm)))
+    scene.value.distanceMm = opts.distanceMm
   }
   if (typeof cmd.chromaWeight === 'number' && Number.isFinite(cmd.chromaWeight)) {
     opts.chromaWeight = Math.min(10, Math.max(0, cmd.chromaWeight))
@@ -3163,6 +3178,9 @@ async function handleSceneCommand(cmd: BridgeSceneCommand) {
     applyLightingCommand(cmd)
     if (cmd.discSizeCm === 8 || cmd.discSizeCm === 12) {
       scene.value.discSizeCm = cmd.discSizeCm
+    }
+    if (typeof cmd.name === 'string') {
+      draftName.value = cmd.name
     }
     if (typeof cmd.description === 'string') {
       scene.value.description = cmd.description.trim() || undefined
@@ -3361,7 +3379,7 @@ async function handleSceneCommand(cmd: BridgeSceneCommand) {
       }
       return
     }
-    const cropId = typeof cmd.cropId === 'string' ? cmd.cropId : ''
+    const cropId = typeof cmd.cropId === 'string' && cmd.cropId ? cmd.cropId : typeof cmd.id === 'string' ? cmd.id : ''
     const idx = targetPos.crops.findIndex((c) => c.id === cropId)
     if (idx < 0) return
     if (action === 'update') {
@@ -3418,17 +3436,56 @@ async function handleSceneCommand(cmd: BridgeSceneCommand) {
         target.motion = buildMotionPatch(patch.motion as Record<string, unknown>)
       }
     } else {
-      for (const k of ['x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'contrast', 'brightness', 'repeatDensity', 'repeatAngle', 'repeatStagger'] as const) {
+      const layerNumKeys = ['x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'contrast', 'brightness', 'repeatDensity', 'repeatAngle', 'repeatStagger', 'ringInner', 'ringCopies', 'ringSpanDeg'] as const
+      const layerBoolKeys = ['invert', 'pixelated', 'repeat', 'ring', 'ringFill', 'ringMirror', 'ringInward', 'ringCcw'] as const
+      for (const k of layerNumKeys) {
         if (typeof patch[k] === 'number' && Number.isFinite(patch[k])) target[k] = patch[k] as number
       }
-      for (const k of ['invert', 'pixelated', 'repeat', 'ring', 'colour'] as const) {
+      for (const k of layerBoolKeys) {
         if (typeof patch[k] === 'boolean') target[k] = patch[k] as boolean
       }
+      if (typeof patch.colour === 'boolean') target.colour = patch.colour
       if (typeof patch.exposure === 'number' && Number.isFinite(patch.exposure)) {
         target.exposure = Math.min(2, Math.max(0.1, patch.exposure))
       }
       if (isAnimation(target) && typeof patch.tiltDeg === 'number' && Number.isFinite(patch.tiltDeg)) {
         target.tiltDeg = Math.min(30, Math.max(1, patch.tiltDeg))
+      }
+      if (Array.isArray(patch.frames)) {
+        const existing = target.frames ?? []
+        const nextFrames: Layer[] = []
+        for (const [idx, rawFrame] of patch.frames.entries()) {
+          if (!rawFrame || typeof rawFrame !== 'object') continue
+          const pf = rawFrame as Record<string, unknown>
+          const base =
+            (typeof pf.id === 'string' && pf.id ? existing.find((f) => f.id === pf.id) : undefined) ??
+            (typeof pf.path === 'string' && pf.path ? existing.find((f) => f.path === pf.path) : undefined) ??
+            existing[idx]
+          if (base) {
+            const merged: Layer = { ...clonePlain(base) }
+            if (typeof pf.name === 'string') merged.name = pf.name
+            if (typeof pf.path === 'string' && pf.path) merged.path = pf.path
+            if (typeof pf.width === 'number' && Number.isFinite(pf.width) && pf.width > 0) merged.width = pf.width
+            if (typeof pf.height === 'number' && Number.isFinite(pf.height) && pf.height > 0) merged.height = pf.height
+            for (const k of layerNumKeys) {
+              if (typeof pf[k] === 'number' && Number.isFinite(pf[k])) merged[k] = pf[k] as number
+            }
+            for (const k of layerBoolKeys) {
+              if (typeof pf[k] === 'boolean') merged[k] = pf[k] as boolean
+            }
+            nextFrames.push(merged)
+          } else if (typeof pf.path === 'string' && pf.path) {
+            const parsed = readLayer(pf)
+            if (parsed) nextFrames.push(parsed)
+          }
+        }
+        if (nextFrames.length > 0) {
+          target.frames = nextFrames
+          if (!target.frameId) target.frameId = crypto.randomUUID()
+        } else {
+          delete target.frames
+          delete target.frameId
+        }
       }
     }
     applyExtraPatch(target as unknown as Record<string, unknown>, patch, KNOWN_ITEM_PATCH_KEYS)
@@ -3466,10 +3523,17 @@ async function drainBridgeImports() {
   try {
     while (s.pendingBridgeImports.length > 0) {
       const next = s.pendingBridgeImports.shift()!
-      await handleBridgeImport(next)
+      try {
+        await handleBridgeImport(next)
+      } catch (e) {
+        console.error(e)
+        notifyError(String(e))
+      }
     }
+    syncLiveSceneNow()
   } finally {
     drainingImports = false
+    if (s.pendingBridgeImports.length > 0) void drainBridgeImports()
   }
 }
 
@@ -3480,10 +3544,17 @@ async function drainSceneCommands() {
   try {
     while (s.pendingSceneCommands.length > 0) {
       const next = s.pendingSceneCommands.shift()!
-      await handleSceneCommand(next)
+      try {
+        await handleSceneCommand(next)
+      } catch (e) {
+        console.error(e)
+        notifyError(String(e))
+      }
     }
+    syncLiveSceneNow()
   } finally {
     drainingCommands = false
+    if (s.pendingSceneCommands.length > 0) void drainSceneCommands()
   }
 }
 
@@ -3491,9 +3562,9 @@ watch(() => s.pendingBridgeImports.length, () => void drainBridgeImports(), { im
 watch(() => s.pendingSceneCommands.length, () => void drainSceneCommands(), { immediate: true })
 
 let liveSyncTimer = 0
-function scheduleLiveSync() {
+function syncLiveSceneNow() {
   window.clearTimeout(liveSyncTimer)
-  liveSyncTimer = window.setTimeout(() => {
+  try {
     const syncedScene = home.value
       ? null
       : {
@@ -3519,7 +3590,14 @@ function scheduleLiveSync() {
             lookTurn: lookTurn.value,
           },
     }).catch(() => {})
-  }, 150)
+  } catch (e) {
+    console.error(e)
+  }
+}
+
+function scheduleLiveSync() {
+  window.clearTimeout(liveSyncTimer)
+  liveSyncTimer = window.setTimeout(syncLiveSceneNow, 150)
 }
 watch(
   [

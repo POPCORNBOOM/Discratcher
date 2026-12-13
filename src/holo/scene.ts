@@ -245,11 +245,21 @@ export interface HoloScene {
   [extra: string]: unknown
 }
 
+export function clonePlain<T>(value: T): T {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => clonePlain(item)) as unknown as T
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) out[k] = clonePlain(v)
+  }
+  return out as T
+}
+
 function extraProps(raw: Record<string, unknown>, known: Set<string>): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(raw)) {
     if (!known.has(k) && v !== undefined) {
-      out[k] = typeof v === 'object' && v !== null ? structuredClone(v) : v
+      out[k] = clonePlain(v)
     }
   }
   return out
@@ -258,7 +268,46 @@ function extraProps(raw: Record<string, unknown>, known: Set<string>): Record<st
 const KNOWN_SCENE_KEYS = new Set(['version', 'discSizeCm', 'positions', 'lampMm', 'distanceMm', 'description', 'volumeLabel', 'data', 'deadZoneCarriers', 'objects', 'images'])
 const KNOWN_POSITION_KEYS = new Set(['id', 'name', 'phiDeg', 'crops', 'neutral', 'spin', 'items', 'order'])
 const KNOWN_MODEL_KEYS = new Set(['kind', 'id', 'path', 'name', 'visible', 'positionMm', 'rotationDeg', 'scaleMm', 'style', 'motion', 'mode', 'parallax', 'tiltDeg', 'positionId'])
-const KNOWN_PICTURE_KEYS = new Set(['kind', 'id', 'name', 'path', 'x', 'y', 'size', 'stretchX', 'stretchY', 'rotationDeg', 'opacity', 'colour', 'exposure', 'text', 'frames', 'tiltDeg', 'frameId', 'positionId', 'centerMm', 'scale'])
+const KNOWN_PICTURE_KEYS = new Set([
+  'kind',
+  'id',
+  'name',
+  'path',
+  'width',
+  'height',
+  'x',
+  'y',
+  'size',
+  'stretchX',
+  'stretchY',
+  'rotationDeg',
+  'invert',
+  'contrast',
+  'brightness',
+  'pixelated',
+  'repeat',
+  'repeatDensity',
+  'repeatAngle',
+  'repeatStagger',
+  'ring',
+  'ringInner',
+  'ringCopies',
+  'ringSpanDeg',
+  'ringFill',
+  'ringMirror',
+  'ringInward',
+  'ringCcw',
+  'opacity',
+  'colour',
+  'exposure',
+  'text',
+  'frames',
+  'tiltDeg',
+  'frameId',
+  'positionId',
+  'centerMm',
+  'scale',
+])
 
 export function sceneDiscSize(scene: Pick<HoloScene, 'discSizeCm'> | null | undefined): DiscSizeCm {
   return scene?.discSizeCm === 8 ? 8 : 12
@@ -346,9 +395,17 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return { ...i, ...(i.text ? { text: { ...i.text } } : {}), ...(i.frames ? { frames: i.frames.map((f) => ({ ...f })) } : {}) }
+  if (i.kind === 'picture') {
+    return {
+      ...clonePlain(i),
+      ...extraProps(i as unknown as Record<string, unknown>, KNOWN_PICTURE_KEYS),
+      ...(i.text ? { text: clonePlain(i.text) } : {}),
+      ...(i.frames ? { frames: i.frames.map((f) => clonePlain(f)) } : {}),
+    }
+  }
   return {
-    ...i,
+    ...clonePlain(i),
+    ...extraProps(i as unknown as Record<string, unknown>, KNOWN_MODEL_KEYS),
     positionMm: [...i.positionMm] as Vec3,
     rotationDeg: [...i.rotationDeg] as Vec3,
     scaleMm: [...i.scaleMm] as Vec3,
@@ -368,7 +425,12 @@ export function cloneScene(scene: HoloScene): HoloScene {
     ...(scene.volumeLabel ? { volumeLabel: scene.volumeLabel } : {}),
     ...(tidyData(scene.data) ? { data: tidyData(scene.data) } : {}),
     ...(scene.deadZoneCarriers ? { deadZoneCarriers: true } : {}),
-    positions: scene.positions.map((p) => ({ ...p, crops: p.crops.map((c) => cloneCrop(c)), items: p.items.map(cloneItem) })),
+    positions: scene.positions.map((p) => ({
+      ...p,
+      ...extraProps(p as unknown as Record<string, unknown>, KNOWN_POSITION_KEYS),
+      crops: p.crops.map((c) => cloneCrop(c)),
+      items: p.items.map(cloneItem),
+    })),
   }
 }
 
