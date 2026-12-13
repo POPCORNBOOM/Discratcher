@@ -133,6 +133,24 @@ cargo test -p disc-core --release
 
 要加一种语言：复制 `zh-CN.json`，改名为语言代码（比如 `ja.json`），把 `_name` 改成这种语言的自称，再翻译其余的值。文件放进去就会出现在「帮助 → 语言」里，缺的条目会回退到简体中文。代码里用 `t('key')` 取文案，`{name}` 这样的占位符保持原样。
 
+## 插件系统
+
+Discratcher 通过声明式 **Schema v1（`apiVersion: 1`）**清单（`discratcher-plugin.json`）与仅限本机回环的 **本地 HTTP 桥接**（`127.0.0.1:47821`）支持外部扩展，完全保持 `crates/disc-core` 原样，在未安装或未启用插件时自动平滑回退到内置行为。
+
+- **扩展能力**：支持宿主程序探测与联动（`hostApp`、`actions`）、自定义文件导入器（`fileImporters`）、自定义光学求解与预览 Worker（`holoSolver`）、平台刻录后端（`burnBackend`）以及声明式设计器参数面板（`uiPanels`）。
+- **安装与管理**：在「设置 → 插件」中输入 GitHub `owner/repo`、`.zip` 下载链接或选择本地目录/压缩包即可安装；从 GitHub 安装时优先拉取匹配当前系统与架构的 Release `.zip` 资产。
+- **规范文档**：[插件规范（简体中文）](docs/PLUGIN_SPEC.zh-CN.md) | [Plugin Specification (English)](docs/PLUGIN_SPEC.md)。
+
+独立维护的开源参考插件（`GPL-3.0-or-later`）：
+
+| 仓库 | 功能定位 |
+| --- | --- |
+| [`discratcher-holo-solver-plugin`](https://github.com/whoiswei114514/discratcher-holo-solver-plugin) | 多帧联合求解、Uniform / 自适应 Hogel、径向条纹、光学顾问与无头预览 |
+| [`discratcher-win-burner-plugin`](https://github.com/whoiswei114514/discratcher-win-burner-plugin) | Windows 直接 SCSI DVD-R DAO 刻录后端 |
+| [`discratcher-mcp-plugin`](https://github.com/whoiswei114514/discratcher-mcp-plugin) | 面向 AI 智能体的 MCP 自动化与插件管理服务端 |
+| [`discratcher-blender-bridge`](https://github.com/whoiswei114514/discratcher-blender-bridge) | Blender 扩展、`.blend` 文件导入与实时同步 |
+| [`discratcher-koikatsu-bridge`](https://github.com/whoiswei114514/discratcher-koikatsu-bridge) | 恋活 Sunshine（`CharaStudio`）BepInEx 序列导出联动 |
+
 ## 技术笔记
 
 Discratcher 的目标是让 DVD-R 刻图的标定更简单，并在 macOS、Windows 和 Linux 上提供统一的图形界面。测量原理来自 [disc-probe](https://github.com/Ashley-QwQ/disc-probe) 和 [discprobe-macos](https://github.com/NaiveTomcat/discprobe-macos) 公开的做法。

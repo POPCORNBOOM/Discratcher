@@ -133,6 +133,24 @@ UI text lives in `src/i18n/locales/`, one JSON file per language. Simplified Chi
 
 To add a language, copy `zh-CN.json`, rename it to the language code (for example `ja.json`), set `_name` to the language's own name, and translate the other values. The file then appears under Help → Language, and missing entries fall back to Simplified Chinese. Code reads text with `t('key')`; keep placeholders such as `{name}` as they are.
 
+## Plugin system
+
+Discratcher supports third-party extensions through a declarative **Schema v1 (`apiVersion: 1`)** manifest (`discratcher-plugin.json`) and a loopback-only **Local HTTP Bridge** (`127.0.0.1:47821`), keeping `crates/disc-core` untouched and falling back seamlessly to built-in upstream behaviour whenever no plugins are enabled.
+
+- **Extension hooks**: host app integration (`hostApp`, `actions`), custom `fileImporters`, `holoSolver` RPC/ISO workers, OS-scoped `burnBackend` providers, and declarative `uiPanels` in Designer.
+- **Install & manage**: open **Settings → Plugins** and enter a GitHub `owner/repo`, a direct `.zip` URL, or a local folder / archive. When installing from GitHub, platform-matching Release `.zip` assets are preferred before falling back to the repository zipball.
+- **Specification**: [Plugin Specification (English)](docs/PLUGIN_SPEC.md) | [插件规范 (简体中文)](docs/PLUGIN_SPEC.zh-CN.md).
+
+Reference open-source (`GPL-3.0-or-later`) companion plugins:
+
+| Repository | Role |
+| --- | --- |
+| [`discratcher-holo-solver-plugin`](https://github.com/whoiswei114514/discratcher-holo-solver-plugin) | Joint multi-frame sequence solver, Uniform & Adaptive Hogel, radial strips, advisor & headless preview |
+| [`discratcher-win-burner-plugin`](https://github.com/whoiswei114514/discratcher-win-burner-plugin) | Windows direct-SCSI DVD-R DAO burn backend |
+| [`discratcher-mcp-plugin`](https://github.com/whoiswei114514/discratcher-mcp-plugin) | MCP server for AI agent automation & plugin management |
+| [`discratcher-blender-bridge`](https://github.com/whoiswei114514/discratcher-blender-bridge) | Blender add-on, `.blend` importer & live scene sync |
+| [`discratcher-koikatsu-bridge`](https://github.com/whoiswei114514/discratcher-koikatsu-bridge) | Koikatsu Sunshine (`CharaStudio`) BepInEx sequence bridge |
+
 ## Technical notes
 
 Discratcher exists to make calibration simpler for DVD-R image burning, with the same graphical app on macOS, Windows and Linux. The measuring method comes from the published approaches of [disc-probe](https://github.com/Ashley-QwQ/disc-probe) and [discprobe-macos](https://github.com/NaiveTomcat/discprobe-macos).
