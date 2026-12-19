@@ -1,0 +1,23 @@
+{
+  "driveModel": "PLDS DVD-RW DH16AFSH DL31",
+  "mediaId": "",
+  "stamperCode": "rfd80m-79928",
+  "brand": "RITEK",
+  "color": "#f1b915",
+  "media": "cd",
+  "totalSectors": 359629,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.912754021793607,
+  "outerRadiusMm": 57.821048071734445,
+  "pitchLinear": 0.0002041454174071922,
+  "pitchQuadratic": -0.0004927362581663209,
+  "pitchCubic": 0.00031887055523204016,
+  "basePitchUm": 1.486469366891449,
+  "rmsResidualDeg": 0.4490162595953246,
+  "measuredSpanMm": [
+    25.98286156672229,
+    56.87152294195314
+  ],
+  "createdAt": "2026-12-19T12:02:06.858Z",
+  "id": "issue-173"
+}

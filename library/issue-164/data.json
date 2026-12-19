@@ -1,0 +1,23 @@
+{
+  "driveModel": "Slimtype eBAU108  6 L PL0M",
+  "mediaId": "",
+  "stamperCode": "CD-R 80 CWLHT-5412 5002",
+  "brand": "Verbatim威宝",
+  "media": "cd",
+  "totalSectors": 359630,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.27646016149062,
+  "outerRadiusMm": 58.26913177038912,
+  "pitchLinear": 0.00010999618152652812,
+  "pitchQuadratic": -0.0003197305464993315,
+  "pitchCubic": 0.0002518868753316415,
+  "basePitchUm": 1.5049066767828232,
+  "rmsResidualDeg": 0.5907996826500707,
+  "measuredSpanMm": [
+    26.344606792498244,
+    57.31517255682411
+  ],
+  "createdAt": "2026-12-17T08:34:03.513Z",
+  "color": "",
+  "id": "issue-164"
+}

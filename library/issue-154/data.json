@@ -1,0 +1,23 @@
+{
+  "driveModel": "TSSTcorp CDDVDW SU-228GB AS00",
+  "mediaId": "",
+  "stamperCode": "CWLHT-5432",
+  "brand": "lamana 杂牌",
+  "media": "cd",
+  "totalSectors": 359630,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.276611072652535,
+  "outerRadiusMm": 58.26908731962243,
+  "pitchLinear": 0.00009948948020253604,
+  "pitchQuadratic": -0.00019365852588702255,
+  "pitchCubic": 0.00008940857364891263,
+  "basePitchUm": 1.5049085127912545,
+  "rmsResidualDeg": 0.3657653882341666,
+  "measuredSpanMm": [
+    26.344764606748825,
+    57.3152636330668
+  ],
+  "createdAt": "2026-12-15T13:46:26.919Z",
+  "color": "#b4b3c5",
+  "id": "issue-154"
+}

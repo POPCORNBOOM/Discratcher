@@ -1,0 +1,22 @@
+{
+  "driveModel": "MATSHITA DVD-RAM UJ8B0 1.40",
+  "mediaId": "MCC 004",
+  "stamperCode": "PR25014-P16",
+  "brand": "羽毛",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.0979998212719,
+  "outerRadiusMm": 58.025553011857106,
+  "pitchLinear": -0.00008610098657366192,
+  "pitchQuadratic": 0.00020299643825920325,
+  "pitchCubic": -0.00014354322899235903,
+  "basePitchUm": 0.7395484077251157,
+  "rmsResidualDeg": 0.7682464604776627,
+  "measuredSpanMm": [
+    25.22780473425227,
+    57.05713605485675
+  ],
+  "createdAt": "2026-12-15T14:49:34.112Z",
+  "color": "",
+  "id": "issue-157"
+}

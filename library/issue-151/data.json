@@ -1,0 +1,23 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GP65BN60 DH61",
+  "mediaId": "",
+  "stamperCode": "RSD80M-00009 80 5N",
+  "brand": "RiTEK Silver BLUE",
+  "media": "cd",
+  "totalSectors": 359629,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.911125070752036,
+  "outerRadiusMm": 57.91689005143083,
+  "pitchLinear": -0.00006235358708630048,
+  "pitchQuadratic": 0.00016198390859547315,
+  "pitchCubic": -0.00011518647550706174,
+  "basePitchUm": 1.4926052151280833,
+  "rmsResidualDeg": 0.34004127777668064,
+  "measuredSpanMm": [
+    27.34292303387051,
+    56.965062465608085
+  ],
+  "createdAt": "2026-12-15T09:49:55.736Z",
+  "color": "#84dfda",
+  "id": "issue-151"
+}
