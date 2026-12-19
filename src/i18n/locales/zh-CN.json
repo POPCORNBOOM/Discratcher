@@ -332,6 +332,8 @@
   "menu.help": "帮助",
   "menu.home": "首页",
   "menu.issue": "反馈问题",
+  "diag.report": "反馈问题",
+  "diag.reportTip": "打开预填了诊断信息的 GitHub issue 页面（不会自动提交）",
   "menu.label": "菜单",
   "menu.language": "语言",
   "menu.models": "搜索标定库",

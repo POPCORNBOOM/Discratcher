@@ -76,9 +76,13 @@
         <div class="actions">
           <template v-if="p.redo">
             <UiButton variant="solid" size="lg" :icon="mdiRestart" @click="p.redo.run()">{{ say(p.redo.label) }}</UiButton>
+            <UiButton v-if="p.status === 'failed'" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
             <UiButton variant="ghost" size="lg" @click="p.close()">{{ t('common.back') }}</UiButton>
           </template>
-          <UiButton v-else-if="p.status === 'done' || p.status === 'failed'" :variant="p.status === 'done' ? 'solid' : 'soft'" size="lg" @click="p.close()">{{ t(p.status === 'done' ? 'common.done' : 'common.back') }}</UiButton>
+          <template v-else-if="p.status === 'done' || p.status === 'failed'">
+            <UiButton :variant="p.status === 'done' ? 'solid' : 'soft'" size="lg" @click="p.close()">{{ t(p.status === 'done' ? 'common.done' : 'common.back') }}</UiButton>
+            <UiButton v-if="p.status === 'failed'" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
+          </template>
           <UiButton v-else-if="p.stopping" variant="danger" size="lg" disabled>{{ t('burn.stopping') }}</UiButton>
           <template v-else-if="confirmStop">
             <UiButton variant="ghost" size="lg" @click="confirmStop = false">{{ t('burn.continue') }}</UiButton>
@@ -101,7 +105,7 @@
 </template>
 
 <script setup lang="ts">
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiCheck, mdiCircleOutline, mdiClose, mdiFire, mdiProgressClock, mdiRestart, mdiStar, mdiStarOutline } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiCheck, mdiCircleOutline, mdiClose, mdiFire, mdiMessageAlertOutline, mdiProgressClock, mdiRestart, mdiStar, mdiStarOutline } from '@mdi/js'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import ContributeDialog from '../components/ContributeDialog.vue'
 import DrivePicker from '../components/DrivePicker.vue'
@@ -114,11 +118,13 @@ import UiSwitch from '../components/UiSwitch.vue'
 import { openInBrowser } from '../api'
 import { ratingUrl } from '../catalog'
 import { canBurn } from '../disc'
+import { openDiagnosticsReport } from '../diag'
 import { notifyError } from '../notices'
 import { say, t } from '../i18n'
 import { isCd } from '../etaModel'
 import { useProcess } from '../stores/process'
 import { useStudio } from '../stores/studio'
+import { appVersion } from '../updater'
 
 // Lazy-loaded so Three.js stays out of the startup chunks until a hologram burn shows its viewing guide.
 const HoloViewingGuide = defineAsyncComponent(() => import('../components/HoloViewingGuide.vue'))
@@ -140,6 +146,19 @@ async function rate(score: number) {
     await openInBrowser(ratingUrl(rating.value!, score))
   } catch (e) {
     notifyError(String(e))
+  }
+}
+
+const reporting = ref(false)
+async function reportIssue() {
+  if (reporting.value) return
+  reporting.value = true
+  try {
+    await openDiagnosticsReport(appVersion.value, s.drive)
+  } catch (e) {
+    notifyError(String(e))
+  } finally {
+    reporting.value = false
   }
 }
 const minutes = computed(() => Math.ceil(p.totalSeconds / 60))
@@ -240,7 +259,7 @@ function stepIcon(i: number) {
 .steps .failed { color: var(--oc-fg-default); }
 .steps .failed svg { color: var(--oc-fg-danger); }
 .figure { font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -0.03em; color: var(--oc-fg-strong); }
-.actions { display: flex; gap: var(--oc-space-sm); margin-top: var(--oc-space-sm); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--oc-space-sm); margin-top: var(--oc-space-sm); }
 .rate { display: flex; flex-direction: column; gap: var(--oc-space-xs); padding: var(--oc-space-sm) var(--oc-space-md); border-radius: var(--oc-radius-control); background: var(--oc-bg-glass); box-shadow: var(--oc-glass-edge); backdrop-filter: blur(18px); }
 .actions-inline { display: flex; }
 .stars { display: flex; gap: 2px; }

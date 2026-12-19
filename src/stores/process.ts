@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { call, CANCELLED, on } from '../api'
+import { captureDrive, captureJob, recordDiag, recordFailure } from '../diag'
 import { say, t, type Text } from '../i18n'
 import { useEta } from '../eta'
 import { burnSeconds, COMPOSE_SECONDS, isCd, progressCurve } from '../etaModel'
@@ -190,6 +191,7 @@ export const useProcess = defineStore('process', () => {
   /** The progress the running step has reported, seconds into it. */
   let samples: { t: number; p: number }[] = []
   let stepBegan = 0
+  let lastMilestone = 0
 
   function publish() {
     const req = request.value
@@ -203,6 +205,21 @@ export const useProcess = defineStore('process', () => {
     if (p != null) percent.value = p
     if (p != null) samples.push({ t: performance.now() / 1000 - stepBegan, p })
     if (p != null && stepIndex.value === request.value?.writeStep) written.value = Math.max(written.value, Math.min(1, p / 100))
+    if (p != null) {
+      // A few quarter marks per step are enough to see how far a failed job got.
+      const milestone = Math.floor(Math.max(0, Math.min(100, p)) / 25)
+      if (milestone > lastMilestone && milestone > 0 && milestone < 4) {
+        lastMilestone = milestone
+        const step = request.value?.steps[stepIndex.value]
+        recordDiag('process', 'progress', {
+          stepIndex: stepIndex.value,
+          step: step ? say(step.label) : '',
+          percent: milestone * 25,
+          speed: burnSettings.speed,
+          verify: burnSettings.verify,
+        })
+      }
+    }
     if (m) messageText.value = m
     publish()
   }
@@ -349,8 +366,18 @@ export const useProcess = defineStore('process', () => {
     failureText.value = ''
     if (from === 0 && request.value?.restep) request.value = { ...request.value, ...(await request.value.restep()) }
     const req = request.value!
+    const began = Date.now()
     let wrote = false
     let failed = false
+    recordDiag('process', from > 0 ? 'resume' : 'start', {
+      ...captureJob(say(req.title), req.steps.length, req.writeStep),
+      steps: req.steps.map((x) => say(x.label)),
+      from,
+      writes: req.writes,
+      speed: burnSettings.speed,
+      verify: burnSettings.verify,
+      drive: captureDrive(s.drive),
+    })
     const ok = await s.run(say(req.title), async () => {
       try {
         for (let i = from; i < req.steps.length; i++) {
@@ -364,10 +391,23 @@ export const useProcess = defineStore('process', () => {
           const kind = req.steps[i].timing?.()
           const prior = req.steps[i].estimate()
           samples = []
+          lastMilestone = 0
           stepBegan = performance.now() / 1000
+          recordDiag('process', 'step', {
+            job: say(req.title),
+            stepIndex: i,
+            stepCount: req.steps.length,
+            step: say(req.steps[i].label),
+            phase: kind?.key ?? 'step',
+          })
           await req.steps[i].run({ report, ask })
           const seconds = performance.now() / 1000 - stepBegan
           if (kind) recordRun({ ...kind, prior, seconds, curve: progressCurve(samples, seconds) })
+          recordDiag('process', 'step-done', {
+            stepIndex: i,
+            step: say(req.steps[i].label),
+            seconds: Math.round(seconds * 10) / 10,
+          })
         }
         return true
       } catch (e) {
@@ -391,6 +431,14 @@ export const useProcess = defineStore('process', () => {
       messageText.value = req.doneMessage ?? (() => t('process.finished'))
       // A job that ended while the user was elsewhere waits in the rail for them to look.
       burned.value = wrote
+      recordDiag('process', 'done', {
+        ...captureJob(say(req.title), req.steps.length, req.writeStep),
+        burned: wrote,
+        seconds: Math.round((Date.now() - began) / 100) / 10,
+        speed: burnSettings.speed,
+        verify: burnSettings.verify,
+        drive: captureDrive(s.drive),
+      })
       if (burned.value) req.onBurned?.()
       req.onDone?.()
     } else if (stopping.value && !req.steps[stepIndex.value]?.dangerous?.()) {
@@ -398,12 +446,27 @@ export const useProcess = defineStore('process', () => {
       close()
     } else {
       failedStep.value = stepIndex.value
+      const failedPercent = percent.value
       // A tool may report 100% on its way out of a failed write: the figure would claim a finished step.
       percent.value = null
       // The drive is asked now, not when shown: this is the disc the job stopped on.
       const terminated = s.drive?.rewritable ? 'process.terminatedRw' : 'process.terminatedBad'
       failureText.value = stopping.value ? () => t(terminated) : s.error
       status.value = 'failed'
+      const stepAtFail = req.steps[stepIndex.value]
+      const context = {
+        ...captureJob(say(req.title), req.steps.length, req.writeStep),
+        stepIndex: stepIndex.value,
+        step: stepAtFail ? say(stepAtFail.label) : '',
+        percent: failedPercent ?? undefined,
+        speed: burnSettings.speed,
+        verify: burnSettings.verify,
+        burned: burned.value,
+        reason: terminated,
+        drive: captureDrive(s.drive),
+      }
+      if (stopping.value) recordDiag('process', 'stopped', context)
+      else recordFailure('process', s.error || say(failureText.value), context)
     }
     stopping.value = false
   }

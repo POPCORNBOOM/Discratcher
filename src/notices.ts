@@ -1,6 +1,7 @@
 // Ported from OpenCard (Apache-2.0), features/notifications/titlebarNotices.ts.
 import { mdiAlertCircleOutline, mdiAlertOutline, mdiCheck } from '@mdi/js'
 import { readonly, ref } from 'vue'
+import { recordDiag, recordFailure } from './diag'
 
 export type NoticeTone = 'success' | 'warning' | 'danger'
 export interface Notice {
@@ -21,6 +22,12 @@ function add(tone: NoticeTone, icon: string, message: string) {
 }
 
 export const notifySuccess = (message: string) => add('success', mdiCheck, message)
-export const notifyWarning = (message: string) => add('warning', mdiAlertOutline, message)
-export const notifyError = (message: string) => add('danger', mdiAlertCircleOutline, message)
+export const notifyWarning = (message: string) => {
+  add('warning', mdiAlertOutline, message)
+  recordDiag('notice', 'warning', { message })
+}
+export const notifyError = (message: string) => {
+  add('danger', mdiAlertCircleOutline, message)
+  recordFailure('notice', message)
+}
 export const notices = readonly(list)

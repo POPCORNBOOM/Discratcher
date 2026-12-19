@@ -423,7 +423,7 @@ async fn start_calibration(
         let image_sectors = if media == Media::Cd { disc_check::calibration_sectors(d.as_mut()) } else { None };
         let cfg = LadderConfig { max_targets, reps, range_pct, media, image_sectors, ..Default::default() };
         let a = app.clone();
-        ladder::run_ladder(
+        ladder::run_ladder_with_diag(
             d.as_mut(),
             &cfg,
             &cancel,
@@ -433,9 +433,31 @@ async fn start_calibration(
             &mut |m| {
                 let _ = app.emit("calib://status", m);
             },
+            &mut |e| {
+                let _ = a.emit("calib://diag", e);
+            },
         )
     })
     .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SystemInfo {
+    os: String,
+    arch: String,
+}
+
+/// The platform this build runs on, for issue reports.
+#[tauri::command]
+fn system_info() -> SystemInfo {
+    SystemInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() }
+}
+
+/// The in-memory trace of recent low-level steps, for issue reports.
+#[tauri::command]
+fn recent_trace() -> Vec<String> {
+    disc_core::trace::recent_trace()
 }
 
 /// Language files people made or were given, from the `locales` folder next to the app's
@@ -1079,6 +1101,8 @@ pub fn run() {
             temp_dir_info,
             set_temp_dir,
             remove_cached_iso,
+            system_info,
+            recent_trace,
         ])
         .on_window_event(|w, e| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = e {
