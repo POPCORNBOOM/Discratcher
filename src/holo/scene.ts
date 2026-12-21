@@ -613,7 +613,7 @@ function asPicture(item: unknown): HoloImage | null {
   return {
     ...l,
     kind: 'picture',
-    colour: !!raw.colour && !frames.length && !text,
+    colour: !!raw.colour && !frames.length,
     ...(text ? { text } : {}),
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
     ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),

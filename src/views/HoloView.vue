@@ -247,7 +247,7 @@
               <UiIcon :path="mdiArrowTopRight" :size="14" />
             </div>
 
-            <HoloTextSettings v-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" />
+            <HoloTextSettings v-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" @colour="setSelectedImageColour" @exposure="setSelectedImageExposure" />
             <template v-else-if="selectedImage">
               <div v-if="pickedPictures.length > 1" class="small muted">{{ t('holo.pickedPictures', { n: pickedPictures.length }) }}</div>
               <section v-if="isAnimation(selectedImage)" class="section">
@@ -1439,7 +1439,7 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
       // A text can be drawn again: undoing past a save asks for one the save cleared away.
       const gone = scenePictures.value.filter((i) => i.path === path && i.text)
       if (!gone.length) continue
-      const drawn = await drawDiscText(gone[0].text!).catch(() => null)
+      const drawn = await drawDiscText(gone[0].text!, gone[0].colour).catch(() => null)
       if (drawn) for (const i of gone) Object.assign(i, drawn)
     }
   }
@@ -1485,7 +1485,7 @@ const NEW_TEXT_MM = 6
 async function addText() {
   const text: DiscText = { text: t('holo.textSample'), font: 'sans', outline: 0.1 }
   try {
-    const drawn = await drawDiscText(text)
+    const drawn = await drawDiscText(text, false)
     const [a] = await readPictures([drawn.path])
     const across = 2 * radii.value.outer
     const img: HoloImage = { ...makeLayer(drawn.path, a, false), ...drawn, name: text.text, invert: false, pixelated: false, y: -midMm.value / across, kind: 'picture', colour: false, text }
@@ -1513,7 +1513,7 @@ async function changeText(change: Partial<DiscText>, step: boolean) {
     // A slider asks more often than a long line can be drawn: only the last ask in a frame is.
     await new Promise(requestAnimationFrame)
     if (drawing !== now) return
-    const drawn = await drawDiscText(now.text)
+    const drawn = await drawDiscText(now.text, at.colour)
     await readPictures([drawn.path])
     const img = scenePictures.value.find((i) => i.id === now.id)
     if (drawing !== now || !img?.text) return
@@ -1587,12 +1587,24 @@ function invertSelectedImage() {
   editLayer.value.invert = true
 }
 
-function setSelectedImageColour(colour: boolean) {
-  // An animation or a text picked with them stays grey.
-  const imgs = pickedPictures.value.filter((i) => !isAnimation(i) && !i.text)
+async function setSelectedImageColour(colour: boolean) {
+  // An animation picked with them stays grey; a text is drawn again in the new mode.
+  const imgs = pickedPictures.value.filter((i) => !isAnimation(i))
   if (imgs.every((i) => i.colour === colour)) return
   pushHistory()
   for (const i of imgs) i.colour = colour
+  for (const i of imgs) {
+    if (!i.text) continue
+    try {
+      const drawn = await drawDiscText(i.text, colour)
+      await readPictures([drawn.path])
+      // The scene may have been stepped back while the text was drawing.
+      const img = scenePictures.value.find((x) => x.id === i.id)
+      if (img?.colour === colour) Object.assign(img, drawn)
+    } catch (e) {
+      notifyError(String(e))
+    }
+  }
 }
 
 /** What the place and tone controls change: the picked frame, the whole animation, or the picture. */

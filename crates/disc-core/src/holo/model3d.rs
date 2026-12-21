@@ -897,8 +897,14 @@ pub struct Frame {
 pub struct DiscText {
     pub text: String,
     pub font: String,
-    /// The black edge round the letters, as a share of their size.
+    /// The edge round the letters, as a share of their size.
     pub outline: f64,
+    /// The letters' colour in colour mode (`#rrggbb`); absent in files from before it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// The letters' outline colour in colour mode (`#rrggbb`); absent in files from before it was saved.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "outlineColor")]
+    pub outline_color: Option<String>,
 }
 
 /// Optional viewing / lamp parameters when composing a 3D `Scene` into hologram target views.
@@ -2503,6 +2509,27 @@ mod tests {
         let again: Scene = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
         assert_eq!(again, s);
         assert_eq!(serde_json::to_value(&s).unwrap()["positions"][0]["items"][1]["kind"], "model");
+    }
+
+    #[test]
+    fn a_texts_colour_reads_back_and_old_texts_without_one_still_read() {
+        let plain: DiscText = serde_json::from_str(r#"{"text":"Disc","font":"sans","outline":0.1}"#).unwrap();
+        assert_eq!(plain.color, None);
+        assert_eq!(plain.outline_color, None);
+        assert!(serde_json::to_value(&plain).unwrap().get("color").is_none());
+        assert!(serde_json::to_value(&plain).unwrap().get("outlineColor").is_none());
+        let coloured: DiscText =
+            serde_json::from_str(r##"{"text":"Disc","font":"sans","outline":0.1,"color":"#ff8000","outlineColor":"#0a84ff"}"##).unwrap();
+        assert_eq!(coloured.color.as_deref(), Some("#ff8000"));
+        assert_eq!(serde_json::to_value(&coloured).unwrap()["color"], "#ff8000");
+        assert_eq!(coloured.outline_color.as_deref(), Some("#0a84ff"));
+        assert_eq!(serde_json::to_value(&coloured).unwrap()["outlineColor"], "#0a84ff");
+        // A text saved with only an outline colour keeps it, and reads back without a text colour.
+        let outlined: DiscText = serde_json::from_str(r##"{"text":"Disc","font":"sans","outline":0.1,"outlineColor":"#000000"}"##).unwrap();
+        assert_eq!(outlined.color, None);
+        assert_eq!(outlined.outline_color.as_deref(), Some("#000000"));
+        assert!(serde_json::to_value(&outlined).unwrap().get("color").is_none());
+        assert_eq!(serde_json::to_value(&outlined).unwrap()["outlineColor"], "#000000");
     }
     use crate::holo::design::{self, DesignInput};
     use crate::preset::reference_preset;
