@@ -547,7 +547,6 @@
           :show-light="openGroup === 'lighting' || selectedId === LAMP_ID"
           :show-eye="showEye"
           :distance-mm="opts.distanceMm"
-          :preview-t="previewT"
           :images="drawnPictures"
           :thumbnails="thumbnails"
           :selected-image-id="selectedImageId"

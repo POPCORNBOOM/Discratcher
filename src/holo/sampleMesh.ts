@@ -3,37 +3,93 @@
  * plus a lightweight bundled sample mesh generator for browser mock mode.
  */
 
+export const NO_MATERIAL = 0xffffffff
+
+export interface DisplayMaterial {
+  /** Linear RGBA base-colour multiplier. */
+  color: [number, number, number, number]
+  /** PNG bytes for the base-colour texture, if any. */
+  texture: Uint8Array | null
+}
+
+export interface DisplayGroup {
+  /** Index into `materials`, or `NO_MATERIAL` for the editor's plain clay material. */
+  material: number
+  start: number
+  count: number
+}
+
 export interface DisplayMeshData {
   positions: Float32Array
   normals: Float32Array
+  uvs: Float32Array
   indices: Uint32Array
+  groups: DisplayGroup[]
+  materials: DisplayMaterial[]
   triangles: number
 }
 
 /**
  * Decode binary payload from `holo_load_mesh`:
- * `[vCount:u32][iCount:u32][positions:f32*3V][normals:f32*3V][indices:u32*I]`
+ * `[version:u32=2][vCount][iCount][groupCount][materialCount]`
+ * `[positions:f32*3V][normals:f32*3V][uvs:f32*2V][indices:u32*I]`
+ * `[groups:(material,start,count)*G]`
+ * `[materials:(rgba:f32*4, pngLen:u32, png:u8*N)*M]`
  */
 export function decodeDisplayMesh(raw: ArrayBuffer | Uint8Array): DisplayMeshData {
   const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
-  if (bytes.byteLength < 8) {
+  if (bytes.byteLength < 20) {
     throw new Error('Display mesh buffer is truncated')
   }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const vCount = view.getUint32(0, true)
-  const iCount = view.getUint32(4, true)
-  const posBytes = vCount * 12
-  const nrmBytes = vCount * 12
-  const idxBytes = iCount * 4
-  const expected = 8 + posBytes + nrmBytes + idxBytes
-  if (bytes.byteLength < expected || vCount === 0 || iCount === 0) {
-    throw new Error('Display mesh header does not match buffer size')
+  const copy = bytes.slice()
+  const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength)
+  const version = view.getUint32(0, true)
+  if (version !== 2) throw new Error(`Unsupported display mesh version ${version}`)
+  const vCount = view.getUint32(4, true)
+  const iCount = view.getUint32(8, true)
+  const groupCount = view.getUint32(12, true)
+  const materialCount = view.getUint32(16, true)
+  let offset = 20
+  const need = (n: number) => {
+    if (offset + n > copy.byteLength) throw new Error('Display mesh buffer is truncated')
   }
-  const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + expected)
-  const positions = new Float32Array(buf, 8, vCount * 3)
-  const normals = new Float32Array(buf, 8 + posBytes, vCount * 3)
-  const indices = new Uint32Array(buf, 8 + posBytes + nrmBytes, iCount)
-  return { positions, normals, indices, triangles: Math.floor(iCount / 3) }
+  need(vCount * 12 + vCount * 12 + vCount * 8)
+  const positions = new Float32Array(copy.buffer, offset, vCount * 3)
+  offset += vCount * 12
+  const normals = new Float32Array(copy.buffer, offset, vCount * 3)
+  offset += vCount * 12
+  const uvs = new Float32Array(copy.buffer, offset, vCount * 2)
+  offset += vCount * 8
+  need(iCount * 4)
+  const indices = new Uint32Array(copy.buffer, offset, iCount)
+  offset += iCount * 4
+  need(groupCount * 12)
+  const groups: DisplayGroup[] = []
+  for (let i = 0; i < groupCount; i++) {
+    const material = view.getUint32(offset, true)
+    const start = view.getUint32(offset + 4, true)
+    const count = view.getUint32(offset + 8, true)
+    groups.push({ material, start, count })
+    offset += 12
+  }
+  need(materialCount * 20)
+  const materials: DisplayMaterial[] = []
+  for (let i = 0; i < materialCount; i++) {
+    const color: [number, number, number, number] = [
+      view.getFloat32(offset, true),
+      view.getFloat32(offset + 4, true),
+      view.getFloat32(offset + 8, true),
+      view.getFloat32(offset + 12, true),
+    ]
+    const texLen = view.getUint32(offset + 16, true)
+    offset += 20
+    need(texLen)
+    const texture = texLen ? copy.slice(offset, offset + texLen) : null
+    offset += texLen
+    materials.push({ color, texture })
+  }
+  if (vCount === 0 || iCount === 0) throw new Error('Display mesh has no geometry')
+  return { positions, normals, uvs, indices, groups, materials, triangles: Math.floor(iCount / 3) }
 }
 
 /** Pack normalized flat-shaded triangles into the exact binary format returned by `holo_load_mesh`. */
@@ -57,13 +113,24 @@ export function packDisplayMesh(rawVerts: [number, number, number][], faces: [nu
 
   const vCount = faces.length * 3
   const iCount = vCount
-  const buf = new ArrayBuffer(8 + vCount * 12 + vCount * 12 + iCount * 4)
+  const header = 20
+  const posOff = header
+  const nrmOff = posOff + vCount * 12
+  const uvOff = nrmOff + vCount * 12
+  const idxOff = uvOff + vCount * 8
+  const grpOff = idxOff + iCount * 4
+  const total = grpOff + 12
+  const buf = new ArrayBuffer(total)
   const dv = new DataView(buf)
-  dv.setUint32(0, vCount, true)
-  dv.setUint32(4, iCount, true)
-  const pos = new Float32Array(buf, 8, vCount * 3)
-  const nrm = new Float32Array(buf, 8 + vCount * 12, vCount * 3)
-  const idx = new Uint32Array(buf, 8 + vCount * 24, iCount)
+  dv.setUint32(0, 2, true)
+  dv.setUint32(4, vCount, true)
+  dv.setUint32(8, iCount, true)
+  dv.setUint32(12, 1, true)
+  dv.setUint32(16, 0, true)
+  const pos = new Float32Array(buf, posOff, vCount * 3)
+  const nrm = new Float32Array(buf, nrmOff, vCount * 3)
+  const uv = new Float32Array(buf, uvOff, vCount * 2)
+  const idx = new Uint32Array(buf, idxOff, iCount)
 
   let vi = 0
   for (const [a, b, c] of faces) {
@@ -83,10 +150,15 @@ export function packDisplayMesh(rawVerts: [number, number, number][], faces: [nu
       nrm[vi * 3] = nx
       nrm[vi * 3 + 1] = ny
       nrm[vi * 3 + 2] = nz
+      uv[vi * 2] = 0
+      uv[vi * 2 + 1] = 0
       idx[vi] = vi
       vi++
     }
   }
+  dv.setUint32(grpOff, NO_MATERIAL, true)
+  dv.setUint32(grpOff + 4, 0, true)
+  dv.setUint32(grpOff + 8, iCount, true)
   return buf
 }
 

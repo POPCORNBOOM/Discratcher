@@ -657,7 +657,7 @@ async fn build_carved_iso(
 }
 
 /// Load a 3D mesh (OBJ / glTF / GLB or `builtin:star`) into a normalized, size-limited binary
-/// buffer for the 3D scene editor viewport: `[v_count:u32][i_count:u32][positions][normals][indices]`.
+/// buffer for the 3D scene editor viewport, with UVs, groups and base-colour materials/textures.
 #[tauri::command]
 async fn holo_load_mesh(path: String) -> Result<tauri::ipc::Response, String> {
     blocking(move || {

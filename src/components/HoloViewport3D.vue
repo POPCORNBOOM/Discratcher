@@ -49,7 +49,7 @@ import {
   MOUSE,
   Material,
   MeshBasicMaterial,
-  MeshStandardMaterial,
+  MeshLambertMaterial,
   PCFShadowMap,
   PerspectiveCamera,
   Plane,
@@ -58,6 +58,9 @@ import {
   Scene,
   ShaderMaterial,
   LinearSRGBColorSpace,
+  RepeatWrapping,
+  SRGBColorSpace,
+  Texture,
   ShadowMaterial,
   Uint32BufferAttribute,
   Vector2,
@@ -85,7 +88,6 @@ import { createEyeCamera, type EyeCamera } from '../holo/eyeCamera'
 import { createLampModel, type LampModel } from '../holo/lampModel'
 import { createFlatPictures } from '../holo/flatPictures'
 import { createSimulatedDisc, type SimulatedDisc, type SimulatedLook } from '../holo/simulatedDisc'
-import { sampleMotion } from '../holo/motion'
 import {
   createPictureFrame,
   type CornerHandleKind,
@@ -93,7 +95,7 @@ import {
   type PictureFrameTarget,
   type PictureHandleKind,
 } from '../holo/pictureFrame'
-import type { DisplayMeshData } from '../holo/sampleMesh'
+import { NO_MATERIAL, type DisplayMeshData } from '../holo/sampleMesh'
 import { round1, type HoloImage, type HoloPosition, type HoloSceneObject, type HoloShapeCrop, type Placed } from '../holo/scene'
 
 /** What the viewport draws: each model and picture with the position holding it. */
@@ -180,7 +182,6 @@ const props = defineProps<{
   /** Draw the eye colour pictures are solved for, as a camera above the disc. */
   showEye: boolean
   distanceMm: number
-  previewT: number
   /** The flat positions' pictures, and their thumbnails by path. */
   images: Picture[]
   thumbnails: Record<string, string>
@@ -250,7 +251,7 @@ let usabilityMesh: Mesh | null = null
 let dropLine: Line | null = null
 let dropDot: Mesh | null = null
 let shadowMat: ShadowMaterial | null = null
-let discBaseMat: MeshStandardMaterial | null = null
+let discBaseMat: MeshLambertMaterial | null = null
 let ringLineMats: Material[] = []
 
 /** Each position's objects, turned as the disc is turned. */
@@ -265,13 +266,83 @@ let eyeCamera: EyeCamera | null = null
 let eyeFade = 0
 let lastFrameMs = 0
 
-/** Each object: the mesh you place, and in transform mode a ghost of it moved by T at the preview tilt. */
-type ObjectEntry = { mesh: Mesh; ghost: Mesh; wrapper: Group; path: string }
+/** Each object: the mesh you place in the scene. */
+type ObjectEntry = { mesh: Mesh; path: string }
 const objectMeshes = new Map<string, ObjectEntry>()
 const geometryCache = new Map<string, BufferGeometry>()
-const matPos = new Matrix4()
-const matNeg = new Matrix4()
-const matT = new Matrix4()
+const texturePromises = new Map<string, Promise<Texture | null>>()
+const loadedTextures: Texture[] = []
+
+function textureFor(path: string, index: number, bytes: Uint8Array): Promise<Texture | null> {
+  const key = `${path}#${index}`
+  let pending = texturePromises.get(key)
+  if (!pending) {
+    pending = new Promise((resolve) => {
+      const url = URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)], { type: 'image/png' }))
+      const img = new Image()
+      img.onload = () => {
+        URL.revokeObjectURL(url)
+        const tex = new Texture(img)
+        // The Rust loader hands UVs with a top-left origin, like glTF.
+        tex.flipY = false
+        tex.wrapS = RepeatWrapping
+        tex.wrapT = RepeatWrapping
+        tex.colorSpace = SRGBColorSpace
+        tex.needsUpdate = true
+        loadedTextures.push(tex)
+        resolve(tex)
+      }
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null) }
+      img.src = url
+    })
+    texturePromises.set(key, pending)
+  }
+  return pending
+}
+
+function materialsOf(mesh: Mesh): Material[] {
+  return Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+}
+
+function disposeObjectMaterials(entry: ObjectEntry) {
+  const seen = new Set<Material>()
+  for (const m of materialsOf(entry.mesh)) {
+    if (seen.has(m)) continue
+    seen.add(m)
+    m.dispose()
+  }
+}
+
+function makeObjectMaterials(path: string, data: DisplayMeshData): MeshLambertMaterial[] {
+  const mats: MeshLambertMaterial[] = data.materials.map((m, i) => {
+    const mat = new MeshLambertMaterial({
+      color: new Color().setRGB(m.color[0], m.color[1], m.color[2]),
+      side: DoubleSide,
+    })
+    if (m.color[3] < 0.999) {
+      mat.transparent = true
+      mat.userData.baseOpacity = m.color[3]
+    }
+    if (m.texture) {
+      mat.userData.textureIndex = i
+      void textureFor(path, i, m.texture).then((tex) => {
+        if (!tex) return
+        mat.map = tex
+        mat.needsUpdate = true
+      })
+    }
+    return mat
+  })
+  const clay = new MeshLambertMaterial({
+    color: themeColor('--oc-3d-model'),
+    side: DoubleSide,
+  })
+  clay.userData.clay = true
+  mats.push(clay)
+  return mats
+}
+/** Shadows are static while only the camera moves; mark this when a caster changes. */
+let shadowDirty = true
 
 const raycaster = new Raycaster()
 // The arrows on the rim are thin lines: let a click come near.
@@ -319,10 +390,8 @@ function buildDisc() {
 
   // 1. Translucent polycarbonate disc: objects below z = 0 show through as behind glass.
   const baseGeo = new RingGeometry(DISC_HOLE_RADIUS_MM, discOuter, 128)
-  discBaseMat = new MeshStandardMaterial({
+  discBaseMat = new MeshLambertMaterial({
     color: themeColor('--oc-3d-disc-face'),
-    roughness: 0.35,
-    metalness: 0.18,
     transparent: true,
     opacity: 0.38,
     side: DoubleSide,
@@ -568,7 +637,11 @@ function getOrCreateGeometry(path: string, data: DisplayMeshData): BufferGeometr
   geo = new BufferGeometry()
   geo.setAttribute('position', new Float32BufferAttribute(data.positions, 3))
   geo.setAttribute('normal', new Float32BufferAttribute(data.normals, 3))
+  if (data.uvs.length) geo.setAttribute('uv', new Float32BufferAttribute(data.uvs, 2))
   geo.setIndex(new Uint32BufferAttribute(data.indices, 1))
+  for (const g of data.groups) {
+    geo.addGroup(g.start, g.count, g.material === NO_MATERIAL ? data.materials.length : g.material)
+  }
   geo.computeBoundingSphere()
   geo.computeBoundingBox()
   geometryCache.set(path, geo)
@@ -595,65 +668,37 @@ function applyThemeColors() {
   updateZones()
 }
 
+function markShadowDirty() {
+  shadowDirty = true
+}
+
 function updateObjectMaterials() {
   for (const [id, entry] of objectMeshes) {
-    const mat = entry.mesh.material as MeshStandardMaterial
     const selected = id === props.selectedId
     // Another position's objects are only there to be kept clear of.
     const here = props.objects.find((o) => o.id === id)?.positionId === props.positionId
-    mat.transparent = !here
-    mat.opacity = here ? 1 : 0.22
-    mat.depthWrite = here
-    entry.mesh.castShadow = here
-    if (selected) {
-      mat.color.setHex(themeColor('--oc-3d-model-selected'))
-      mat.emissive.setHex(themeColor('--oc-accent'))
-      mat.emissiveIntensity = 0.18
-    } else {
-      mat.color.setHex(themeColor('--oc-3d-model-rest'))
-      mat.emissive.setHex(0)
-      mat.emissiveIntensity = 0
+    for (const mat of materialsOf(entry.mesh) as MeshLambertMaterial[]) {
+      const clay = mat.userData.clay === true
+      const baseOpacity = typeof mat.userData.baseOpacity === 'number' ? mat.userData.baseOpacity : 1
+      mat.transparent = !here || baseOpacity < 1
+      mat.opacity = here ? baseOpacity : 0.22
+      mat.depthWrite = here
+      if (clay) {
+        if (selected) {
+          mat.color.setHex(themeColor('--oc-3d-model-selected'))
+          mat.emissive.setHex(themeColor('--oc-accent'))
+          mat.emissiveIntensity = 0.18
+        } else {
+          mat.color.setHex(themeColor('--oc-3d-model-rest'))
+          mat.emissive.setHex(0)
+          mat.emissiveIntensity = 0
+        }
+      } else {
+        mat.emissive.setHex(selected ? themeColor('--oc-accent') : 0)
+        mat.emissiveIntensity = selected ? 0.18 : 0
+      }
     }
-  }
-}
-
-/**
- * Show where T puts the object at the preview tilt as a ghost beside the mesh you edit, so that
- * moving, turning and sizing the object never pass through T. Matches Rust `place_scene_object_with`:
- * scene_p = pos + L * (scale * R * p) + tr, i.e. translate(pos) * T * translate(-pos) on the mesh.
- */
-function applyMotionWrapper(entry: ObjectEntry, obj: Model) {
-  const { mesh, ghost, wrapper } = entry
-  const moving = obj.mode === 'transform' && obj.positionId === props.positionId && obj.motion.samples.length > 0
-  if (!moving) {
-    wrapper.visible = false
-    return
-  }
-  const m = sampleMotion(obj.motion.samples, props.previewT)
-  const still = m.every((v, i) => Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-6)
-  wrapper.visible = obj.visible && shown(obj.id) && !still
-  if (!wrapper.visible) return
-  ghost.position.copy(mesh.position)
-  ghost.rotation.copy(mesh.rotation)
-  ghost.scale.copy(mesh.scale)
-  matT.set(
-    m[0], m[1], m[2], m[3],
-    m[4], m[5], m[6], m[7],
-    m[8], m[9], m[10], m[11],
-    0, 0, 0, 1,
-  )
-  const p = mesh.position
-  matPos.makeTranslation(p.x, p.y, p.z)
-  matNeg.makeTranslation(-p.x, -p.y, -p.z)
-  wrapper.matrix.copy(matPos).multiply(matT).multiply(matNeg)
-  wrapper.matrixWorldNeedsUpdate = true
-}
-
-function syncMotionTransforms() {
-  for (const obj of props.objects) {
-    const entry = objectMeshes.get(obj.id)
-    if (!entry) continue
-    applyMotionWrapper(entry, obj)
+    entry.mesh.castShadow = here
   }
 }
 
@@ -666,9 +711,7 @@ function syncObjects() {
     if (!activeIds.has(id)) {
       detachGizmosFrom(entry.mesh)
       entry.mesh.removeFromParent()
-      entry.wrapper.removeFromParent()
-      ;(entry.mesh.material as MeshStandardMaterial).dispose()
-      ;(entry.ghost.material as MeshStandardMaterial).dispose()
+      disposeObjectMaterials(entry)
       objectMeshes.delete(id)
     }
   }
@@ -682,38 +725,22 @@ function syncObjects() {
       if (entry) {
         detachGizmosFrom(entry.mesh)
         entry.mesh.removeFromParent()
-        entry.wrapper.removeFromParent()
-        ;(entry.mesh.material as MeshStandardMaterial).dispose()
-        ;(entry.ghost.material as MeshStandardMaterial).dispose()
+        disposeObjectMaterials(entry)
       }
       const geo = getOrCreateGeometry(obj.path, data)
-      const mat = new MeshStandardMaterial({
-        color: themeColor('--oc-3d-model'),
-        roughness: 0.42,
-        metalness: 0.12,
-        side: DoubleSide,
-      })
-      const mesh = new Mesh(geo, mat)
+      const mats = makeObjectMaterials(obj.path, data)
+      const mesh = new Mesh(geo, mats)
       mesh.castShadow = true
-      mesh.receiveShadow = true
+      mesh.receiveShadow = false
       mesh.userData.objectId = obj.id
       // Match Rust `rot_xyz` (Rz * Ry * Rx).
       mesh.rotation.order = 'ZYX'
-      // The ghost cannot be picked or dragged: it only shows T.
-      const ghost = new Mesh(geo, tint(new MeshStandardMaterial({ roughness: 0.6, transparent: true, opacity: 0.35, depthWrite: false, side: DoubleSide }), '--oc-fg-accent'))
-      ghost.rotation.order = 'ZYX'
-      ghost.raycast = () => {}
-      const wrapper = new Group()
-      wrapper.matrixAutoUpdate = false
-      wrapper.visible = false
-      wrapper.add(ghost)
-      entry = { mesh, ghost, wrapper, path: obj.path }
+      entry = { mesh, path: obj.path }
       objectMeshes.set(obj.id, entry)
     }
-    const { wrapper, mesh } = entry
+    const { mesh } = entry
     const group = groupFor(obj.positionId)
     if (mesh.parent !== group) group.add(mesh)
-    if (wrapper.parent !== group) group.add(wrapper)
     mesh.visible = obj.visible && shown(obj.id)
     mesh.position.set(obj.positionMm[0], obj.positionMm[1], obj.positionMm[2])
     mesh.rotation.set(
@@ -723,7 +750,6 @@ function syncObjects() {
       'ZYX',
     )
     mesh.scale.set(...obj.scaleMm)
-    applyMotionWrapper(entry, obj)
   }
 
   for (const [id, g] of positionGroups) {
@@ -737,6 +763,7 @@ function syncObjects() {
   syncLamp()
   syncGizmoAttachment()
   updateDropIndicator(props.objects.find((o) => o.id === props.selectedId && o.positionId === props.positionId))
+  markShadowDirty()
 }
 
 /** The lamp and the soft oblique cone of light it casts onto the disc. */
@@ -832,7 +859,6 @@ function onGizmoDraggingChanged(control: TransformControls, dragging: boolean) {
   if (orbit) orbit.enabled = true
   if (props.selectedId) {
     emit('transform-end', props.selectedId)
-    syncMotionTransforms()
   }
   // Defer re-enabling the other controls until after the current pointerup dispatch finishes.
   queueMicrotask(() => {
@@ -908,8 +934,7 @@ function onGizmoObjectChange(control: TransformControls) {
     mesh.scale.set(...nextScale)
   }
 
-  const entry = objectMeshes.get(id)
-  if (entry) applyMotionWrapper(entry, obj)
+  markShadowDirty()
   updateDropIndicator({ ...obj, positionMm: pos, rotationDeg: rot, scaleMm: nextScale })
   emit('transform-change', { id, positionMm: pos, rotationDeg: rot, scaleMm: nextScale })
 }
@@ -1111,6 +1136,7 @@ function moveGroup() {
     pictures?.place(img.id, next)
     emit('image-transform', { id: img.id, ...next })
   }
+  markShadowDirty()
 }
 
 function syncPictureFrame() {
@@ -1690,7 +1716,7 @@ function onPointerMove(e: PointerEvent) {
   if (!obj || !entry) return
 
   entry.mesh.position.set(nx, ny, dragTargetZ)
-  applyMotionWrapper(entry, obj)
+  markShadowDirty()
   updateDropIndicator({ ...obj, positionMm: [nx, ny, dragTargetZ] })
   emit('transform-change', {
     id: dragTargetId,
@@ -1768,6 +1794,10 @@ function animate() {
   orbit?.update()
   if (renderer && scene && camera) {
     pictureFrame?.updateForCamera(camera)
+    if (shadowDirty) {
+      renderer.shadowMap.needsUpdate = true
+      shadowDirty = false
+    }
     renderer.render(scene, camera)
     axes?.render(renderer, camera)
   }
@@ -1785,8 +1815,10 @@ onMounted(() => {
     webglError.value = String(err)
     return
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  // 2x on a Retina display makes every fill-heavy preview pixel four times as costly; 1.5 stays sharp.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
   renderer.shadowMap.enabled = true
+  renderer.shadowMap.autoUpdate = false
   renderer.shadowMap.type = PCFShadowMap
 
   scene = new Scene()
@@ -1908,7 +1940,6 @@ watch(() => [props.mode, props.snap], () => {
   syncGizmoModeAndSnap()
   syncGizmoAttachment()
 })
-watch(() => props.previewT, () => syncMotionTransforms())
 watch(() => [props.objects, props.meshes, props.selectedId, props.selectedImageId, props.selectedCropId, props.isolate, props.positions, props.positionId, props.groupIds], () => syncObjects(), { deep: true })
 
 /** The selected model's or picture's id, when only it is to be shown. */
@@ -1954,10 +1985,13 @@ onBeforeUnmount(() => {
   gizmos = null
   activeGizmo = null
   orbit?.dispose()
-  for (const { mesh } of objectMeshes.values()) {
-    ;(mesh.material as MeshStandardMaterial).dispose()
+  for (const entry of objectMeshes.values()) {
+    disposeObjectMaterials(entry)
   }
   objectMeshes.clear()
+  for (const tex of loadedTextures) tex.dispose()
+  loadedTextures.length = 0
+  texturePromises.clear()
   for (const geo of geometryCache.values()) {
     geo.dispose()
   }
