@@ -7,11 +7,10 @@
 
 ## Worker 模型限制
 
-所有派发给 worker 的任务（通过 `delegate_task`）**必须且只能**使用以下两个模型之一：
+所有派发给 worker 的任务（通过 `delegate_task`）**必须且只能**使用 Codex 的 `gpt-6-luna`（简称 `luna6`，`providerInstanceId: codex`）。
 
 | 模型 | 简称 |
 | --- | --- |
-| `opencode-go/deepseek-v4.1-flash` | dpsk4.1flash |
-| `opencode-go/muse-ember-1.1` | ember1.1 |
+| Codex `gpt-6-luna` | luna6 |
 
 禁止使用其他任何模型作为 worker。
