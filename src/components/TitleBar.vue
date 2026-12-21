@@ -77,11 +77,12 @@
     </UiDialog>
 
     <div v-if="overallProgress != null" class="titlebar-progress" role="progressbar" :aria-label="t('titlebar.progress')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="Math.round(overallProgress * 100)"><i :style="{ width: `${overallProgress * 100}%` }" /></div>
+    <ContributeDialog v-if="devShare" :preset="devShare" data-tauri-drag-region="false" @close="devShare = null" />
   </header>
 </template>
 
 <script setup lang="ts">
-import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiPlus, mdiClose, mdiCloseBoxOutline, mdiContentDuplicate, mdiContentSaveOutline, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiRedo, mdiRulerSquareCompass, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
+import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiPlus, mdiClose, mdiCloseBoxOutline, mdiContentDuplicate, mdiContentSaveOutline, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiRedo, mdiRulerSquareCompass, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, isWindowMaximized, openInBrowser, windowControl } from '../api'
 import { labelOf, REPOSITORY_URL, sizeCm } from '../catalog'
@@ -94,7 +95,9 @@ import { useProcess } from '../stores/process'
 import { useStudio, type HoloCommands } from '../stores/studio'
 import { overallProgress, tasks } from '../tasks'
 import { appVersion, installUpdate, notesOpen, releaseNotes, update } from '../updater'
+import type { DiscGeometryPreset } from '../types'
 import BrandMark from './BrandMark.vue'
+import ContributeDialog from './ContributeDialog.vue'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
@@ -115,6 +118,7 @@ const notes = computed(() => (update.value ? releaseNotes(update.value, locale.v
 const confirmDelete = ref(false)
 const taskPanel = ref(false)
 const noticePanel = ref(false)
+const devShare = ref<DiscGeometryPreset | null>(null)
 const faded = ref(false)
 let fadeTimer = 0
 let closeTimer = 0
@@ -190,6 +194,18 @@ function closeTasks() {
 }
 
 const modKey = mac ? '⌘' : 'Ctrl+'
+
+/** A calibration that can be contributed in Dev without touching the burn flow. */
+function devContributePreset(): DiscGeometryPreset {
+  const local = s.preset ?? s.presets.find((p) => p.burnedAt) ?? s.presets[0]
+  if (local) return { ...local, id: 'issue-dev', color: local.color ?? '#87a8a0' }
+  return {
+    id: 'issue-dev', driveModel: 'Dev drive', mediaId: 'CMC MAG. AM3', stamperCode: 'MOCK-0001', brand: 'Debug', color: '#87a8a0',
+    media: 'dvd', totalSectors: 2295104, channelBitLengthNm: 133.3, innerRadiusMm: 24.17, outerRadiusMm: 57.88,
+    pitchLinear: 0, pitchQuadratic: 0, pitchCubic: 0, basePitchUm: 0.74, rmsResidualDeg: 0.4,
+    measuredSpanMm: [25, 57], createdAt: new Date().toISOString(),
+  }
+}
 
 let openingReport = false
 /** Opens the bug form with the scrubbed session diagnostics; the user still submits it. */
@@ -289,6 +305,7 @@ const menus = computed<Menu[]>(() => [
           { key: 'mockJob', title: 'Mock job', icon: mdiFire, disabled: !!s.job, run: () => startMockJob() },
           { key: 'mockFail', title: 'Mock job that fails', icon: mdiFire, disabled: !!s.job, run: () => startMockJob(true) },
           { key: 'mockHolo', title: 'Mock hologram burn', icon: mdiFire, disabled: !!s.job, run: () => startMockHoloBurn() },
+          { key: 'contribute', title: 'Contribute calibration…', icon: mdiShareVariantOutline, run: () => (devShare.value = devContributePreset()) },
           { key: 'pose', title: 'Disc pose…', icon: mdiTuneVariant, run: () => (poseTuner.open = true) },
           // The seen keys must match ThanksPrompt's seenKey.
           { key: 'thanksReset', title: 'Reset thanks prompt', icon: mdiFlowerOutline, run: () => {

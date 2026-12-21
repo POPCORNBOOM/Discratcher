@@ -25,42 +25,91 @@
 
       <div v-if="syncing && !index.length" class="small muted">{{ t('models.syncing') }}</div>
 
-      <section v-for="g in groups" :key="g.key" class="group">
+      <section v-for="g in sections" :key="g.key" class="group">
         <div class="small muted">{{ g.title }}</div>
         <div class="stage-list">
-          <div
-            v-for="r in g.rows"
-            :key="r.id"
-            class="stage-row"
-            :data-flip="r.id"
-            :class="{ current: inUse(r) }"
-            :role="r.preset ? 'button' : undefined"
-            :tabindex="r.preset ? 0 : undefined"
-            :aria-pressed="r.preset ? inUse(r) : undefined"
-            @click="r.preset && use(r)"
-            @keydown.enter.self="r.preset && use(r)"
-            @pointerenter="s.discPreview = r.look"
-            @pointerleave="s.discPreview = null"
-          >
-            <span class="lead disc-thumb" :style="{ '--dye': dyeOf(r.look) }" aria-hidden="true">
-              <span class="state" :class="r.state" :data-tooltip="stateLabel[r.state]"><UiIcon :path="stateIcon[r.state]" /></span>
-            </span>
-            <div class="lines">
-              <div v-if="r.look.stamperCode" class="ellipsis" :data-tooltip="r.look.stamperCode" data-tooltip-overflow>{{ r.look.stamperCode }}</div>
-              <div v-else class="muted">{{ t('models.noCode') }}</div>
-              <div class="meta badges">
-                <span v-if="r.look.mediaId" class="selectable"><UiIcon :path="mdiIdentifier" :size="12" /><span class="text" :data-tooltip="r.look.mediaId" data-tooltip-overflow>{{ r.look.mediaId }}</span></span>
-                <span v-if="r.brand"><UiIcon :path="mdiTagOutline" :size="12" /><span class="text" :data-tooltip="r.brand" data-tooltip-overflow>{{ r.brand }}</span></span>
-                <span><UiIcon :path="mdiDiameterVariant" :size="12" /><span class="text">{{ sizeLabel(r.size) }}</span></span>
-                <span v-if="r.corrected" class="corrected" :data-tooltip="t('models.correctedTip')"><UiIcon :path="mdiAngleAcute" :size="12" /><span class="text">{{ t('models.corrected') }}</span></span>
-                <span v-if="r.contributor" :data-tooltip="t('models.by', { name: r.contributor })"><UiIcon :path="mdiAccountOutline" :size="12" /><span class="text">{{ r.contributor }}</span></span>
-                <span v-else-if="r.preset" class="said" :class="r.state"><UiIcon :path="stateIcon[r.state]" :size="12" /><span class="text">{{ stateLabel[r.state] }}</span></span>
+          <template v-for="grp in g.groups" :key="grp.key">
+            <div class="model-group" :class="{ grouped: grp.rows.length > 1, open: isExpanded(grp.key) }">
+              <div
+                v-if="grp.rows.length > 1"
+                class="stage-row summary"
+                :class="{ current: inUse(groupHead(grp)) }"
+                role="button"
+                tabindex="0"
+                :aria-expanded="isExpanded(grp.key)"
+                @click="toggleGroup(grp.key)"
+                @keydown.enter.self="toggleGroup(grp.key)"
+                @pointerenter="previewOn(groupHead(grp).look)"
+                @pointerleave="previewOff"
+              >
+                <span class="lead disc-cycle" aria-hidden="true">
+                  <span
+                    v-for="d in cycleDiscs(grp)"
+                    :key="d.row.id"
+                    class="cycle-disc disc-thumb"
+                    :class="{ on: d.on }"
+                    :style="{ '--dye': dyeOf(d.row.look) }"
+                  />
+                  <span class="state" :class="groupHead(grp).state" :data-tooltip="stateLabel[groupHead(grp).state]"><UiIcon :path="stateIcon[groupHead(grp).state]" /></span>
+                </span>
+                <div class="lines">
+                  <div v-if="groupHead(grp).look.stamperCode" class="ellipsis" :data-tooltip="groupHead(grp).look.stamperCode" data-tooltip-overflow>{{ groupHead(grp).look.stamperCode }}</div>
+                  <div v-else class="muted">{{ t('models.noCode') }}</div>
+                  <div class="meta badges">
+                    <span :data-tooltip="t('models.groupTip', { n: grp.rows.length })"><UiIcon :path="mdiRulerSquareCompass" :size="12" /><span class="text">{{ t('models.groupCalibrations', { n: grp.rows.length }) }}</span></span>
+                    <span><UiIcon :path="mdiAccountOutline" :size="12" /><span class="text">{{ t('models.groupCalibrators', { n: calibratorCount(grp) }) }}</span></span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="group-toggle"
+                  :aria-expanded="isExpanded(grp.key)"
+                  :aria-label="t('models.groupToggle', { n: grp.rows.length })"
+                  :data-tooltip="t('models.groupTip', { n: grp.rows.length })"
+                  @click.stop="toggleGroup(grp.key)"
+                >
+                  <UiIcon :path="mdiChevronRight" :class="{ on: isExpanded(grp.key) }" />
+                </button>
+              </div>
+              <div class="fold" :class="{ open: grp.rows.length === 1 || isExpanded(grp.key) }" :inert="grp.rows.length > 1 && !isExpanded(grp.key)">
+                <div class="fold-inner">
+                  <div
+                    v-for="r in grp.rows"
+                    :key="r.id"
+                    class="stage-row"
+                    :class="{ current: inUse(r) }"
+                    :data-flip="grp.rows.length === 1 || isExpanded(grp.key) ? r.id : undefined"
+                    :role="r.preset ? 'button' : undefined"
+                    :tabindex="r.preset ? 0 : undefined"
+                    :aria-pressed="r.preset ? inUse(r) : undefined"
+                    @click="r.preset && use(r)"
+                    @keydown.enter.self="r.preset && use(r)"
+                    @pointerenter="previewOn(r.look)"
+                    @pointerleave="previewOff"
+                  >
+                    <span class="lead disc-thumb" :style="{ '--dye': dyeOf(r.look) }" aria-hidden="true">
+                      <span class="state" :class="r.state" :data-tooltip="stateLabel[r.state]"><UiIcon :path="stateIcon[r.state]" /></span>
+                    </span>
+                    <div class="lines">
+                      <div v-if="r.look.stamperCode" class="ellipsis" :data-tooltip="r.look.stamperCode" data-tooltip-overflow>{{ r.look.stamperCode }}</div>
+                      <div v-else class="muted">{{ t('models.noCode') }}</div>
+                      <div class="meta badges">
+                        <span v-if="r.look.mediaId" class="selectable"><UiIcon :path="mdiIdentifier" :size="12" /><span class="text" :data-tooltip="r.look.mediaId" data-tooltip-overflow>{{ r.look.mediaId }}</span></span>
+                        <span v-if="r.brand"><UiIcon :path="mdiTagOutline" :size="12" /><span class="text" :data-tooltip="r.brand" data-tooltip-overflow>{{ r.brand }}</span></span>
+                        <span><UiIcon :path="mdiDiameterVariant" :size="12" /><span class="text">{{ sizeLabel(r.size) }}</span></span>
+                        <span v-if="r.corrected" class="corrected" :data-tooltip="t('models.correctedTip')"><UiIcon :path="mdiAngleAcute" :size="12" /><span class="text">{{ t('models.corrected') }}</span></span>
+                        <span v-if="r.contributor" :data-tooltip="t('models.by', { name: r.contributor })"><UiIcon :path="mdiAccountOutline" :size="12" /><span class="text">{{ r.contributor }}</span></span>
+                        <span v-else-if="r.preset" class="said" :class="r.state"><UiIcon :path="stateIcon[r.state]" :size="12" /><span class="text">{{ stateLabel[r.state] }}</span></span>
+                      </div>
+                    </div>
+                    <span v-if="r.rating" class="rating small" :data-tooltip="t('models.rated', { n: r.rating.count })"><UiIcon :path="mdiStar" />{{ r.rating.average.toFixed(1) }}</span>
+                    <UiMenuButton v-if="r.preset" :icon="mdiDotsHorizontal" :label="t('models.more')" :actions="menuOf(r)" />
+                    <UiButton v-else icon-only variant="solid" :icon="mdiDownload" :aria-label="t('models.download')" :busy="saving === r.id" :disabled="!!saving" @click="use(r)" />
+                  </div>
+                </div>
               </div>
             </div>
-            <span v-if="r.rating" class="rating small" :data-tooltip="t('models.rated', { n: r.rating.count })"><UiIcon :path="mdiStar" />{{ r.rating.average.toFixed(1) }}</span>
-            <UiMenuButton v-if="r.preset" :icon="mdiDotsHorizontal" :label="t('models.more')" :actions="menuOf(r)" />
-            <UiButton v-if="!r.preset" icon-only variant="solid" :icon="mdiDownload" :aria-label="t('models.download')" :busy="saving === r.id" :disabled="!!saving" @click="use(r)" />
-          </div>
+          </template>
         </div>
       </section>
 
@@ -88,7 +137,7 @@
       <DiscLabelFields v-model:code="editCode" v-model:brand="editBrand" v-model:color="editColor" @submit="saveEdit" />
       <template #actions>
         <UiButton variant="ghost" @click="editTarget = null">{{ t('common.cancel') }}</UiButton>
-        <UiButton variant="solid" @click="saveEdit">{{ t('models.save') }}</UiButton>
+        <UiButton variant="solid" :disabled="!isValidDiscCode(editCode.trim())" @click="saveEdit">{{ t('models.save') }}</UiButton>
       </template>
     </UiDialog>
     <UiDialog v-if="deleteTarget" :title="t('presets.deleteTitle')" @close="deleteTarget = null">
@@ -102,10 +151,10 @@
 </template>
 
 <script setup lang="ts">
-import { mdiAccountOutline, mdiAlertOutline, mdiAngleAcute, mdiCheckCircleOutline, mdiDotsHorizontal, mdiCloudOutline, mdiDiameterVariant, mdiDiscPlayer, mdiDownload, mdiExportVariant, mdiFileImportOutline, mdiHarddisk, mdiIdentifier, mdiInformationOutline, mdiOpenInNew, mdiPencilOutline, mdiRefresh, mdiShareVariantOutline, mdiStar, mdiTagOutline, mdiTrashCanOutline } from '@mdi/js'
-import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { mdiAccountOutline, mdiAlertOutline, mdiAngleAcute, mdiCheckCircleOutline, mdiChevronRight, mdiDotsHorizontal, mdiCloudOutline, mdiDiameterVariant, mdiDiscPlayer, mdiDownload, mdiExportVariant, mdiFileImportOutline, mdiHarddisk, mdiIdentifier, mdiInformationOutline, mdiOpenInNew, mdiPencilOutline, mdiRefresh, mdiRulerSquareCompass, mdiShareVariantOutline, mdiStar, mdiTagOutline, mdiTrashCanOutline } from '@mdi/js'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { call, loadIndex, loadPreset, openInBrowser, pickDataPath } from '../api'
-import { byRating, issueOf, issueUrl, labelOf, matches, mediaOf, sharedAs, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
+import { byRating, issueOf, issueUrl, isValidDiscCode, labelOf, matches, mediaOf, normalizeCode, sanitizeDiscCode, sharedAs, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
 import ContributeDialog from '../components/ContributeDialog.vue'
 import DiscLabelFields from '../components/DiscLabelFields.vue'
 import ImportPresetDialog from '../components/ImportPresetDialog.vue'
@@ -249,12 +298,98 @@ const split = computed(() => {
   }
 })
 const rows = computed(() => [...split.value.local, ...split.value.remote])
-const groups = computed(() =>
+
+interface RowGroup {
+  key: string
+  rows: Row[]
+}
+
+/** Rows stay sorted; several calibrations of one printed ring code fold into one entry. */
+function groupRows(section: string, list: Row[]): RowGroup[] {
+  const groups: RowGroup[] = []
+  const seen = new Map<string, RowGroup>()
+  for (const r of list) {
+    const code = normalizeCode(r.look.stamperCode ?? '')
+    const key = `${section}:${code || r.id}`
+    const hit = seen.get(key)
+    if (hit) hit.rows.push(r)
+    else {
+      const group = { key, rows: [r] }
+      seen.set(key, group)
+      groups.push(group)
+    }
+  }
+  return groups
+}
+
+const sections = computed(() =>
   [
-    { key: 'local', title: t('models.mine'), rows: split.value.local },
-    { key: 'remote', title: t('models.online'), rows: split.value.remote },
-  ].filter((g) => g.rows.length),
+    { key: 'local', title: t('models.mine'), groups: groupRows('local', split.value.local) },
+    { key: 'online', title: t('models.online'), groups: groupRows('online', split.value.remote) },
+  ].filter((g) => g.groups.length),
 )
+
+const expanded = ref<ReadonlySet<string>>(new Set())
+const isExpanded = (key: string) => expanded.value.has(key)
+function toggleGroup(key: string) {
+  const next = new Set(expanded.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expanded.value = next
+}
+
+/** Moving between rows must not blink back to the selected preset in between. */
+let previewTimer = 0
+function previewOn(look: PresetLook) {
+  clearTimeout(previewTimer)
+  s.discPreview = look
+}
+function previewOff() {
+  clearTimeout(previewTimer)
+  previewTimer = window.setTimeout(() => {
+    if (!s.discPreview || s.view === 'models') s.discPreview = null
+  }, 90)
+}
+
+/** The group's face is the calibration in use, or the best ranked one. */
+function groupHead(g: RowGroup): Row {
+  return g.rows.find(inUse) ?? g.rows[0]
+}
+
+/** How many different people calibrated this ring code; local calibrations count as one. */
+function calibratorCount(g: RowGroup): number {
+  return new Set(g.rows.map((r) => r.contributor.trim().toLowerCase() || 'self')).size
+}
+
+/** Collapsed discs cross-fade through the group on their own; reduced motion shows the head. */
+const CAROUSEL_MS = 3000
+const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const carouselTick = ref(0)
+let carouselTimer = 0
+onMounted(() => {
+  if (!reducedMotion) {
+    carouselTimer = window.setInterval(() => {
+      if (s.view === 'models' && document.visibilityState !== 'hidden') carouselTick.value++
+    }, CAROUSEL_MS)
+  }
+})
+onBeforeUnmount(() => {
+  clearInterval(carouselTimer)
+  clearTimeout(previewTimer)
+})
+
+function cyclePhase(key: string) {
+  let h = 0
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0
+  return h % 7
+}
+
+function cycleDiscs(g: RowGroup): { row: Row; on: boolean }[] {
+  const n = g.rows.length
+  if (n <= 1) return [{ row: g.rows[0], on: true }]
+  const active = reducedMotion ? 0 : (carouselTick.value + cyclePhase(g.key)) % n
+  return g.rows.map((row, i) => ({ row, on: i === active }))
+}
 
 /** A retried sync reports how it went; the automatic one on entry stays quiet. */
 async function sync(announce = false) {
@@ -361,7 +496,7 @@ function viewShared(entry: CatalogEntry) {
  */
 function startEdit(preset: DiscGeometryPreset) {
   editTarget.value = preset
-  editCode.value = preset.stamperCode
+  editCode.value = sanitizeDiscCode(preset.stamperCode)
   editBrand.value = preset.brand ?? ''
   editColor.value = preset.color ?? ''
 }
@@ -394,7 +529,7 @@ async function remove() {
 
 function calibrate() {
   // The media ID filled in for searching is not the disc's code; many stampers share it.
-  s.pendingCode = query.value === s.drive?.mediaId ? '' : query.value
+  s.pendingCode = query.value === s.drive?.mediaId ? '' : sanitizeDiscCode(query.value)
   s.view = 'calibrate'
 }
 </script>
@@ -404,6 +539,35 @@ input { width: 100%; min-width: 0; height: var(--oc-size-md); padding: 0 var(--o
 input:focus-visible { box-shadow: var(--oc-focus-ring); }
 input::placeholder { color: var(--oc-fg-muted); }
 .group { display: flex; flex-direction: column; gap: var(--oc-space-xs); }
+/* A printed ring code's calibrations fold under one summary row as one card; no clipping so
+   rings, focus outlines and rounded corners stay whole. */
+.model-group { display: flex; flex-direction: column; min-width: 0; }
+.model-group.grouped { border-radius: var(--oc-radius-control); box-shadow: var(--oc-glass-edge); }
+.model-group.grouped .stage-row { border-radius: 0; box-shadow: inset 0 0 0 1px var(--row-ring); }
+.model-group.grouped .stage-row:focus-visible { box-shadow: inset 0 0 0 2px var(--oc-accent); }
+.model-group.grouped > .summary { border-radius: var(--oc-radius-control); transition: border-radius 320ms var(--oc-ease); }
+.model-group.grouped.open > .summary { border-radius: var(--oc-radius-control) var(--oc-radius-control) 0 0; }
+.model-group.grouped .fold-inner > .stage-row:last-child { border-radius: 0 0 var(--oc-radius-control) var(--oc-radius-control); }
+.fold { display: grid; grid-template-rows: 0fr; opacity: 0; visibility: hidden; transition: grid-template-rows 320ms var(--oc-ease), opacity 240ms var(--oc-ease), visibility 0s linear 320ms; }
+.fold.open { grid-template-rows: 1fr; opacity: 1; visibility: visible; transition: grid-template-rows 320ms var(--oc-ease), opacity 240ms var(--oc-ease), visibility 0s; }
+.model-group:not(.grouped) .fold { transition: none; }
+.fold-inner { min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.model-group.grouped .fold-inner > .stage-row { position: relative; }
+.model-group.grouped .fold-inner > .stage-row::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: var(--oc-border-default); pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .fold, .model-group.grouped > .summary { transition: none; }
+}
+.group-toggle { flex: none; width: var(--oc-size-md); height: var(--oc-size-md); display: grid; place-items: center; border: 0; padding: 0; border-radius: var(--oc-radius-control); background-color: var(--oc-btn-soft); box-shadow: var(--oc-btn-soft-edge); color: var(--oc-fg-muted); transition: background-color var(--oc-duration-quick) var(--oc-ease), color var(--oc-duration-quick) var(--oc-ease); }
+.group-toggle:hover, .group-toggle:focus-visible { color: var(--oc-fg-default); background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
+.group-toggle svg { transition: transform var(--oc-duration-quick) var(--oc-ease); }
+.group-toggle svg.on { transform: rotate(90deg); }
+.stage-row > .lead.disc-cycle { background: none; }
+.cycle-disc { position: absolute; inset: 0; opacity: 0; transition: opacity 700ms var(--oc-ease); }
+.cycle-disc.on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .cycle-disc { transition: none; }
+}
+.disc-cycle .state { z-index: 2; }
 /* A small disc for each row; its badge says how far the calibration has come. */
 .state { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--oc-bg-surface); color: var(--oc-fg-muted); }
 .state svg { width: 12px; height: 12px; }
