@@ -358,6 +358,7 @@ function burn() {
   const preset = snap.preset
   const name = jobName()
   p.openBurn({ title: () => t('carve.burnTitle'), note: () => t('carve.burnNote', { name }), fileName: 'carved.iso', prepareLabel: () => t('carve.compose'), prepare: (path, ctx) => compose(path, ctx, snap),
+    mid: preset.mediaId,
     rateIssue: issueOf(preset.id) ?? undefined,
     shareable: preset.id.startsWith('user-') ? preset : undefined,
     onBurned: () => s.markBurned(preset),

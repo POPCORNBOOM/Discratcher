@@ -8,7 +8,8 @@
     shape-rendering="crispEdges"
     aria-hidden="true"
   >
-    <path :d="mark.path" />
+    <path class="frame" :d="mark.frame" />
+    <path class="data" :d="mark.path" />
   </svg>
 </template>
 
@@ -23,12 +24,15 @@ const mark = computed(() => encodeVersion(props.version))
 <style scoped>
 .version-mark {
   flex: none;
-  padding: 3px;
-  box-sizing: content-box;
   color: currentColor;
-  opacity: 0.2;
+  vertical-align: middle;
 }
-.version-mark path {
+.version-mark .frame {
   fill: currentColor;
+  opacity: 0.18;
+}
+.version-mark .data {
+  fill: currentColor;
+  opacity: 0.26;
 }
 </style>

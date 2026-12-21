@@ -35,7 +35,7 @@
         </section>
       </div>
 
-      <UiButton v-if="update" class="update" variant="ghost" :icon="mdiArrowUpCircleOutline" :disabled="p.status === 'running'" data-tauri-drag-region="false" @click="notesOpen = true">{{ t('update.available', { version: update.version }) }}</UiButton>
+      <UiButton v-if="update" class="update" variant="ghost" :icon="mdiArrowUpCircleOutline" :disabled="p.status === 'running'" data-tauri-drag-region="false" @click="notesOpen = true"><span class="with-mark">{{ t('update.available', { version: update.version }) }}<VersionMark :version="update.version" /></span></UiButton>
 
       <div class="preset" data-tauri-drag-region="false">
         <UiSelect class="picker" filterable :label="t('presets.label')" :placeholder="t('presets.none')" :model-value="s.preset?.id ?? ''" :options="presetOptions" :disabled="!!s.job" @update:model-value="s.presetId = $event" @preview="preview" />
@@ -64,6 +64,7 @@
     </UiDialog>
 
     <UiDialog v-if="notesOpen && update" :title="t('update.available', { version: update.version })" data-tauri-drag-region="false" @close="notesOpen = false">
+      <template #title><span class="with-mark">{{ t('update.available', { version: update.version }) }}<VersionMark :version="update.version" /></span></template>
       <div class="notes selectable">
         <template v-if="notes.length">
           <p v-for="(n, i) in notes" :key="i" :class="{ bullet: n.bullet }">{{ n.text }}</p>
@@ -86,7 +87,7 @@ import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiPlus, mdiClose, mdiCloseBoxOu
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, isWindowMaximized, openInBrowser, windowControl } from '../api'
 import { labelOf, REPOSITORY_URL, sizeCm } from '../catalog'
-import { startMockHoloBurn, startMockJob } from '../devJobs'
+import { startMockHoloBurn, startMockJob, startMockMidCheck } from '../devJobs'
 import { openDiagnosticsReport } from '../diag'
 import { poseTuner } from '../discPose'
 import { locale, t } from '../i18n'
@@ -305,6 +306,7 @@ const menus = computed<Menu[]>(() => [
           { key: 'mockJob', title: 'Mock job', icon: mdiFire, disabled: !!s.job, run: () => startMockJob() },
           { key: 'mockFail', title: 'Mock job that fails', icon: mdiFire, disabled: !!s.job, run: () => startMockJob(true) },
           { key: 'mockHolo', title: 'Mock hologram burn', icon: mdiFire, disabled: !!s.job, run: () => startMockHoloBurn() },
+          { key: 'mockMid', title: 'Mock MID mismatch', icon: mdiFire, disabled: !!s.job, run: () => startMockMidCheck() },
           { key: 'contribute', title: 'Contribute calibration…', icon: mdiShareVariantOutline, run: () => (devShare.value = devContributePreset()) },
           { key: 'pose', title: 'Disc pose…', icon: mdiTuneVariant, run: () => (poseTuner.open = true) },
           // The seen keys must match ThanksPrompt's seenKey.
@@ -340,6 +342,7 @@ onBeforeUnmount(() => {
 /* Room for the window buttons macOS draws, placed at the bar's middle (tauri.macos.conf.json). */
 .titlebar.mac { padding: 0 var(--oc-space-md) 0 78px; }
 .notes { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--oc-space-xs); line-height: 1.6; }
+.with-mark { display: inline-flex; align-items: center; gap: var(--oc-space-2xs); }
 .notes p { margin: 0; }
 .notes .bullet { position: relative; padding-left: var(--oc-space-md); }
 .notes .bullet::before { content: ''; position: absolute; left: 4px; top: 0.75em; width: 4px; height: 4px; border-radius: 50%; background: var(--oc-fg-muted); }

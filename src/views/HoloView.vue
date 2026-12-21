@@ -2492,6 +2492,7 @@ function burnDesign() {
     picture: designPicture(),
     prepare: build,
     // A design burned with a calibration proves it as well as a carved picture does.
+    mid: preset.mediaId,
     rateIssue: issueOf(preset.id) ?? undefined,
     shareable: preset.id.startsWith('user-') ? preset : undefined,
     onBurned: () => s.markBurned(preset),
