@@ -23,7 +23,8 @@
         <ProcessView v-if="s.view === 'process'" />
       </main>
       <DiscPosePanel v-if="poseTuner.open" />
-      <ThanksPrompt />
+      <ThanksPrompt ref="thanks" />
+      <StarPrompt v-if="!thanks?.up" />
     </div>
   </div>
 </template>
@@ -34,8 +35,10 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { call } from './api'
 import { REFERENCE_DVD_BIT_NM } from './holo/constants'
 import { say, t } from './i18n'
+import { designerWanted, listenForAssistant } from './mcp'
 import DiscStage from './components/DiscStage.vue'
 import TitleBar from './components/TitleBar.vue'
+import StarPrompt from './components/StarPrompt.vue'
 import ThanksPrompt from './components/ThanksPrompt.vue'
 import { poseTuner } from './discPose'
 import UiIcon from './components/UiIcon.vue'
@@ -62,6 +65,7 @@ const DISC_POLL_MS = 10000
 
 const s = useStudio()
 const process = useProcess()
+const thanks = ref<InstanceType<typeof ThanksPrompt> | null>(null)
 const holoVisited = ref(s.view === 'holo')
 watch(
   () => s.view,
@@ -69,6 +73,8 @@ watch(
     if (v === 'holo') holoVisited.value = true
   },
 )
+// An AI assistant can ask for the designer before the user has been there.
+watch(designerWanted, (wanted) => (holoVisited.value ||= wanted))
 // The hologram designer's codebook takes seconds to work out for each disc: done now, in the
 // background, the first preview has it ready.
 watch(
@@ -96,6 +102,7 @@ onMounted(async () => {
   await s.refreshPresets()
   await s.refreshDrives(true)
   process.listen()
+  listenForAssistant()
   void startUpdater()
   const tick = async () => {
     if (!s.job) await s.refreshDrives()

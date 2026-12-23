@@ -2,6 +2,8 @@
 //! through events, so the window stays live.
 
 mod community;
+mod depth_model;
+mod mcp;
 
 use disc_core::artwork::{self, ArtworkAnalysis, Composition, Picture};
 use disc_core::composition;
@@ -735,6 +737,12 @@ async fn holo_data_area(data: disc_core::holo::data_area::DataArea, preset: Disc
     .await
 }
 
+/// Whether a scene reads as one: a change an assistant makes is tried here before it is shown.
+#[tauri::command]
+fn scene_check(scene: disc_core::holo::model3d::Scene) {
+    drop(scene);
+}
+
 /// The solved scene's weights, for the page to draw on the graphics card.
 #[tauri::command]
 async fn holo_scene_weights(
@@ -930,11 +938,22 @@ async fn design_template_delete(app: AppHandle, name: String) -> Result<(), Stri
     blocking(move || disc_core::holo::project::delete_template(&root, &name)).await
 }
 
+/// A picture data URL's bytes and file extension.
+fn picture_of(data_url: &str) -> Result<(Vec<u8>, &'static str), String> {
+    use base64::Engine;
+    let (b64, ext) = [("data:image/png;base64,", "png"), ("data:image/jpeg;base64,", "jpg")]
+        .iter()
+        .find_map(|(head, ext)| Some((data_url.strip_prefix(head)?, *ext)))
+        .ok_or("图片数据无效")?;
+    Ok((base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?, ext))
+}
+
 /// A PNG data URL's bytes.
 fn png_of(data_url: &str) -> Result<Vec<u8>, String> {
-    use base64::Engine;
-    let b64 = data_url.strip_prefix("data:image/png;base64,").ok_or("缩略图无效")?;
-    base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())
+    match picture_of(data_url)? {
+        (bytes, "png") => Ok(bytes),
+        _ => Err("图片数据无效".into()),
+    }
 }
 
 /// Keep a saved design's thumbnails, PNG data URLs, in its folder: as designed, and as seen when solved.
@@ -976,29 +995,115 @@ async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
     .await
 }
 
-/// Keep the picture drawn from a text, a PNG data URL, where the design takes it from: named by
-/// what it shows, so each text has its own. Saving the design copies it into its folder. Ones
-/// not drawn for a month are cleared away.
+/// A folder for pictures made here that a design takes until it is saved, which copies them into
+/// its own. Ones not made or asked for again in a month are cleared away.
+pub(crate) fn kept_dir(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+    let dir = cache_root(app)?.join(name);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if old.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    Ok(dir)
+}
+
+/// Keep a picture made on the page, a PNG or JPEG data URL, in the kept folder `folder`: named by
+/// what it shows, so each has its own.
+fn keep_picture(app: &AppHandle, folder: &str, stem: &str, data_url: &str) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
+    let (bytes, ext) = picture_of(data_url)?;
+    let mut name = std::hash::DefaultHasher::new();
+    bytes.hash(&mut name);
+    let at = kept_dir(app, folder)?.join(format!("{stem}-{:016x}.{ext}", name.finish()));
+    std::fs::write(&at, bytes).map_err(|e| e.to_string())?;
+    Ok(at.to_string_lossy().into_owned())
+}
+
+/// Keep the picture drawn from a text where the design takes it from.
 #[tauri::command]
 async fn text_picture_save(app: AppHandle, png: String) -> Result<String, String> {
-    use std::hash::{Hash, Hasher};
-    const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
-    let dir = cache_root(&app)?.join("text");
+    blocking(move || keep_picture(&app, "text", "text", &png)).await
+}
+
+/// Keep a frame taken from a video where the design takes it from.
+#[tauri::command]
+async fn frame_save(app: AppHandle, picture: String) -> Result<String, String> {
+    blocking(move || keep_picture(&app, "frames", "video", &picture)).await
+}
+
+/// A video is read whole into the page, which plays it to take frames from.
+const MAX_VIDEO: u64 = 1 << 30;
+
+#[tauri::command]
+async fn read_video(path: String) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if old.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
-                let _ = std::fs::remove_file(old.path());
-            }
+        let bytes = std::fs::metadata(&path).map_err(|e| format!("无法读取文件：{e}"))?.len();
+        if bytes > MAX_VIDEO {
+            return Err("视频超过 1 GB，请先截取需要的片段".into());
         }
-        let png = png_of(&png)?;
-        let mut name = std::hash::DefaultHasher::new();
-        png.hash(&mut name);
-        let at = dir.join(format!("text-{:016x}.png", name.finish()));
-        std::fs::write(&at, png).map_err(|e| e.to_string())?;
-        Ok(at.to_string_lossy().into_owned())
+        std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("无法读取文件：{e}"))
     })
     .await
+}
+
+/// A picture of the design, no longer than `edge`, as a data URL: sharper than its thumbnail, for
+/// a large render.
+#[tauri::command]
+async fn picture_url(image_path: String, edge: u32) -> Result<String, String> {
+    blocking(move || {
+        use base64::Engine;
+        let (bytes, ext) = disc_core::depth::encode(disc_core::depth::open(Path::new(&image_path), edge.clamp(16, 8192))?)?;
+        let kind = if ext == "jpg" { "jpeg" } else { ext };
+        Ok(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    })
+    .await
+}
+
+/// Write a rendered picture, a PNG data URL, to the file the user picked.
+#[tauri::command]
+async fn render_save(path: String, png: String) -> Result<(), String> {
+    blocking(move || std::fs::write(&path, png_of(&png)?).map_err(|e| e.to_string())).await
+}
+
+/// A new folder for a render's frames, inside `parent` or, without one, among the app's working
+/// files. An earlier one of the same name is left as it is.
+#[tauri::command]
+async fn render_folder(app: AppHandle, parent: Option<String>, name: String) -> Result<String, String> {
+    blocking(move || {
+        let root = match parent {
+            Some(p) => PathBuf::from(p),
+            None => cache_root(&app)?.join("renders"),
+        };
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        fresh_folder(&root, &name).map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+fn fresh_folder(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let plain: String = name.trim().chars().map(|c| if r#"/\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
+    let plain = if plain.trim_matches('.').is_empty() { "render".to_string() } else { plain };
+    for n in 1..10_000 {
+        let dir = root.join(if n == 1 { plain.clone() } else { format!("{plain} {n}") });
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("无法新建文件夹".into())
+}
+
+#[cfg(test)]
+#[test]
+fn a_render_never_lands_in_an_earlier_ones_folder() {
+    let root = std::env::temp_dir().join(format!("discratcher-renders-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let made: Vec<_> = ["a/b", "a/b", "..", "a/b"].iter().map(|n| fresh_folder(&root, n).unwrap().strip_prefix(&root).unwrap().to_string_lossy().into_owned()).collect();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(made, ["a_b", "a_b 2", "render", "a_b 3"]);
 }
 
 /// A development aid: write a PNG data URL into the app's cache and say where.
@@ -1080,6 +1185,12 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Studio::default())
+        .manage(depth_model::Seen::default())
+        .manage(mcp::Mcp::default())
+        .setup(|app| {
+            mcp::start_if_enabled(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             list_optical_drives,
             get_presets,
@@ -1106,6 +1217,7 @@ pub fn run() {
             build_carved_iso,
             burn_iso_to_drive,
             holo_load_mesh,
+            scene_check,
             holo_scene_weights,
             holo_prepare,
             holo_response_tables,
@@ -1125,6 +1237,18 @@ pub fn run() {
             dev_image_save,
             thanks_kit,
             text_picture_save,
+            frame_save,
+            read_video,
+            picture_url,
+            render_save,
+            render_folder,
+            depth_model::depth_model,
+            depth_model::depth_model_install,
+            depth_model::depth_model_remove,
+            depth_model::relief_frames,
+            mcp::mcp_state,
+            mcp::mcp_enable,
+            mcp::mcp_reply,
             community::community_index,
             community::community_thumb,
             community::community_template_download,
