@@ -611,13 +611,14 @@ pub fn analyze(path: &Path) -> Result<ArtworkAnalysis, String> {
         max_run = max_run.max(run);
     }
     let dark_ratio = dark as f64 / (width as u64 * height as u64).max(1) as f64;
+    let encode = |kind: &str, bytes: &[u8]| format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
     // Only ever smaller: a small picture kept as it is, so pixel art is not smeared by the scaling.
     // Large enough for a picture bent round the whole disc to stay sharp in the 3D view.
-    let thumb = if width.max(height) > 1024 { img.thumbnail(1024, 1024) } else { img }.to_rgba8();
-    let mut buf = Vec::new();
-    thumb
-        .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+    let small = width.max(height) <= 1024;
+    let thumbnail = match small.then(|| plain_jpeg(path)).flatten() {
+        Some(bytes) => encode("jpeg", &bytes),
+        None => encode("png", &png_thumbnail(img, small)?),
+    };
     Ok(ArtworkAnalysis {
         width,
         height,
@@ -625,13 +626,54 @@ pub fn analyze(path: &Path) -> Result<ArtworkAnalysis, String> {
         suggest_invert: dark_ratio > INVERT_SUGGEST_RATIO,
         has_alpha,
         max_black_run_px: max_run,
-        thumbnail: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&buf)),
+        thumbnail,
     })
+}
+
+/// The file itself, when it is a JPEG the page shows just as it is read here: as a PNG it would be
+/// several times the size, which adds up over an animation's frames. One with a turn or a colour
+/// profile of its own is not, for a browser follows them.
+fn plain_jpeg(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let has = |mark: &[u8]| bytes.windows(mark.len()).any(|w| w == mark);
+    (bytes.starts_with(&[0xff, 0xd8, 0xff]) && !has(b"Exif\0") && !has(b"ICC_PROFILE") && !has(b"Adobe\0")).then_some(bytes)
+}
+
+fn png_thumbnail(img: image::DynamicImage, small: bool) -> Result<Vec<u8>, String> {
+    let thumb = if small { img } else { img.thumbnail(1024, 1024) }.to_rgba8();
+    let mut buf = Vec::new();
+    thumb
+        .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(buf)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// An animation's frames are JPEGs: sent as they are. Anything a browser would turn or recolour is not.
+    #[test]
+    fn a_small_plain_jpeg_is_its_own_thumbnail() {
+        let dir = std::env::temp_dir().join(format!("discratcher-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, w: u32| {
+            let p = dir.join(name);
+            image::RgbImage::from_fn(w, 40, |x, _| image::Rgb([x as u8; 3])).save(&p).unwrap();
+            p
+        };
+        let kind = |p: &Path| analyze(p).unwrap().thumbnail.split(';').next().unwrap().to_string();
+        let plain = save("a.jpg", 60);
+        assert_eq!(kind(&plain), "data:image/jpeg");
+        assert_eq!(kind(&save("wide.jpg", 1100)), "data:image/png");
+        // The same with an orientation block after the start mark.
+        let mut turned = std::fs::read(&plain).unwrap();
+        turned.splice(2..2, [&[0xff, 0xe1, 0, 8][..], b"Exif\0\0"].concat());
+        let p = dir.join("turned.jpg");
+        std::fs::write(&p, turned).unwrap();
+        assert_eq!(kind(&p), "data:image/png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn write_png(dir: &Path, name: &str, w: u32, h: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> std::path::PathBuf {
         let p = dir.join(name);

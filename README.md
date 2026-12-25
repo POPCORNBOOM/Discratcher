@@ -101,9 +101,9 @@ With more than one drive attached, a drive picker appears on the page, and your 
 
 ## Let an AI assistant help design (MCP)
 
-Turn it on in Settings > AI and models, press "Copy settings", and paste them into an assistant that speaks MCP (Claude Code, Cursor and others). It can read the open design, add and adjust pictures, videos, models and text, and look at renders. Every change shows at once and can be undone.
+Turn it on in Settings > AI and models, press "Copy settings", and paste them into an assistant that speaks MCP (Claude Code, Cursor and others). It can read the open design, add and adjust pictures, videos, models, text, view groups, crops and lighting, look at renders, and open and save designs. Every change shows at once and can be undone. Viewing, changing, rendering, and opening and saving each have a switch of their own.
 
-It cannot burn, erase, eject or calibrate: burning always takes you pressing the button. The server listens on this computer only, needs a token, and is off by default. Renders and the design's contents are sent to the assistant you connect.
+It cannot burn, erase, eject or calibrate: burning always takes you pressing the button. The server listens on this computer only, turns away requests from web pages, and is off by default. While it is on, any program on this computer can connect. Renders and the design's contents are sent to the assistant you connect.
 
 ## Updates
 

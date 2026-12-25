@@ -93,7 +93,8 @@ export function createSimulatedDisc(): SimulatedDisc {
     glslVersion: GLSL3,
     vertexShader: VERTEX,
     fragmentShader: FRAGMENT,
-    defines: { LAYERS: 7 },
+    // As the usual codebook has it, so that one made ahead of time is made for the weights to come.
+    defines: { LAYERS: 9 },
     uniforms: {
       weights: { value: null }, looks: { value: null }, groove: { value: null },
       eye: { value: new Vector3() }, lamp: { value: new Vector3() },

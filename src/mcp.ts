@@ -3,17 +3,20 @@
 import { ref, shallowRef } from 'vue'
 import { call, on } from './api'
 
+/** What the user lets an assistant do; changing, and opening and saving designs, need viewing. */
+export interface McpAllow { view: boolean; edit: boolean; render: boolean; files: boolean }
+
 export interface McpState {
   enabled: boolean
   running: boolean
   url: string
-  token: string
+  allow: McpAllow
   trouble: string | null
 }
 
 export const mcpState = () => call<McpState>('mcp_state')
-/** `renew` makes a new token: what was set up with the old one is shut out. */
-export const mcpEnable = (on: boolean, renew = false) => call<McpState>('mcp_enable', { on, renew })
+export const mcpEnable = (on: boolean) => call<McpState>('mcp_enable', { on })
+export const mcpAllow = (allow: McpAllow) => call<McpState>('mcp_allow', { allow })
 
 /** What an assistant is given back: words and pictures. */
 export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }

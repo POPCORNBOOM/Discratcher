@@ -136,7 +136,8 @@ export const openUrl = (url: string) => {
 const keptPictures: Record<string, string> = {}
 let mockDepth = false
 let mockMcp = false
-const mcpStateNow = () => ({ enabled: mockMcp, running: mockMcp, url: 'http://127.0.0.1:41837/mcp', token: 'mock-token', trouble: null })
+let mockAllow = { view: true, edit: true, render: true, files: true }
+const mcpStateNow = () => ({ enabled: mockMcp, running: mockMcp, url: 'http://127.0.0.1:41837/mcp', allow: mockAllow, trouble: null })
 declare global { var __mockVideo: ArrayBuffer | undefined; var __mockRenders: Record<string, string> | undefined; var __mockReplies: unknown[] | undefined; var __mockAsk: ((name: string, args?: unknown) => void) | undefined }
 // From the console: call a tool as an assistant would, and read `__mockReplies`.
 globalThis.__mockAsk = (name, args = {}) => emit('mcp://call', { id: Date.now(), name, args })
@@ -217,6 +218,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'scene_check': return null
     case 'mcp_state': return mcpStateNow()
     case 'mcp_enable': mockMcp = !!a.on; return mcpStateNow()
+    case 'mcp_allow': mockAllow = a.allow; return mcpStateNow()
     case 'mcp_reply': (globalThis.__mockReplies ??= []).push(a); return null
     case 'analyze_artwork':
       if (keptPictures[a.imagePath]) return { width: 640, height: 360, darkRatio: 0.3, suggestInvert: false, maxBlackRunPx: 10, thumbnail: keptPictures[a.imagePath] }

@@ -28,7 +28,7 @@
         <section v-if="noticePanel" class="panel history selectable" :aria-label="t('titlebar.history')" data-tauri-drag-region="false">
           <div v-for="n in [...notices].reverse()" :key="n.id" class="line small" :class="n.tone">
             <UiIcon :path="n.icon" /><span class="grow">{{ n.message }}</span>
-            <button v-if="n.tone === 'danger'" type="button" class="report" :aria-label="t('diag.report')" :data-tooltip="t('diag.reportTip')" @click.stop="openIssue()">
+            <button v-if="n.report" type="button" class="report" :aria-label="t('diag.report')" :data-tooltip="t('diag.reportTip')" @click.stop="openIssue()">
               <UiIcon :path="mdiMessageAlertOutline" :size="14" />
             </button>
           </div>
@@ -37,7 +37,7 @@
 
       <UiButton v-if="update" class="update" variant="ghost" :icon="mdiArrowUpCircleOutline" :disabled="p.status === 'running'" data-tauri-drag-region="false" @click="notesOpen = true"><span class="with-mark">{{ t('update.available', { version: update.version }) }}<VersionMark :version="update.version" /></span></UiButton>
 
-      <div class="preset" data-tauri-drag-region="false">
+      <div class="preset" data-tutorial="titlebar.disc" data-tauri-drag-region="false">
         <UiSelect class="picker" filterable :label="t('presets.label')" :placeholder="t('presets.none')" :model-value="s.preset?.id ?? ''" :options="presetOptions" :disabled="!!s.job" @update:model-value="s.presetId = $event" @preview="preview" />
         <UiButton v-if="s.preset" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('presets.delete', { name: labelOf(s.preset) })" :disabled="!!s.job" @click="confirmDelete = true" />
       </div>
@@ -83,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiPlus, mdiClose, mdiCloseBoxOutline, mdiContentDuplicate, mdiContentSaveOutline, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiRedo, mdiRulerSquareCompass, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
+import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiPlus, mdiClose, mdiCloseBoxOutline, mdiContentDuplicate, mdiContentSaveOutline, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiRedo, mdiRulerSquareCompass, mdiSchoolOutline, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, isWindowMaximized, openInBrowser, windowControl } from '../api'
 import { labelOf, REPOSITORY_URL, sizeCm } from '../catalog'
@@ -94,6 +94,7 @@ import { locale, t } from '../i18n'
 import { notices, notifyError, notifySuccess } from '../notices'
 import { useProcess } from '../stores/process'
 import { useStudio, type HoloCommands } from '../stores/studio'
+import { replayTutorial } from '../tutorial/host'
 import { overallProgress, tasks } from '../tasks'
 import { appVersion, installUpdate, notesOpen, releaseNotes, update } from '../updater'
 import type { DiscGeometryPreset } from '../types'
@@ -293,6 +294,7 @@ const menus = computed<Menu[]>(() => [
     key: 'help',
     label: t('menu.help'),
     actions: [
+      { key: 'tour', title: t('menu.tour'), icon: mdiSchoolOutline, disabled: !!s.job || s.view === 'process', run: replayTutorial },
       { key: 'repo', title: t('menu.repo'), icon: mdiGithub, run: () => void openInBrowser(`${REPOSITORY_URL}/issues?q=label%3Acalibration`) },
       { key: 'issue', title: t('menu.issue'), icon: mdiMessageAlertOutline, run: () => void openIssue() },
     ],

@@ -37,12 +37,12 @@ export interface DisplayMeshData {
  * `[materials:(rgba:f32*4, pngLen:u32, png:u8*N)*M]`
  */
 export function decodeDisplayMesh(raw: ArrayBuffer | Uint8Array): DisplayMeshData {
-  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+  // From the start of its buffer, so that the numbers in it can be read where they are.
+  const bytes = raw instanceof Uint8Array ? raw.slice() : new Uint8Array(raw)
   if (bytes.byteLength < 20) {
     throw new Error('Display mesh buffer is truncated')
   }
-  const copy = bytes.slice()
-  const view = new DataView(copy.buffer, copy.byteOffset, copy.byteLength)
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const version = view.getUint32(0, true)
   if (version !== 2) throw new Error(`Unsupported display mesh version ${version}`)
   const vCount = view.getUint32(4, true)
@@ -51,17 +51,17 @@ export function decodeDisplayMesh(raw: ArrayBuffer | Uint8Array): DisplayMeshDat
   const materialCount = view.getUint32(16, true)
   let offset = 20
   const need = (n: number) => {
-    if (offset + n > copy.byteLength) throw new Error('Display mesh buffer is truncated')
+    if (offset + n > bytes.byteLength) throw new Error('Display mesh buffer is truncated')
   }
   need(vCount * 12 + vCount * 12 + vCount * 8)
-  const positions = new Float32Array(copy.buffer, offset, vCount * 3)
+  const positions = new Float32Array(bytes.buffer, offset, vCount * 3)
   offset += vCount * 12
-  const normals = new Float32Array(copy.buffer, offset, vCount * 3)
+  const normals = new Float32Array(bytes.buffer, offset, vCount * 3)
   offset += vCount * 12
-  const uvs = new Float32Array(copy.buffer, offset, vCount * 2)
+  const uvs = new Float32Array(bytes.buffer, offset, vCount * 2)
   offset += vCount * 8
   need(iCount * 4)
-  const indices = new Uint32Array(copy.buffer, offset, iCount)
+  const indices = new Uint32Array(bytes.buffer, offset, iCount)
   offset += iCount * 4
   need(groupCount * 12)
   const groups: DisplayGroup[] = []
@@ -84,7 +84,7 @@ export function decodeDisplayMesh(raw: ArrayBuffer | Uint8Array): DisplayMeshDat
     const texLen = view.getUint32(offset + 16, true)
     offset += 20
     need(texLen)
-    const texture = texLen ? copy.slice(offset, offset + texLen) : null
+    const texture = texLen ? bytes.slice(offset, offset + texLen) : null
     offset += texLen
     materials.push({ color, texture })
   }

@@ -1,7 +1,7 @@
 <template>
   <canvas ref="canvas" class="disc-stage" aria-hidden="true" />
   <!-- The magnifier that aims at the stamped code while the code field is in use. -->
-  <div ref="lens" class="lens" aria-hidden="true"><canvas ref="lensCanvas" /></div>
+  <div ref="lens" data-tutorial="models.loupe" class="lens" aria-hidden="true"><canvas ref="lensCanvas" /></div>
 </template>
 
 <script setup lang="ts">

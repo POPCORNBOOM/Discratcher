@@ -23,5 +23,6 @@ const open = defineModel<boolean>('open', { default: false })
 .toggle:hover { color: var(--oc-fg-default); }
 .toggle svg { transition: transform var(--oc-duration-quick) var(--oc-ease); }
 .toggle svg.on { transform: rotate(90deg); }
-.body { display: flex; flex-direction: column; gap: var(--oc-space-sm); }
+/* Under the heading's words, in from the chevron. */
+.body { padding-inline-start: calc(16px + 2px); display: flex; flex-direction: column; gap: var(--oc-space-sm); }
 </style>

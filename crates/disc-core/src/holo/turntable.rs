@@ -290,7 +290,7 @@ pub(crate) fn positions(scene: &Scene) -> Vec<Position> {
     if !scene.positions.is_empty() {
         return scene.positions.clone();
     }
-    vec![Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, items: vec![] }]
+    vec![Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, lamp_mm: None, distance_mm: None, items: vec![] }]
 }
 
 /// The parameter that sets a model's sweep: its parallax boost, or its tilt.
@@ -844,8 +844,12 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
     // The design says where the lamp and the eye are; the options only fill in what it leaves out.
     let fine = opts.grid.clamp(64, 1024);
     let stride = if opts.stride > 1 && fine % opts.stride == 0 && fine / opts.stride >= 32 { opts.stride } else { 1 };
-    let opts = Options { grid: fine / stride, stride: 1, distance_mm: scene.distance_mm.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(opts.distance_mm), ..opts.clone() };
-    let lamp = scene.lamp_mm.unwrap_or(LAMP_MM);
+    let opts = Options { grid: fine / stride, stride: 1, ..opts.clone() };
+    // A position may be looked at under a lamp, and from a distance, of its own.
+    let lit = |pos: &Position| {
+        let distance_mm = [pos.distance_mm, scene.distance_mm].into_iter().flatten().find(|d| d.is_finite() && *d > 0.0).unwrap_or(opts.distance_mm);
+        (pos.lamp_mm.or(scene.lamp_mm).unwrap_or(LAMP_MM), Options { distance_mm, ..opts.clone() })
+    };
     let positions = positions(scene);
     let pos_crops: Vec<flat::PositionCrop> = positions
         .iter()
@@ -872,7 +876,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
                 (SceneObject { id: String::new(), name: String::new(), ..(*o).clone() }, modified)
             })
             .collect();
-        let p_opts = position_options(pos, g.mode, &opts);
+        let (lamp, seen) = lit(pos);
+        let p_opts = position_options(pos, g.mode, &seen);
         let on = (pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset);
         patches.push(kept_patch(&on, resp, || solve_position(pos, g.mode, g.shape, &g.objects, lamp, &p_opts, resp, preset))?);
     }
@@ -882,7 +887,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         let pos = &positions[a.at];
         let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(&f.path).and_then(|m| m.modified()).ok()).collect();
         let same = model3d::SceneImage { id: String::new(), name: String::new(), ..a.image.clone() };
-        let p_opts = position_options(pos, model3d::Mode::Transform, &opts);
+        let (lamp, seen) = lit(pos);
+        let p_opts = position_options(pos, model3d::Mode::Transform, &seen);
         let on = ("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset);
         animation_patches.push(kept_patch(&on, resp, || solve_animation(a.image, pos, lamp, &p_opts, resp, preset))?);
     }
@@ -953,11 +959,12 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
                         }
                     }
                     let pos = &positions[pic.at];
-                    let fixed_poses = colour_poses(&opts, lamp, pos.phi_deg.to_radians());
+                    let (lamp, seen) = lit(pos);
+                    let fixed_poses = colour_poses(&seen, lamp, pos.phi_deg.to_radians());
                     let look = spin_look(lamp);
                     let exposure = pic.exposure.unwrap_or(DEFAULT_PICTURE_EXPOSURE).max(0.0);
                     let Some(model3d::Item::Picture(image)) = pos.items.get(pic.rank) else { return Err("图片不在它的观察组里".into()) };
-                    let known = colour_cells(image, pos, lamp, &opts, fine, preset, k)?;
+                    let known = colour_cells(image, pos, lamp, &seen, fine, preset, k)?;
                     let mut held = known.lock().unwrap_or_else(|e| e.into_inner());
                     let missing: Vec<_> = cells.iter().filter(|c| !held.contains_key(&(fine_cell(c.0) as u32))).copied().collect();
                     drop(held);
@@ -965,7 +972,7 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
                         .par_iter()
                         .map(|&(c, x, y, rgb)| {
                             let w = if pos.spin {
-                                let spin_poses = colour_poses(&opts, lamp, spin_angle(x, y, look));
+                                let spin_poses = colour_poses(&seen, lamp, spin_angle(x, y, look));
                                 solve_colour_cell(x, y, rgb, exposure, &spin_poses, resp)
                             } else {
                                 solve_colour_cell(x, y, rgb, exposure, &fixed_poses, resp)
@@ -1004,7 +1011,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         let Some((_, shape)) = sweeps.min_by_key(|s| s.0) else {
             continue;
         };
-        let poses = transform_poses(&position_options(pos, model3d::Mode::Transform, &opts), lamp, shape, pos.phi_deg.to_radians());
+        let (lamp, seen) = lit(pos);
+        let poses = transform_poses(&position_options(pos, model3d::Mode::Transform, &seen), lamp, shape, pos.phi_deg.to_radians());
         let (t_bg, _) = transform_background(&pos_crops[at], &poses, resp, preset);
         if t_bg == bg {
             continue;
@@ -1291,7 +1299,7 @@ mod tests {
             name: String::new(),
             phi_deg,
             crops: vec![model3d::Crop::sector(crop_deg, model3d::CropSide::Both, 0.0)],
-            neutral: None, spin: false,
+            neutral: None, spin: false, lamp_mm: None, distance_mm: None,
             items: vec![],
         }
     }
@@ -1387,6 +1395,24 @@ mod tests {
         let along = (0.33 / gt.max(0.24)).powf(1.5).min(1.0);
         let radial = gr / 0.46;
         reach * along * (-0.5 * radial * radial).exp()
+    }
+
+    /// A position with a lamp and distance of its own is solved as if they were the scene's.
+    #[test]
+    fn a_position_is_solved_under_its_own_lamp() {
+        let preset = reference_preset();
+        let books = design::shared_codebook(133.3);
+        let (cb, resp) = (&books.0, &books.1);
+        let opts = Options { grid: 64, ..Default::default() };
+        let (lamp, distance) = ([-150.0, 0.0, 300.0], 250.0);
+        let shown = |p: Position| p.holding(vec![Item::Model(star(0.0, 41.0))]);
+        let of = |p: Position| Scene::of(vec![shown(p)]);
+        let weights = |sc: &Scene| solve(sc, &opts, cb, resp, &preset).unwrap().solved.weights.clone();
+        let shared = weights(&of(pos("0", 0.0, 90.0)));
+        let whole = weights(&Scene { lamp_mm: Some(lamp), distance_mm: Some(distance), ..of(pos("0", 0.0, 90.0)) });
+        let own = weights(&of(Position { lamp_mm: Some(lamp), distance_mm: Some(distance), ..pos("0", 0.0, 90.0) }));
+        assert_eq!(own, whole);
+        assert_ne!(own, shared);
     }
 
     #[test]
@@ -2535,7 +2561,7 @@ mod frames_study {
             name: String::new(),
             phi_deg: 0.0,
             crops: vec![],
-            neutral: None, spin: false,
+            neutral: None, spin: false, lamp_mm: None, distance_mm: None,
             items: vec![],
         };
         let opts = Options { grid, ..Default::default() };

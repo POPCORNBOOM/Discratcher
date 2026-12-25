@@ -1,22 +1,8 @@
 <template>
-  <section class="section">
-    <div class="title row">
-      <span class="grow ellipsis">{{ model.name }}</span>
-      <a class="action-link" role="button" tabindex="0" @click="$emit('reset')" @keydown.enter="$emit('reset')">{{ t('holo.reset') }}</a>
-    </div>
-    <div v-if="models.length > 1" class="small muted">{{ t('holo.pickedModels', { n: models.length }) }}</div>
+  <p v-if="models.length > 1" class="small muted many">{{ t('holo.pickedModels', { n: models.length }) }}</p>
+  <!-- How it is solved, and what it does as the disc tilts. -->
+  <InspectorBlock :title="t('inspect.motion')">
     <UiSegmented :model-value="model.mode" :options="modeOptions" @update:model-value="setMode($event as HoloMode)" />
-    <!-- Kept per position: its models are solved together. -->
-    <UiSlider
-      :model-value="neutral"
-      :label="t('holo.chroma')"
-      :min="0"
-      :max="3"
-      :step="0.05"
-      :ends="[t('holo.chromaLow'), t('holo.chromaHigh')]"
-      @pointerdown="$emit('edit')"
-      @update:model-value="(v) => $emit('neutral', v)"
-    />
     <UiSlider
       v-if="model.mode === 'real'"
       :model-value="model.parallax"
@@ -30,42 +16,6 @@
       @update:model-value="(v) => forAll((o) => (o.parallax = round1(v)))"
     />
     <HoloTiltSlider v-else :tilt-deg="model.tiltDeg" @pointerdown="$emit('edit')" @change="(v) => forAll((o) => (o.tiltDeg = v))" />
-    <UiSwitch v-model="exact">{{ t('holo.exactEdit') }}</UiSwitch>
-    <template v-if="!exact">
-      <UiSlider
-        :model-value="model.positionMm[2]"
-        :label="t('holo.depth')"
-        :min="-30"
-        :max="30"
-        :step="0.5"
-        :format="(v) => formatDepthWords(v, t)"
-        @pointerdown="$emit('edit')"
-        @update:model-value="(v) => (model.positionMm[2] = round1(v))"
-      />
-      <UiSlider
-        v-for="(axis, idx) in SIZE_AXES"
-        :key="axis"
-        :model-value="model.scaleMm[idx]"
-        :label="t(axis)"
-        :min="2"
-        :max="60"
-        :step="1"
-        :format="(v) => t('holo.distanceUnit', { n: Math.round(v) })"
-        @pointerdown="$emit('edit')"
-        @update:model-value="(v) => (model.scaleMm[idx] = round1(v))"
-      />
-    </template>
-    <template v-else>
-      <div v-for="f in exactFields" :key="f.key" class="field">
-        <span class="small muted">{{ f.label }}</span>
-        <div class="num-grid">
-          <label v-for="(axis, idx) in ['X', 'Y', 'Z']" :key="axis" class="num-field">
-            <span class="small muted">{{ axis }}</span>
-            <input type="number" class="num-input mono" :value="model[f.key][idx]" :min="f.min" :max="f.max" :step="f.step" @focus="$emit('edit')" @change="setExact(f, idx, $event)" />
-          </label>
-        </div>
-      </div>
-    </template>
     <template v-if="model.mode === 'transform'">
       <div class="field">
         <span class="small muted">{{ t('holo.motionPreset') }}</span>
@@ -110,6 +60,49 @@
         </div>
       </UiAdvanced>
     </template>
+  </InspectorBlock>
+
+  <InspectorBlock :title="t('inspect.place')">
+    <template #actions><a class="action-link" role="button" tabindex="0" @click="$emit('reset')" @keydown.enter="$emit('reset')">{{ t('holo.reset') }}</a></template>
+    <UiSwitch v-model="exact">{{ t('holo.exactEdit') }}</UiSwitch>
+    <template v-if="!exact">
+      <UiSlider
+        :model-value="model.positionMm[2]"
+        :label="t('holo.depth')"
+        :min="-30"
+        :max="30"
+        :step="0.5"
+        :format="(v) => formatDepthWords(v, t)"
+        @pointerdown="$emit('edit')"
+        @update:model-value="(v) => (model.positionMm[2] = round1(v))"
+      />
+      <UiSlider
+        v-for="(axis, idx) in SIZE_AXES"
+        :key="axis"
+        :model-value="model.scaleMm[idx]"
+        :label="t(axis)"
+        :min="2"
+        :max="60"
+        :step="1"
+        :format="(v) => t('holo.distanceUnit', { n: Math.round(v) })"
+        @pointerdown="$emit('edit')"
+        @update:model-value="(v) => (model.scaleMm[idx] = round1(v))"
+      />
+    </template>
+    <template v-else>
+      <div v-for="f in exactFields" :key="f.key" class="field">
+        <span class="small muted">{{ f.label }}</span>
+        <div class="num-grid">
+          <label v-for="(axis, idx) in ['X', 'Y', 'Z']" :key="axis" class="num-field">
+            <span class="small muted">{{ axis }}</span>
+            <input type="number" class="num-input mono" :value="model[f.key][idx]" :min="f.min" :max="f.max" :step="f.step" @focus="$emit('edit')" @change="setExact(f, idx, $event)" />
+          </label>
+        </div>
+      </div>
+    </template>
+  </InspectorBlock>
+
+  <InspectorBlock>
     <UiAdvanced :label="t('holo.drawing')">
       <UiSlider
         v-for="k in STYLE_KEYS"
@@ -124,7 +117,7 @@
         @update:model-value="(v) => forAll((o) => (o.style[k] = Math.round(v * 100) / 100))"
       />
     </UiAdvanced>
-  </section>
+  </InspectorBlock>
 </template>
 
 <script setup lang="ts">
@@ -137,6 +130,7 @@ import { evaluateMatrixSamples, makePresetMotion, MOTION_PRESET_IDS, VAR_NAME, t
 import { formatDepthWords, round1, type HoloInkStyle, type HoloMode, type HoloSceneObject } from '../holo/scene'
 import { t } from '../i18n'
 import HoloTiltSlider from './HoloTiltSlider.vue'
+import InspectorBlock from './InspectorBlock.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
@@ -145,18 +139,13 @@ import UiSelect, { type UiSelectOption } from './UiSelect.vue'
 import UiSlider from './UiSlider.vue'
 import UiSwitch from './UiSwitch.vue'
 
-const props = defineProps<{
-  models: HoloSceneObject[]
-  /** The position's neutral colour. */
-  neutral: number
-}>()
+const props = defineProps<{ models: HoloSceneObject[] }>()
 const emit = defineEmits<{
   /** About to change at once: one step of history. */
   step: []
   /** A control is taken hold of. */
   edit: []
   reset: []
-  neutral: [number]
 }>()
 /** Exact position, turn and size in place of the depth and size sliders. */
 const exact = defineModel<boolean>('exact', { required: true })
@@ -284,7 +273,7 @@ function commitMatrix() {
 </script>
 
 <style scoped>
-.field { display: flex; flex-direction: column; gap: var(--oc-space-2xs); }
+.many { margin-bottom: calc(-1 * var(--oc-space-md)); }
 .num-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--oc-space-xs); }
 .num-field { display: flex; align-items: center; gap: var(--oc-space-2xs); min-width: 0; }
 .num-input { width: 100%; min-width: 0; height: var(--oc-size-md); padding: 0 var(--oc-space-xs); border: 0; border-radius: var(--oc-radius-control); background: var(--oc-bg-input); appearance: textfield; -moz-appearance: textfield; }

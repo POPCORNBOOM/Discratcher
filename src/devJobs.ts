@@ -40,7 +40,7 @@ export function startMockJob(fail = false) {
  */
 export function startMockHoloBurn() {
   const shown = useStudio().holo?.burnLook()
-  const viewing: ViewingSetup = shown?.viewing ?? { mode: 'real', tiltDeg: 0, lampMm: LAMP_HELD_MM, distanceMm: DEFAULT_DISTANCE_MM }
+  const viewing: ViewingSetup[] = shown?.viewing ?? [{ mode: 'real', tiltDeg: 0, lampMm: LAMP_HELD_MM, distanceMm: DEFAULT_DISTANCE_MM }]
   useProcess().open({
     title: () => t('holo.burnTitle'),
     note: 'Dev mock',

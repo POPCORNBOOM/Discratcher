@@ -913,7 +913,6 @@ version = "0.3.14"
 dependencies = [
  "base64 0.22.1",
  "disc-core",
- "getrandom 0.3.4",
  "image",
  "reqwest",
  "rustls",

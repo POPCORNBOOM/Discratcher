@@ -3,8 +3,10 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { call, CANCELLED } from '../api'
 import { normalizeCode } from '../catalog'
 import { captureDrive, captureJob, recordDiag, recordFailure } from '../diag'
+import { midMismatch } from '../disc'
 import { isCd } from '../etaModel'
 import { notifyError } from '../notices'
+import { tutorialSession } from '../tutorial/tutorials'
 import { useComposition } from './composition'
 import type { DiscSizeCm } from '../holo/constants'
 import type { DiscGeometryPreset, OpticalDriveInfo, PresetLook } from '../types'
@@ -74,6 +76,8 @@ export interface HoloCommands {
   burn: () => void
   /** A design is open, not the designer's start page. */
   editing: () => boolean
+  /** Unfolds what the guided tour points at. */
+  showForTour: () => void
   /** Disc diameter (cm) the open design is made for. */
   discSize: () => DiscSizeCm
   /** It can be made into a disc: DVD calibration, something visible. */
@@ -201,6 +205,25 @@ export const useStudio = defineStore('studio', () => {
     returning = true
     view.value = to
   }
+
+  // A disc read in the drive that the calibration in use was not made for: the library opens to
+  // pick another. Once per disc, and after the watchers above had their chance to select one.
+  watch(
+    () => {
+      const d = drive.value
+      return d && !d.probing && d.disc !== 'none' && d.disc !== 'unsupported' ? `${isCd(d) ? 'cd' : 'dvd'}|${normalizeCode(d.mediaId)}` : ''
+    },
+    (disc) => {
+      const d = drive.value
+      const p = preset.value
+      if (!disc || !d || !p || job.value) return
+      // The process page warns of a mismatch itself, a new disc is calibrated whatever is
+      // selected, and a tour is not cut short.
+      if (view.value === 'process' || view.value === 'calibrate' || tutorialSession.value) return
+      if (isCd(d) !== (p.media === 'cd') || midMismatch(p.mediaId, d.mediaId)) view.value = 'models'
+    },
+    { flush: 'post' },
+  )
 
   /** The disc in the drive can be written over, so a bad burn costs time rather than a disc. */
 

@@ -881,6 +881,8 @@ pub(crate) struct OpenedDesign {
     pub(crate) scene: serde_json::Value,
     /// The design's folder; none for a scene file from before designs were folders.
     dir: Option<String>,
+    /// Its thumbnails are of it as it is, so they need not be made again.
+    thumbs_current: bool,
 }
 
 /// Open a design folder, its `design.json`, or an older scene file.
@@ -892,7 +894,8 @@ async fn design_open(app: AppHandle, path: String) -> Result<OpenedDesign, Strin
         if let Some(d) = &dir {
             let _ = disc_core::holo::project::remember_recent(&recents, d);
         }
-        Ok(OpenedDesign { scene, dir: dir.map(|d| d.to_string_lossy().into()) })
+        let thumbs_current = dir.as_deref().is_some_and(disc_core::holo::project::thumbs_current);
+        Ok(OpenedDesign { scene, dir: dir.map(|d| d.to_string_lossy().into()), thumbs_current })
     })
     .await
 }
@@ -1124,7 +1127,7 @@ async fn dev_image_save(app: AppHandle, png: String) -> Result<String, String> {
 #[tauri::command]
 async fn design_template_open(app: AppHandle, name: String) -> Result<OpenedDesign, String> {
     let root = templates_root(&app)?;
-    blocking(move || Ok(OpenedDesign { scene: disc_core::holo::project::open_template(&root, &name)?, dir: None })).await
+    blocking(move || Ok(OpenedDesign { scene: disc_core::holo::project::open_template(&root, &name)?, dir: None, thumbs_current: false })).await
 }
 
 #[tauri::command]
@@ -1248,6 +1251,7 @@ pub fn run() {
             depth_model::relief_frames,
             mcp::mcp_state,
             mcp::mcp_enable,
+            mcp::mcp_allow,
             mcp::mcp_reply,
             community::community_index,
             community::community_thumb,

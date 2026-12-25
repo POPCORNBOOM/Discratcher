@@ -4,7 +4,11 @@
       <h1 class="process-title">{{ say(r.title) }}<VersionMark v-if="r.version" :version="r.version" /></h1>
       <p v-if="say(r.note)" class="lede">{{ say(r.note) }}</p>
 
-      <HoloViewingGuide v-if="r.viewing" v-bind="r.viewing" />
+      <div v-if="r.viewing && r.viewing.length > 1" class="guides" role="tablist" :aria-label="t('holo.positions')">
+        <span class="small muted">{{ t('holo.positions') }}</span>
+        <UiButton v-for="(v, i) in r.viewing" :key="i" role="tab" :aria-selected="i === guideAt" :variant="i === guideAt ? 'soft' : 'ghost'" @click="guideAt = i">{{ v.group }}</UiButton>
+      </div>
+      <HoloViewingGuide v-if="guide" :key="guideAt" v-bind="guide" />
 
       <template v-if="p.status === 'confirm'">
         <DrivePicker />
@@ -80,12 +84,12 @@
         <div class="actions">
           <template v-if="p.redo">
             <UiButton variant="solid" size="lg" :icon="mdiRestart" @click="p.redo.run()">{{ say(p.redo.label) }}</UiButton>
-            <UiButton v-if="p.status === 'failed'" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
+            <UiButton v-if="p.status === 'failed' && p.canReport" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
             <UiButton variant="ghost" size="lg" @click="p.close()">{{ t('common.back') }}</UiButton>
           </template>
           <template v-else-if="p.status === 'done' || p.status === 'failed'">
             <UiButton :variant="p.status === 'done' ? 'solid' : 'soft'" size="lg" @click="p.close()">{{ t(p.status === 'done' ? 'common.done' : 'common.back') }}</UiButton>
-            <UiButton v-if="p.status === 'failed'" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
+            <UiButton v-if="p.status === 'failed' && p.canReport" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
           </template>
           <UiButton v-else-if="p.stopping" variant="danger" size="lg" disabled>{{ t('burn.stopping') }}</UiButton>
           <template v-else-if="confirmStop">
@@ -138,6 +142,9 @@ const s = useStudio()
 const p = useProcess()
 const b = p.burnSettings
 const r = computed(() => p.request)
+/** Which view group's guide is shown, where they are lit differently. */
+const guideAt = ref(0)
+const guide = computed(() => r.value?.viewing?.[guideAt.value] ?? r.value?.viewing?.[0])
 const confirmStop = ref(false)
 const hover = ref(0)
 const scores = computed(() => [1, 2, 3, 4, 5].map((n) => t(`burn.score${n}`)))
@@ -257,6 +264,7 @@ function stepIcon(i: number) {
 </script>
 
 <style scoped>
+.guides { display: flex; flex-wrap: wrap; align-items: center; gap: var(--oc-space-2xs); }
 .process { position: relative; flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; padding-left: var(--oc-page-gutter); }
 .process-title { display: flex; align-items: center; gap: var(--oc-space-2xs); }
 .lede { color: var(--oc-fg-default); white-space: pre-line; }
@@ -275,6 +283,5 @@ function stepIcon(i: number) {
 .stars { display: flex; gap: 2px; }
 .star { width: var(--oc-size-md); height: var(--oc-size-md); display: grid; place-items: center; border: 0; border-radius: var(--oc-radius-control); background: transparent; color: var(--oc-fg-muted); }
 .star.on { color: var(--oc-fg-accent); }
-.field { display: flex; flex-direction: column; gap: var(--oc-space-2xs); }
 .field-head { display: flex; justify-content: space-between; align-items: baseline; }
 </style>

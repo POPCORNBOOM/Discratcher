@@ -3,7 +3,7 @@
     <div v-if="filterable" ref="trigger" class="trigger typing" :class="{ disabled }">
       <input
         ref="input"
-        class="field"
+        class="typed"
         role="combobox"
         aria-autocomplete="list"
         aria-haspopup="listbox"
@@ -249,11 +249,11 @@ onBeforeUnmount(() => {
 .trigger:hover:not(:disabled) { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
 .typing { cursor: text; }
 .typing.disabled { opacity: var(--oc-opacity-disabled); }
-.field { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; }
-.field:focus-visible { box-shadow: none; }
-.field::placeholder { color: var(--oc-fg-default); }
+.typed { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; }
+.typed:focus-visible { box-shadow: none; }
+.typed::placeholder { color: var(--oc-fg-default); }
 .typing:focus-within { box-shadow: var(--oc-focus-ring); }
-.typing:focus-within .field::placeholder { color: var(--oc-fg-muted); }
+.typing:focus-within .typed::placeholder { color: var(--oc-fg-muted); }
 .trigger:disabled { opacity: var(--oc-opacity-disabled); }
 .open .trigger { box-shadow: var(--oc-focus-ring); }
 .value { flex: 1; min-width: 0; }

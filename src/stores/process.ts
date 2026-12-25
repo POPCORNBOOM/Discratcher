@@ -3,6 +3,7 @@ import { computed, reactive, ref, shallowRef } from 'vue'
 import { call, CANCELLED, on } from '../api'
 import { normalizeCode } from '../catalog'
 import { captureDrive, captureJob, recordDiag, recordFailure } from '../diag'
+import { reportable } from '../reportable'
 import { say, t, type Text } from '../i18n'
 import { useEta } from '../eta'
 import { burnSeconds, COMPOSE_SECONDS, isCd } from '../etaModel'
@@ -50,7 +51,7 @@ export interface ProcessRedo {
   run: () => void
 }
 
-/** How a burned hologram is looked at: the lighting and eye it was solved for, and how the disc moves. */
+/** How a burned hologram, or one view group of it, is looked at: the lighting and eye it was solved for, and how the disc moves. */
 export interface ViewingSetup {
   mode: HoloMode
   /** How far to tilt the disc either way in transform mode, degrees. */
@@ -59,6 +60,8 @@ export interface ViewingSetup {
   distanceMm: number
   /** Physical disc outer radius in mm (40 for 8 cm, 60 for 12 cm); defaults to 60. */
   discOuterMm?: number
+  /** The view group's number, where groups are lit differently and each has a guide. */
+  group?: number
 }
 
 /** A design's picture of its disc face on, shown on the stage's disc as it is written. */
@@ -99,7 +102,7 @@ export interface ProcessRequest {
   /** Show the composition growing on the disc as it is written. */
   reveal?: boolean
   /** Show how to look at the burned hologram on the burn screen. */
-  viewing?: ViewingSetup
+  viewing?: ViewingSetup[]
   /** Grows on the disc as it is written. */
   picture?: DiscPicture
 }
@@ -119,7 +122,7 @@ export interface BurnPlan {
   /** Show the composition growing on the disc while it burns. */
   reveal?: boolean
   /** Show how to look at the burned hologram on the burn screen. */
-  viewing?: ViewingSetup
+  viewing?: ViewingSetup[]
   picture?: DiscPicture
   /** The MID the calibration was measured on; burning on another disc asks for confirmation. */
   mid?: string
@@ -145,6 +148,8 @@ export const useProcess = defineStore('process', () => {
   const failureText = shallowRef<Text>('')
   const message = computed(() => say(messageText.value))
   const failure = computed(() => say(failureText.value))
+  /** The failure is worth an issue: not a stop the user asked for, nor theirs to put right. */
+  const canReport = ref(false)
   const stopping = ref(false)
   /** The finished job really wrote a disc: a test burn or the virtual drive does not count. */
   const burned = ref(false)
@@ -490,6 +495,7 @@ export const useProcess = defineStore('process', () => {
       // The drive is asked now, not when shown: this is the disc the job stopped on.
       const terminated = s.drive?.rewritable ? 'process.terminatedRw' : 'process.terminatedBad'
       failureText.value = stopping.value ? () => t(terminated) : s.error
+      canReport.value = !stopping.value && reportable(s.error)
       status.value = 'failed'
       const stepAtFail = req.steps[stepIndex.value]
       const context = {
@@ -550,5 +556,5 @@ export const useProcess = defineStore('process', () => {
     })
   }
 
-  return { request, burned, written, status, stepIndex, percent, message, failure, stopping, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, start, redo, stop, close, listen, pendingAsk, answerAsk }
+  return { request, burned, written, status, stepIndex, percent, message, failure, canReport, stopping, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, start, redo, stop, close, listen, pendingAsk, answerAsk }
 })

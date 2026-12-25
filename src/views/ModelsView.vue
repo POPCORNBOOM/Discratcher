@@ -2,9 +2,9 @@
   <div class="page page-flow">
     <div ref="list" class="flow">
       <h1>{{ t('models.title') }}</h1>
-      <input ref="field" v-model.trim="query" :aria-label="t('models.codeLabel')" :placeholder="t('models.codeHint')" spellcheck="false" autocomplete="off" @focus="s.codeFocus = true" @blur="s.codeFocus = false" />
+      <input ref="field" v-model.trim="query" data-tutorial="models.search" :aria-label="t('models.codeLabel')" :placeholder="t('models.codeHint')" spellcheck="false" autocomplete="off" @focus="s.codeFocus = true" @blur="s.codeFocus = false" />
 
-      <UiAdvanced>
+      <UiAdvanced v-model:open="advancedOpen" data-tutorial="models.advanced">
         <div class="field">
           <span class="small muted">{{ t('models.size') }}</span>
           <UiSegmented v-model="size" :options="sizes" />
@@ -224,6 +224,7 @@ import { notifyError, notifySuccess } from '../notices'
 import { flip } from '../flip'
 import { lookOf } from '../discLook'
 import { useStudio } from '../stores/studio'
+import { tutorialSession } from '../tutorial/tutorials'
 import type { DiscGeometryPreset, PresetLook } from '../types'
 
 /** The colour the big disc takes when the row is pointed at, laid over the sheen. A disc's
@@ -295,6 +296,11 @@ const order = ref('rating')
 
 const s = useStudio()
 const field = ref<HTMLInputElement | null>(null)
+const advancedOpen = ref(false)
+// The tour's step about the filters shows them.
+watch(tutorialSession, (now) => {
+  if (now?.id === 'models' && now.step.id === 'filter') advancedOpen.value = true
+})
 const query = ref('')
 /** What the list is built from: the field settles first. */
 const settled = ref('')
@@ -646,10 +652,12 @@ watch(
 )
 
 // The drive names the disc it holds, so the library can be searched for exactly
-// that disc without typing anything. What the user typed is never overwritten.
+// that disc without typing anything. What the user typed is never overwritten;
+// the last disc's name makes way for the next one's.
+let filled = ''
 watch([() => s.view, () => s.drive?.mediaId], ([view, mid]) => {
-  if (view !== 'models' || !mid || query.value) return
-  query.value = mid
+  if (view !== 'models' || !mid || (query.value && query.value !== filled)) return
+  query.value = filled = mid.trim()
 })
 
 /** A download saves the geometry and stays put; the row turns local and can then be used. */
@@ -805,6 +813,5 @@ input::placeholder { color: var(--oc-fg-muted); }
 .fallback { display: flex; align-items: center; gap: var(--oc-space-sm); padding-top: var(--oc-space-md); border-top: 1px solid var(--oc-border-muted); }
 .rating { display: inline-flex; align-items: center; gap: 2px; color: var(--oc-fg-accent); }
 .rating svg { width: 14px; height: 14px; }
-.field { display: flex; flex-direction: column; gap: var(--oc-space-2xs); }
 .retry { flex: none; align-self: center; }
 </style>

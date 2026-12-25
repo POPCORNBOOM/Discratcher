@@ -3,7 +3,7 @@
     <aside class="side">
       <div class="flow fields">
         <h1>{{ t('carve.title') }}</h1>
-        <section class="section">
+        <section class="section" data-tutorial="carve.image">
           <div class="title row">
             <span class="grow ellipsis">{{ title }}</span>
             <span v-if="comp.dirty" class="small muted">{{ t('carve.unsaved') }}</span>
@@ -40,13 +40,13 @@
         </UiAdvanced>
       </div>
 
-      <div class="actions">
+      <div class="actions" data-tutorial="carve.burn">
         <UiButton variant="solid" size="lg" :icon="mdiFire" :disabled="!s.carveReady" @click="burn">{{ t('carve.burn') }}</UiButton>
         <UiButton variant="ghost" size="lg" :disabled="!s.carveReady" @click="exportIso">{{ t('carve.export') }}</UiButton>
       </div>
     </aside>
 
-    <div ref="viewport" class="viewport" :class="{ grabbing: !!drag }" :style="{ cursor }" data-disc-area @wheel.prevent="wheel" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="resetView">
+    <div ref="viewport" data-tutorial="carve.viewport" class="viewport" :class="{ grabbing: !!drag }" :style="{ cursor }" data-disc-area @wheel.prevent="wheel" @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="pointerUp" @dblclick="resetView">
       <img v-if="previewUrl && !s.discRendered" class="disc" :src="previewUrl" :alt="t('carve.previewAlt')" draggable="false" :style="{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }" />
       <svg v-if="box && s.discRendered" class="overlay" :width="box.w" :height="box.h" aria-hidden="true">
         <template v-if="outline">
