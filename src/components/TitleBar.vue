@@ -131,7 +131,7 @@ const presetOptions = computed(() => {
   return s.presets.map((p) => {
     const base = !p.stamperCode && !p.mediaId && p.media === 'cd' ? `CD ${(p.createdAt || '').slice(0, 10) || '—'}` : labelOf(p)
     const pSize = sizeCm(p)
-    const mismatch = wantSize != null && p.media !== 'cd' && pSize !== wantSize
+    const mismatch = wantSize != null && pSize !== wantSize
     const label = mismatch ? `${base} (${t('presets.sizeMismatchTag', { size: pSize })})` : base
     return { value: p.id, label, keywords: `${p.stamperCode} ${p.mediaId} ${p.brand ?? ''} ${pSize}cm` }
   })
@@ -271,9 +271,7 @@ const editMenu = computed<Menu>(() => {
 })
 const burnAction = computed(() => {
   const h = s.view === 'holo' ? s.holo : null
-  return h
-    ? { key: 'burn', title: t('menu.burnDesign'), icon: mdiFire, disabled: !h.editing() || !h.canBurn() || !!s.job, run: h.burn }
-    : { key: 'burn', title: t('menu.burn'), icon: mdiFire, disabled: !s.carveReady, run: () => s.carve?.burn() }
+  return { key: 'burn', title: t('menu.burnDesign'), icon: mdiFire, disabled: !h?.editing() || !h.canBurn() || !!s.job, run: () => h?.burn() }
 })
 
 const menus = computed<Menu[]>(() => [

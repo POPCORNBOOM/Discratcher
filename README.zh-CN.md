@@ -47,7 +47,7 @@
 </p>
 
 > [!NOTE]
-> Discratcher 还在早期阶段，目前**支持 DVD 和 CD-R（CD-R 图案偏浅）**，暂不支持蓝光。实测过的组合见下方[支持情况](#平台支持)，遇到问题欢迎[提 Issue](https://github.com/POPCORNBOOM/Discratcher/issues)。CD 更成熟的选择是 [DiscImageStudio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio)。
+> Discratcher 还在早期阶段，目前**支持 DVD 和 CD-R（CD-R 图案偏浅，彩色与 3D 仅经过模拟）**，暂不支持蓝光。实测过的组合见下方[支持情况](#平台支持)，遇到问题欢迎[提 Issue](https://github.com/POPCORNBOOM/Discratcher/issues)。CD 更成熟的选择是 [DiscImageStudio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio)。
 
 ## 特性
 
@@ -124,7 +124,7 @@
 | DVD+R | 已实测（VR5F16-01294） |
 | DVD+RW | 已实测（紫光 Unis，MKM A02，14AA0412）：写过的盘刻录前会先快速擦除 |
 | DVD-RW | 应该可用，未验证 |
-| CD-R | 已实测：图案可见但偏浅，可能和所用光盘有关 |
+| CD-R | 灰度图案已实测：可见但偏浅，可能和所用光盘有关；彩色图像与 3D 模型仅经过模拟，尚未实刻 |
 | CD-RW | 不支持：实测刻不稳定 |
 | 蓝光、DVD-RAM、双层 DVD | 暂不支持 |
 

@@ -3,7 +3,7 @@
 import { Mesh, OrthographicCamera, RingGeometry, Scene, Vector2, Vector3, WebGLRenderer, MathUtils } from 'three'
 import { physicalOuterMm, portraitHalfMm } from './constants'
 import type { HoloLight } from './scene'
-import { COLOUR_REACH_DEAD_ZONE, spinLookDeg, ZONE_KIND_VALUE, zonesMaterial } from './usability'
+import { spinLookDeg, ZONE_KIND_VALUE, zonesMaterial } from './usability'
 
 export interface ZonesAsk {
   kind: 'depth' | 'colour'
@@ -11,7 +11,8 @@ export interface ZonesAsk {
   innerMm: number
   outerMm: number
   spin: boolean
-  deadZoneCarriers: boolean
+  /** `colourReachOf`. */
+  colourReach: [number, number]
 }
 
 /** Draws the zones over `on`, a picture of the design face on with its view group upright. */
@@ -30,7 +31,7 @@ export function drawZones(on: HTMLCanvasElement, z: ZonesAsk) {
     u.distance.value = z.light.distanceMm
     u.kind.value = ZONE_KIND_VALUE[z.kind]
     u.colourMix.value = z.kind === 'colour' ? 1 : 0
-    if (z.deadZoneCarriers) (u.colourReach.value as Vector2).set(...COLOUR_REACH_DEAD_ZONE)
+    ;(u.colourReach.value as Vector2).set(...z.colourReach)
     u.inner.value = z.innerMm
     u.outer.value = z.outerMm
     u.spin.value = z.spin ? 1 : 0

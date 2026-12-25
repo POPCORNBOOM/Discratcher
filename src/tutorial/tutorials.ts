@@ -29,11 +29,6 @@ export const TUTORIALS = {
     { id: 'insert', targets: ['cal.line'] },
     { id: 'start', targets: ['cal.button'], interactive: true },
   ],
-  carve: [
-    { id: 'image', targets: ['carve.image'] },
-    { id: 'place', targets: ['carve.viewport'] },
-    { id: 'burn', targets: ['carve.burn'] },
-  ],
   design: [
     { id: 'add', targets: ['holo.add'], interactive: true },
     { id: 'viewport', targets: ['holo.viewport'] },

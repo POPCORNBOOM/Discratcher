@@ -182,7 +182,7 @@
     },
     "deadZoneCarriers": {
      "type": "boolean",
-     "description": "Experimental: solve so that colour reaches further into the zones that cannot show it."
+     "description": "Experimental: solve so that colour reaches further into the zones that cannot show it. DVD only."
     },
     "data": {
      "type": "object",

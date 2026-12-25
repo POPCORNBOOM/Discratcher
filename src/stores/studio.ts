@@ -7,12 +7,11 @@ import { midMismatch } from '../disc'
 import { isCd } from '../etaModel'
 import { notifyError } from '../notices'
 import { tutorialSession } from '../tutorial/tutorials'
-import { useComposition } from './composition'
 import type { DiscSizeCm } from '../holo/constants'
 import type { DiscGeometryPreset, OpticalDriveInfo, PresetLook } from '../types'
 import type { BurnPlan } from './process'
 
-export type View = 'home' | 'models' | 'calibrate' | 'carve' | 'holo' | 'settings' | 'process'
+export type View = 'home' | 'models' | 'calibrate' | 'holo' | 'settings' | 'process'
 
 const BURN_SAFETY_KEY = 'discratcher.burnSafety'
 const DESIGN_LOCATION_KEY = 'discratcher.holo.designLocation'
@@ -52,18 +51,6 @@ function loadChosenDrive(): string {
   }
 }
 
-/** What the menu bar can ask of the carve page. */
-export interface CarveCommands {
-  /** Adds a picture to the composition. */
-  choose: () => void
-  exportIso: () => void
-  burn: () => void
-  newComposition: () => void
-  openComposition: () => void
-  save: () => void
-  saveAs: () => void
-}
-
 /** What the menu bar can ask of the designer. The flags are read when the menu is drawn. */
 export interface HoloCommands {
   newDesign: () => void
@@ -80,7 +67,7 @@ export interface HoloCommands {
   showForTour: () => void
   /** Disc diameter (cm) the open design is made for. */
   discSize: () => DiscSizeCm
-  /** It can be made into a disc: DVD calibration, something visible. */
+  /** It can be made into a disc: a calibration of its size, something visible. */
   canBurn: () => boolean
   undo: () => void
   redo: () => void
@@ -111,7 +98,6 @@ export const useStudio = defineStore('studio', () => {
   const error = ref('')
   /** Name of the long job in flight; the machine has one drive and one output at a time. */
   const job = ref('')
-  const carve = shallowRef<CarveCommands | null>(null)
   const holo = shallowRef<HoloCommands | null>(null)
   /** The code the user searched for when calibration was entered from a failed search. */
   const pendingCode = ref('')
@@ -119,17 +105,13 @@ export const useStudio = defineStore('studio', () => {
   const discPreview = shallowRef<PresetLook | null>(null)
   /** Set to open the designer's new-design dialog on the contributor disc. */
   const thanksOpen = ref(false)
-  const discZoom = ref(1)
-  const discPan = ref({ x: 0, y: 0 })
   /** The code field has focus: the disc comes forward and aims at its stamped code. */
   const codeFocus = ref(false)
-  /** False where WebGL is unavailable, so the page falls back to a plain image. */
-  const discRendered = ref(false)
 
   const drive = computed(() => drives.value.find((d) => keyOf(d) === driveKey.value) ?? null)
   const preset = computed(() => presets.value.find((p) => p.id === presetId.value) ?? presets.value[0] ?? null)
 
-  /** The burn settings; the pictures live in the composition store. */
+  /** The burn settings. */
   const config = ref(loadBurnSafety())
   watch(
     config,
@@ -179,9 +161,6 @@ export const useStudio = defineStore('studio', () => {
       if (fits.length === 1) presetId.value = fits[0].id
     },
   )
-
-  const composition = useComposition()
-  const carveReady = computed(() => composition.layers.length > 0 && !!preset.value && !job.value)
 
   // Every route into a page is recorded, so one back button serves the whole app.
   const trail = ref<View[]>([])
@@ -311,7 +290,7 @@ export const useStudio = defineStore('studio', () => {
     if (!presetId.value && presets.value.length) presetId.value = presets.value[0].id
   }
 
-  /** A real burn finished with these parameters, from the carve page or a design: only now may they be shared. */
+  /** A real burn finished with these parameters, of a design: only now may they be shared. */
   async function markBurned(preset: DiscGeometryPreset) {
     try {
       await call('save_preset', { preset: { ...preset, burnedAt: new Date().toISOString() } })
@@ -352,5 +331,5 @@ export const useStudio = defineStore('studio', () => {
     }
   }
 
-  return { view, drives, driveStuck, driveBusy, presets, driveKey, presetId, drive, preset, config, designLocation, error, job, carve, holo, carveReady, canBack, back, pendingCode, discPreview, thanksOpen, discZoom, discPan, discRendered, codeFocus, severalDrives, chooseDrive, keyOf, refreshDrives, refreshPresets, markBurned, run }
+  return { view, drives, driveStuck, driveBusy, presets, driveKey, presetId, drive, preset, config, designLocation, error, job, holo, canBack, back, pendingCode, discPreview, thanksOpen, codeFocus, severalDrives, chooseDrive, keyOf, refreshDrives, refreshPresets, markBurned, run }
 })

@@ -277,7 +277,7 @@ import { useStudio } from '../stores/studio'
 import { accent, ACCENTS, themePreference, type ThemePreference } from '../theme'
 import { appVersion, canCheckUpdate, checkForUpdate, checking, notesOpen, update } from '../updater'
 
-const TOUR_NAMES: Record<TutorialId, string> = { overview: 'nav.home', models: 'nav.models', calibrate: 'nav.calibrate', carve: 'nav.carve', design: 'nav.holo' }
+const TOUR_NAMES: Record<TutorialId, string> = { overview: 'nav.home', models: 'nav.models', calibrate: 'nav.calibrate', design: 'nav.holo' }
 
 /** The servo safety line the build measures against; going past it is allowed but warned. */
 const MAX_SECTOR_DARK = 0.7

@@ -12,7 +12,6 @@ function tourHere(s: ReturnType<typeof useStudio>): TutorialId | null {
     case 'home': return 'overview'
     case 'models': return 'models'
     case 'calibrate': return 'calibrate'
-    case 'carve': return 'carve'
     case 'holo': return s.holo?.editing() ? 'design' : null
     default: return null
   }

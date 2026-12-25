@@ -210,7 +210,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
     const shown = [...st.images].sort((a, b) => depth(b) - depth(a))
     const ids = new Set(shown.map((i) => i.id))
     for (const [id, e] of entries) if (!ids.has(id)) drop(id, e)
-    // Share of the diameter to mm, y down to y up: the carve page's frame to the scene's.
+    // Share of the diameter to mm, y down to y up: the picture's frame to the scene's.
     const across = 2 * st.outerRadiusMm
     shown.forEach((img, order) => {
       const url = st.thumbnails[img.path] ?? ''

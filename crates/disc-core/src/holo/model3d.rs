@@ -754,7 +754,7 @@ pub struct Scene {
     /// Files written in the inner ring; the picture is carved outside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<super::data_area::DataArea>,
-    /// Solve and burn with the dead-zone carriers too (`design::dead_zone_codebook`), an
+    /// Solve and burn with the dead-zone carriers too (`design::book`), an
     /// experiment for colour near the dead diameter; it changes the codebook for everything the
     /// design shows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

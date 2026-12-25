@@ -106,7 +106,7 @@ import { round1, type HoloCrop, type HoloImage, type HoloPosition, type HoloScen
 type Model = Placed<HoloSceneObject>
 type Picture = Placed<HoloImage>
 import { createPositionCropMasks, inPositionCrop, inSingleCrop } from '../holo/cropGlsl'
-import { COLOUR_REACH, COLOUR_REACH_DEAD_ZONE, CROP_EDGE, CROP_EDGE_BACK, spinLookDeg, ZONE_KIND_VALUE, zonesMaterial, type ZoneKind } from '../holo/usability'
+import { CROP_EDGE, CROP_EDGE_BACK, spinLookDeg, ZONE_KIND_VALUE, zonesMaterial, type ZoneKind } from '../holo/usability'
 import { layerBox, layerExtent } from '../layers'
 
 /** Something the pointer finds on the disc. */
@@ -203,7 +203,8 @@ const props = defineProps<{
   /** How much of the left side a panel covers, px: the axes stand clear of it. */
   insetLeft?: number
   /** The design is solved with the dead-zone carriers, so colour pictures can be used further in. */
-  deadZoneCarriers: boolean
+  /** `colourReachOf` this disc. */
+  colourReach: [number, number]
 }>()
 
 const emit = defineEmits<{
@@ -598,7 +599,7 @@ function updateZones() {
   u.distance.value = props.distanceMm
   u.kind.value = ZONE_KIND_VALUE[props.zones]
   u.edge.value = shownCrop() ? CROP_EDGE_BACK : CROP_EDGE
-  ;(u.colourReach.value as Vector2).set(...(props.deadZoneCarriers ? COLOUR_REACH_DEAD_ZONE : COLOUR_REACH))
+  ;(u.colourReach.value as Vector2).set(...props.colourReach)
   u.inner.value = pictureInner()
   u.outer.value = props.outerRadiusMm
   const here = currentPosition()
@@ -2080,7 +2081,7 @@ watch(() => [props.positions, props.positionId, props.thumbnails], () => {
   updateZones()
   syncPictures()
 }, { deep: true })
-watch(() => [props.lampMm, props.distanceMm, props.zones, props.deadZoneCarriers, props.selectedCropId], () => {
+watch(() => [props.lampMm, props.distanceMm, props.zones, props.colourReach, props.selectedCropId], () => {
   updateZones()
   syncLamp()
   eyeCamera?.place(props.distanceMm)

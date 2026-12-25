@@ -65,6 +65,8 @@ export interface AiDesigner {
   name: () => string
   folder: () => string | null
   radii: () => { inner: number; outer: number }
+  /** Where colour works on the disc in use (`colourReachOf`). */
+  colourReach: () => [number, number]
   readPictures: (files: string[]) => Promise<ArtworkAnalysis[]>
   /** Reads every file a scene names; gives those that cannot be. */
   readFiles: (scene: HoloScene) => Promise<string[]>
@@ -740,7 +742,7 @@ export function createAiTools(d: AiDesigner): AiTools {
         if (a.zones != null) {
           const data = await dataRing(d.scene.value).catch(() => null)
           const { inner, outer } = d.radii()
-          drawZones(shot, { kind: zones, light: lightOf(d.scene.value, q), innerMm: Math.max(inner, data?.outerMm ?? 0), outerMm: outer, spin: !!q.spin, deadZoneCarriers: !!d.scene.value.deadZoneCarriers })
+          drawZones(shot, { kind: zones, light: lightOf(d.scene.value, q), innerMm: Math.max(inner, data?.outerMm ?? 0), outerMm: outer, spin: !!q.spin, colourReach: d.colourReach() })
         }
         out.push(jpeg(shot))
         k++

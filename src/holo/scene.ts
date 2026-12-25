@@ -205,7 +205,7 @@ export interface HoloLight {
 }
 
 /**
- * A picture placed as on the carve page in its position's own frame: upright with the position at
+ * A picture placed in its position's own frame: upright with the position at
  * the top (`disc_core::holo::model3d::SceneImage`).
  *
  * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
@@ -294,12 +294,12 @@ export function viewerEyeDiscMm(distanceMm: number, tiltDeg: number, headXMm: nu
 
 export function discRadiiMm(preset: DiscGeometryPreset | null | undefined, sizeCm?: DiscSizeCm): { inner: number; outer: number } {
   if (sizeCm != null) {
-    if (preset && preset.media !== 'cd' && (preset.outerRadiusMm < MINI_DISC_THRESHOLD_MM ? 8 : 12) === sizeCm) {
+    if (preset && (preset.outerRadiusMm < MINI_DISC_THRESHOLD_MM ? 8 : 12) === sizeCm) {
       return { inner: preset.innerRadiusMm, outer: preset.outerRadiusMm }
     }
     return { inner: DEFAULT_DATA_INNER_MM, outer: defaultDataOuterMm(sizeCm) }
   }
-  if (!preset || preset.media === 'cd') {
+  if (!preset) {
     return { inner: DEFAULT_DATA_INNER_MM, outer: DEFAULT_DATA_OUTER_MM }
   }
   return { inner: preset.innerRadiusMm, outer: preset.outerRadiusMm }

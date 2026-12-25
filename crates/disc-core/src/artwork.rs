@@ -557,14 +557,6 @@ impl Composition {
     }
 }
 
-/// The picture squeezed onto a `size` square for the live preview: per pixel its luma,
-/// then its coverage. The preview stretches it back to the picture's own shape.
-pub fn preview_texture(path: &Path, size: u32) -> Result<Vec<u8>, String> {
-    let img = open_image(path)?;
-    let p = Picture::from_rgba(&img.resize_exact(size, size, FilterType::Triangle).to_rgba8());
-    Ok(p.luma.iter().zip(&p.alpha).flat_map(|(&l, &a)| [l, a]).collect())
-}
-
 fn composite_luma(rgba: [u8; 4]) -> u8 {
     let [r, g, b, a] = rgba;
     let y = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
@@ -904,16 +896,6 @@ pub(crate) mod tests {
             let top = if inward { -high / 2.0 } else { high / 2.0 };
             near(at(radius * (top / radius).exp(), span / 2.0), (0.5, 0.0));
         }
-    }
-
-    #[test]
-    fn preview_texture_interleaves_luma_and_coverage() {
-        let d = tmp("texture");
-        let p = write_png(&d, "a.png", 4, 4, |x, _| if x < 2 { [0, 0, 0, 255] } else { [0, 0, 0, 0] });
-        let t = preview_texture(&p, 4).unwrap();
-        assert_eq!(t.len(), 4 * 4 * 2);
-        assert_eq!((t[0], t[1]), (0, 255));
-        assert_eq!((t[6], t[7]), (255, 0), "clear");
     }
 
     #[test]

@@ -11,7 +11,7 @@ import { driveScope, learnedSeconds, recordRun } from '../timings'
 import { notifySuccess } from '../notices'
 import { countForStar } from '../starPrompt'
 import { removeTask, setTask } from '../tasks'
-import type { BurnProgress, CarveProgress, DiscGeometryPreset } from '../types'
+import type { BurnProgress, DiscGeometryPreset } from '../types'
 import type { HoloMode } from '../holo/scene'
 import type { Vec3 } from '../holo/constants'
 import { canBurn, midMismatch } from '../disc'
@@ -99,8 +99,6 @@ export interface ProcessRequest {
   version?: string
   /** The step that writes the disc: its progress is the share written. */
   writeStep?: number
-  /** Show the composition growing on the disc as it is written. */
-  reveal?: boolean
   /** Show how to look at the burned hologram on the burn screen. */
   viewing?: ViewingSetup[]
   /** Grows on the disc as it is written. */
@@ -119,8 +117,6 @@ export interface BurnPlan {
   shareable?: DiscGeometryPreset
   onBurned?: () => void
   onDone?: () => void
-  /** Show the composition growing on the disc while it burns. */
-  reveal?: boolean
   /** Show how to look at the burned hologram on the burn screen. */
   viewing?: ViewingSetup[]
   picture?: DiscPicture
@@ -383,7 +379,6 @@ export const useProcess = defineStore('process', () => {
       shareable: plan.shareable,
       onBurned: plan.onBurned,
       writeStep: steps.indexOf(writeStep),
-      reveal: plan.reveal,
       viewing: plan.viewing,
       picture: plan.picture,
       mid: plan.mid,
@@ -545,7 +540,7 @@ export const useProcess = defineStore('process', () => {
   }
 
   function listen() {
-    on<CarveProgress>('carve://progress', (p) => report(p.percent))
+    on<number>('compose://progress', (p) => report(p))
     on<number>('job://progress', (p) => report(p))
     on<BurnProgress>('burn://progress', (p) => {
       // The first word from the write ends the erase step; the picture only follows the

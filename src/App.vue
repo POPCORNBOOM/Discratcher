@@ -17,7 +17,6 @@
         <Transition name="page"><HomeView v-if="s.view === 'home'" /></Transition>
         <Transition name="page"><ModelsView v-show="s.view === 'models'" /></Transition>
         <Transition name="page"><CalibrateView v-show="s.view === 'calibrate'" /></Transition>
-        <Transition name="page"><CarveView v-show="s.view === 'carve'" /></Transition>
         <Transition name="page"><HoloView v-if="holoVisited" v-show="s.view === 'holo'" /></Transition>
         <Transition name="page"><SettingsView v-if="s.view === 'settings'" /></Transition>
         <Transition name="page"><ProcessView v-if="s.view === 'process'" /></Transition>
@@ -34,7 +33,8 @@
 import { mdiAlertCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call } from './api'
-import { REFERENCE_DVD_BIT_NM } from './holo/constants'
+import { sizeCm } from './catalog'
+import { previewPreset } from './holo/referenceDiscs'
 import { say, t } from './i18n'
 import { designerWanted, listenForAssistant } from './mcp'
 import DiscStage from './components/DiscStage.vue'
@@ -51,7 +51,6 @@ import { useTutorialHost } from './tutorial/host'
 import { startUpdater } from './updater'
 import { reloadUserLocales } from './userLocales'
 import CalibrateView from './views/CalibrateView.vue'
-import CarveView from './views/CarveView.vue'
 import HomeView from './views/HomeView.vue'
 import ModelsView from './views/ModelsView.vue'
 import ProcessView from './views/ProcessView.vue'
@@ -86,8 +85,8 @@ watch(designerWanted, (wanted) => (holoVisited.value ||= wanted))
 // The hologram designer's codebook takes seconds to work out for each disc: done now, in the
 // background, the first preview has it ready.
 watch(
-  () => (s.preset && s.preset.media !== 'cd' ? s.preset.channelBitLengthNm : REFERENCE_DVD_BIT_NM),
-  (nm) => void call('holo_prepare', { channelBitLengthNm: nm }).catch(() => {}),
+  () => previewPreset(s.preset, s.preset ? sizeCm(s.preset) : 12),
+  (preset) => void call('holo_prepare', { preset }).catch(() => {}),
   { immediate: true },
 )
 // A job has a page of its own in the rail: it joins when the page opens, stays while the

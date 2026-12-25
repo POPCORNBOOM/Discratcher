@@ -22,9 +22,14 @@ export const ZONE_GRADE_BLEND = 0.07
  * 0.04 / 0.17 at 0.19, 0.03 / 0.13 from 0.21 up, though there a tilt still shifts them more.
  * `colour_suit` in `turntable.rs` is the same.
  */
-export const COLOUR_REACH: [number, number] = [0.14, 0.26]
+const COLOUR_REACH: [number, number] = [0.14, 0.26]
 /** The same with the dead-zone carriers: 0.17 / 0.30 at 0.07, 0.08 / 0.23 at 0.09, 0.07 / 0.15 at 0.15. Simulated only. */
-export const COLOUR_REACH_DEAD_ZONE: [number, number] = [0.07, 0.24]
+const COLOUR_REACH_DEAD_ZONE: [number, number] = [0.07, 0.24]
+/** The same on a CD, whose marks are twice as long: soft colours 0.36 off at 0, 0.09 at 0.04, 0.08 at 0.08, 0.05 from 0.12 up. Simulated only. */
+const COLOUR_REACH_CD: [number, number] = [0.04, 0.14]
+
+/** Where colour works on this kind of disc; the dead-zone carriers are a DVD's alone. */
+export const colourReachOf = (media: 'dvd' | 'cd', deadZoneCarriers: boolean) => (media === 'cd' ? COLOUR_REACH_CD : deadZoneCarriers ? COLOUR_REACH_DEAD_ZONE : COLOUR_REACH)
 
 /**
  * Where a spinning position is looked at, degrees clockwise from 12 o'clock: a quarter turn on from

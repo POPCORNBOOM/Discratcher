@@ -47,7 +47,7 @@
 </p>
 
 > [!NOTE]
-> Discratcher is at an early stage and **supports DVD and CD-R (CD-R patterns come out faint)**. Blu-ray is not supported yet. The combinations tested so far are under [Platform support](#platform-support), and [issues](https://github.com/POPCORNBOOM/Discratcher/issues) are welcome. For CDs the more mature choice is [DiscImageStudio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio).
+> Discratcher is at an early stage and **supports DVD and CD-R (CD-R patterns come out faint; colour and 3D on them are only simulated so far)**. Blu-ray is not supported yet. The combinations tested so far are under [Platform support](#platform-support), and [issues](https://github.com/POPCORNBOOM/Discratcher/issues) are welcome. For CDs the more mature choice is [DiscImageStudio](https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio).
 
 ## Features
 
@@ -124,7 +124,7 @@ The app looks for a new version at startup, or you can use Help → Check for up
 | DVD+R | Tested (VR5F16-01294) |
 | DVD+RW | Tested (Unis, MKM A02, 14AA0412): a written disc is quick-erased before the burn |
 | DVD-RW | Should work, unverified |
-| CD-R | Tested: the pattern shows but is faint, possibly down to the discs used |
+| CD-R | Grey pictures tested: they show but are faint, possibly down to the discs used. Colour pictures and 3D models are only simulated, not yet burned |
 | CD-RW | Not supported: burns were unreliable in testing |
 | Blu-ray, DVD-RAM, dual-layer DVD | Not supported |
 

@@ -5,16 +5,13 @@ mod community;
 mod depth_model;
 mod mcp;
 
-use disc_core::artwork::{self, ArtworkAnalysis, Composition, Picture};
-use disc_core::composition;
+use disc_core::artwork::{self, ArtworkAnalysis};
 use disc_core::calib::disc_check::{self, DiscCheck, DiscKind};
 use disc_core::calib::ladder::{self, CalibrationResult, LadderConfig};
-use disc_core::carver::{self, CarveJobConfig, CarveJobSummary, Encoding, IsoAudit, Tone};
 use disc_core::drive::{self, burner, OpticalDriveInfo};
 use disc_core::iso9660;
 use disc_core::media::Media;
 use disc_core::preset::DiscGeometryPreset;
-use disc_core::preview::{self, PreviewInput};
 use disc_core::spiral::Spiral;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,12 +23,7 @@ struct Studio {
     cancel: Arc<AtomicBool>,
     /// Jobs holding a drive exclusively. Quitting waits for them to let go.
     holding: Arc<AtomicUsize>,
-    /// Pictures decoded for the fallback preview, by path.
-    pictures: Mutex<std::collections::HashMap<String, Arc<Picture>>>,
 }
-
-/// Long edge of the pictures the previews work from.
-const PREVIEW_EDGE: u32 = 1024;
 
 fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
@@ -393,7 +385,7 @@ async fn generate_calibration_iso(app: AppHandle, output_path: String, total_sec
     }
     blocking(move || {
         iso9660::generate_calibration_iso(Path::new(&output_path), total_sectors, &|p| {
-            let _ = app.emit("carve://progress", p);
+            let _ = app.emit("compose://progress", p);
         })
     })
     .await
@@ -561,103 +553,6 @@ async fn analyze_artwork(image_path: String) -> Result<ArtworkAnalysis, String> 
     blocking(move || artwork::analyze(Path::new(&image_path))).await
 }
 
-fn preview_art(state: &Studio, cfg: &CarveJobConfig) -> Result<Composition, String> {
-    let mut cache = state.pictures.lock().unwrap();
-    cache.retain(|path, _| cfg.layers.iter().any(|l| &l.path == path));
-    let mut layers = Vec::with_capacity(cfg.layers.len());
-    for l in &cfg.layers {
-        let picture = match cache.get(&l.path) {
-            Some(p) => p.clone(),
-            None => {
-                let p = Arc::new(Picture::load(Path::new(&l.path), Some(PREVIEW_EDGE))?);
-                cache.insert(l.path.clone(), p.clone());
-                p
-            }
-        };
-        layers.push((l.clone(), picture));
-    }
-    Ok(Composition::new(layers))
-}
-
-/// The native preview, for where the window has no WebGL.
-#[tauri::command]
-async fn simulate_disc_preview(
-    app: AppHandle,
-    config: CarveJobConfig,
-    preview_size: u32,
-) -> Result<String, String> {
-    blocking(move || {
-        let state = app.state::<Studio>();
-        let art = preview_art(&state, &config)?;
-        let spiral = config.preset.spiral()?;
-        let tone = Tone::from_duty(config.servo_safe_dither, config.max_dark_duty_cycle);
-        preview::render_data_url(&PreviewInput {
-            design: &spiral,
-            actual: &spiral,
-            art: &art,
-            min_luma: if tone.servo_safe { tone.min_luma } else { 0.0 },
-            size: preview_size.clamp(128, 2048),
-        })
-    })
-    .await
-}
-
-/// A picture for the live preview as raw bytes (see `artwork::preview_texture`); the disc
-/// renderer places and tones it every frame.
-#[tauri::command]
-async fn preview_texture(image_path: String) -> Result<tauri::ipc::Response, String> {
-    blocking(move || artwork::preview_texture(Path::new(&image_path), PREVIEW_EDGE))
-        .await
-        .map(tauri::ipc::Response::new)
-}
-
-#[tauri::command]
-async fn save_composition(path: String, layers: Vec<serde_json::Map<String, serde_json::Value>>) -> Result<(), String> {
-    blocking(move || {
-        let bytes = composition::pack(&layers)?;
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())
-    })
-    .await
-}
-
-/// The pictures are copied into the app's own folder, so the layers stay valid after
-/// the composition file moves.
-#[tauri::command]
-async fn open_composition(app: AppHandle, path: String) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, String> {
-    let images = app.path().app_data_dir().map_err(|e| e.to_string())?.join("images");
-    blocking(move || {
-        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-        composition::unpack(&bytes, &images)
-    })
-    .await
-}
-
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct BuiltIso {
-    summary: CarveJobSummary,
-    audit: IsoAudit,
-}
-
-#[tauri::command]
-async fn build_carved_iso(
-    app: AppHandle,
-    state: State<'_, Studio>,
-    config: CarveJobConfig,
-    disc_image: Option<u32>,
-) -> Result<BuiltIso, String> {
-    let cancel = fresh_cancel(&state);
-    blocking(move || {
-        let image_sectors = config.preset.image_sectors(disc_image);
-        let summary = carver::build_iso(&config, image_sectors, &cancel, &|p| {
-            let _ = app.emit("carve://progress", p);
-        })?;
-        let audit = carver::audit_iso(Path::new(&summary.output_iso_path), &Encoding::of(&config))?;
-        Ok(BuiltIso { summary, audit })
-    })
-    .await
-}
-
 /// Load a 3D mesh (OBJ / glTF / GLB or `builtin:star`) into a normalized, size-limited binary
 /// buffer for the 3D scene editor viewport, with UVs, groups and base-colour materials/textures.
 #[tauri::command]
@@ -685,7 +580,7 @@ fn solved_scene(
             return Ok(v.clone());
         }
     }
-    let shared = design::codebook_for(scene, preset.channel_bit_length_nm * 1e-3);
+    let shared = design::codebook_for(scene, preset);
     // The picture is solved outside the data ring. A file gone missing shows when burning,
     // not as a preview that stops working.
     let planned = disc_core::holo::data_area::plan_scene(scene, preset, preset.image_sectors(None)).ok().flatten();
@@ -765,13 +660,13 @@ async fn holo_scene_weights(
     .await
 }
 
-/// Works out what the hologram designer needs for discs of this bit length ahead of time: the
+/// Works out what the hologram designer needs for discs like this ahead of time: the
 /// codebook takes seconds, which would otherwise come out of the first preview.
 #[tauri::command]
-async fn holo_prepare(channel_bit_length_nm: f64) -> Result<(), String> {
+async fn holo_prepare(preset: DiscGeometryPreset) -> Result<(), String> {
     blocking(move || {
-        disc_core::holo::design::shared_codebook(channel_bit_length_nm * 1e-3);
-        disc_core::holo::design::carve_looks(channel_bit_length_nm * 1e-3);
+        // The codebook too: they are on its scale.
+        disc_core::holo::design::carve_looks(preset.media, preset.bit_um());
         Ok(())
     })
     .await
@@ -782,19 +677,14 @@ async fn holo_prepare(channel_bit_length_nm: f64) -> Result<(), String> {
 #[tauri::command]
 async fn holo_response_tables(preset: DiscGeometryPreset, dead_zone_carriers: Option<bool>) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        let bit_um = preset.channel_bit_length_nm * 1e-3;
-        let shared = if dead_zone_carriers.unwrap_or(false) {
-            disc_core::holo::design::dead_zone_codebook(bit_um)
-        } else {
-            disc_core::holo::design::shared_codebook(bit_um)
-        };
-        let carve = disc_core::holo::design::carve_looks(preset.channel_bit_length_nm * 1e-3);
+        let shared = disc_core::holo::design::book(preset.media, preset.bit_um(), dead_zone_carriers.unwrap_or(false));
+        let carve = disc_core::holo::design::carve_looks(preset.media, preset.bit_um());
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::response_tables(&shared.1, &carve, preset.base_pitch_um)))
     })
     .await
 }
 
-/// How flat pictures are dithered: the carve page's own settings.
+/// How flat pictures are dithered.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlatTone {
@@ -817,13 +707,13 @@ async fn holo_build_scene_iso(
     blocking(move || {
         let image_sectors = preset.image_sectors(disc_image);
         let s = solved_scene(&scene, &options, &preset)?;
-        let shared = disc_core::holo::design::codebook_for(&scene, preset.channel_bit_length_nm * 1e-3);
-        // Flat pictures at full size, as the carve page burns them.
+        let shared = disc_core::holo::design::codebook_for(&scene, &preset);
+        // Flat pictures at full size.
         let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
         let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
         let data = disc_core::holo::data_area::plan_scene(&scene, &preset, image_sectors)?;
         disc_core::holo::design::build_iso(&preset, image_sectors, &shared.0, &s.solved, flat.as_ref().map(|f| (f, tone)), data.as_ref(), &output_iso_path, &cancel, &|p| {
-            let _ = app.emit("carve://progress", p);
+            let _ = app.emit("compose://progress", p);
         })
     })
     .await
@@ -1213,11 +1103,6 @@ pub fn run() {
             user_locales,
             check_calibration_disc,
             analyze_artwork,
-            simulate_disc_preview,
-            preview_texture,
-            save_composition,
-            open_composition,
-            build_carved_iso,
             burn_iso_to_drive,
             holo_load_mesh,
             scene_check,

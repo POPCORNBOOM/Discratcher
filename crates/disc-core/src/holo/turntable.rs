@@ -4,7 +4,7 @@
 //! its own angle. Tracks run in circles, so depth works best near 12 and 6 o'clock of that
 //! position, and those places lie elsewhere on the disc for every other one. Each position is
 //! solved by itself; a cell of the disc belongs to one position only. Everything no object
-//! covers is one dark sequence (`design::BACKGROUND_MOTIF`).
+//! covers is one dark sequence (`design::BACKGROUND_MOTIF`), or on a CD whichever is darkest there.
 
 use super::codebook::Codebook;
 use super::design::{self, Responses, Solved};
@@ -12,6 +12,7 @@ use super::flat;
 #[cfg(test)]
 use super::design::ViewSpec;
 use super::ink;
+use super::lightfield;
 use super::model3d::{self, Mesh, Position, Scene, SceneObject, Vertex};
 use super::scene;
 use super::testchart::{linear_srgb_to_oklab, OKLAB_M1, OKLAB_M2};
@@ -73,8 +74,6 @@ pub const DEFAULT_PICTURE_EXPOSURE: f64 = 1.0;
 pub const LAMP_MM: [f64; 3] = [150.0, 0.0, 400.0];
 /// Heads outside the window that are asked for evenness only, mm.
 const WIDE_MM: [f64; 4] = [60.0, 85.0, 120.0, 170.0];
-/// Share of a sector the drive writes itself, which shows as plain data.
-pub(crate) const PLAIN_LEAK: f64 = 0.153;
 /// A cell is an object's when some view asks for this much light of it.
 const LIT: f32 = 0.004;
 /// Depth kept either side of an object's own, mm.
@@ -214,7 +213,7 @@ fn transform_background(crop: &flat::PositionCrop<'_>, poses: &[(V3, V3)], resp:
             let (gt, gr) = scene::g_at(&sc, p[0], p[1]);
             let plain_y = luma(resp.at(plain, gt, gr));
             for j in 0..k {
-                let y = (1.0 - PLAIN_LEAK) * luma(resp.at(j, gt, gr)) + PLAIN_LEAK * plain_y;
+                let y = (1.0 - resp.leak) * luma(resp.at(j, gt, gr)) + resp.leak * plain_y;
                 if y > max_y[j] {
                     max_y[j] = y;
                 }
@@ -231,6 +230,19 @@ fn transform_background(crop: &flat::PositionCrop<'_>, poses: &[(V3, V3)], resp:
         }
     }
     (best, best_y)
+}
+
+/// The option whose brightest look over `poses`, for an eye used to the place, is the dimmest at
+/// `(x, y)`.
+fn darkest_at(x: f64, y: f64, poses: impl Iterator<Item = (V3, V3)>, resp: &Responses) -> usize {
+    let mut brightest = vec![0.0f64; resp.options];
+    for (eye, lamp) in poses {
+        let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
+        for (j, b) in brightest.iter_mut().enumerate() {
+            *b = b.max(lightfield::luma(resp.adapted(j, gt, gr)));
+        }
+    }
+    (0..resp.options).min_by(|&a, &b| brightest[a].total_cmp(&brightest[b])).unwrap_or(0)
 }
 
 fn place_normalized_with(norm: &Mesh, obj: &SceneObject, transform: Option<&[f64; 16]>, angle: f64, thickness_mm: f64) -> Mesh {
@@ -448,21 +460,21 @@ fn solve_patch<S: AsRef<[f32]> + Sync>(
             };
             for (v, (eye, lamp)) in poses.iter().enumerate() {
                 let (gt, gr) = scene::g_at(&scene::Scene { light_mm: *lamp, camera_mm: *eye, ..Default::default() }, x, y);
-                let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.at(j, gt, gr)).collect();
+                let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.adapted(j, gt, gr)).collect();
                 let t = target(v, c) as f64 * opts.exposure;
                 for j in 0..k {
-                    row[j] = (1.0 - PLAIN_LEAK) * luma(cols[j]);
+                    row[j] = (1.0 - resp.leak) * luma(cols[j]);
                 }
-                add(&row, (t - PLAIN_LEAK * luma(cols[plain])).max(0.0));
+                add(&row, (t - resp.leak * luma(cols[plain])).max(0.0));
                 // Black has no colour to match. Elsewhere each channel is asked to equal the
                 // brightness, so that a cell too dim to reach its target is still neutral.
                 if colour > 0.0 && t > 1e-6 {
                     let grey = luma(cols[plain]);
                     for ch in 0..3 {
                         for j in 0..k {
-                            row[j] = colour * (1.0 - PLAIN_LEAK) * (cols[j][ch] as f64 - luma(cols[j]));
+                            row[j] = colour * (1.0 - resp.leak) * (cols[j][ch] as f64 - luma(cols[j]));
                         }
-                        add(&row, -colour * PLAIN_LEAK * (cols[plain][ch] as f64 - grey));
+                        add(&row, -colour * resp.leak * (cols[plain][ch] as f64 - grey));
                     }
                 }
             }
@@ -470,19 +482,19 @@ fn solve_patch<S: AsRef<[f32]> + Sync>(
                 for &(eye, lamp, ref_v) in wide_poses {
                     let t = target(ref_v, c) as f64 * opts.exposure;
                     let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
-                    let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.at(j, gt, gr)).collect();
+                    let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.adapted(j, gt, gr)).collect();
                     // Plain data is even from everywhere: be no brighter or dimmer than it.
                     let t = t.min(luma(cols[plain]));
                     for j in 0..k {
-                        row[j] = opts.wide * (1.0 - PLAIN_LEAK) * luma(cols[j]);
+                        row[j] = opts.wide * (1.0 - resp.leak) * luma(cols[j]);
                     }
-                    add(&row, opts.wide * (t - PLAIN_LEAK * luma(cols[plain])).max(0.0));
+                    add(&row, opts.wide * (t - resp.leak * luma(cols[plain])).max(0.0));
                     if colour > 0.0 && t > 1e-6 {
                         for ch in 0..3 {
                             for j in 0..k {
-                                row[j] = opts.wide * colour * (1.0 - PLAIN_LEAK) * (cols[j][ch] as f64 - luma(cols[j]));
+                                row[j] = opts.wide * colour * (1.0 - resp.leak) * (cols[j][ch] as f64 - luma(cols[j]));
                             }
-                            add(&row, -opts.wide * colour * PLAIN_LEAK * (cols[plain][ch] as f64 - luma(cols[plain])));
+                            add(&row, -opts.wide * colour * resp.leak * (cols[plain][ch] as f64 - luma(cols[plain])));
                         }
                     }
                 }
@@ -665,17 +677,17 @@ pub(crate) fn solve_colour_cell(
     let w_sum: f64 = poses.iter().map(|p| p.1).sum::<f64>().max(1e-12);
     let alphas: Vec<f64> = poses.iter().map(|p| p.1 / w_sum).collect();
 
-    // Precompute exposure-normalised linear RGB (including PLAIN_LEAK) per pose and entry.
+    // Precompute exposure-normalised linear RGB (what the drive adds included) per pose and entry.
     let mut cols: Vec<[f64; 3]> = Vec::with_capacity(n_poses * k);
     for &((eye, lamp), _) in poses {
         let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
-        let pl = resp.at(plain, gt, gr);
+        let pl = resp.adapted(plain, gt, gr);
         for j in 0..k {
-            let c = resp.at(j, gt, gr);
+            let c = resp.adapted(j, gt, gr);
             cols.push([
-                ((1.0 - PLAIN_LEAK) * c[0] as f64 + PLAIN_LEAK * pl[0] as f64) * inv_exp,
-                ((1.0 - PLAIN_LEAK) * c[1] as f64 + PLAIN_LEAK * pl[1] as f64) * inv_exp,
-                ((1.0 - PLAIN_LEAK) * c[2] as f64 + PLAIN_LEAK * pl[2] as f64) * inv_exp,
+                ((1.0 - resp.leak) * c[0] as f64 + resp.leak * pl[0] as f64) * inv_exp,
+                ((1.0 - resp.leak) * c[1] as f64 + resp.leak * pl[1] as f64) * inv_exp,
+                ((1.0 - resp.leak) * c[2] as f64 + resp.leak * pl[2] as f64) * inv_exp,
             ]);
         }
     }
@@ -863,7 +875,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         return Err("场景中没有可见模型".into());
     }
     let (n, k) = (opts.grid, resp.options);
-    let bg = design::background_entry(cb).ok_or("码本里没有背景序列")?;
+    // None on a CD, where what is dark depends on the place (`darkest_at`).
+    let bg = design::background_entry(cb);
     let mut patches = Vec::with_capacity(groups.len());
     for g in &groups {
         let pos = &positions[g.at];
@@ -894,8 +907,8 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
     }
 
     let mut weights = vec![0.0f32; n * n * k];
-    for cell in weights.chunks_exact_mut(k) {
-        cell[bg] = 1.0;
+    if let Some(bg) = bg {
+        weights.chunks_exact_mut(k).for_each(|cell| cell[bg] = 1.0);
     }
     // A cell stands where its first cell of the full grid does.
     let fine_cell = |c: usize| (c / n * stride) * fine + c % n * stride;
@@ -1000,19 +1013,39 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
             }
         }
     }
-    // Unlit cells inside the kept sectors of a position with animated models or pictures use
-    // the darkest option over its top animation's sweep (0xA7 glows at high g_t); others keep 0xA7.
-    for (at, pos) in positions.iter().enumerate() {
+    // How a position with animated models or pictures is seen as its top one plays.
+    let sweep_of = |at: usize| -> Option<Vec<(V3, V3)>> {
+        let pos = &positions[at];
         let sweeps = groups
             .iter()
             .filter(|g| g.at == at && g.mode == model3d::Mode::Transform)
             .map(|g| (g.rank, g.shape))
             .chain(animations.iter().filter(|a| a.at == at).map(|a| (a.rank, tilt_or_default(a.image.tilt_deg))));
-        let Some((_, shape)) = sweeps.min_by_key(|s| s.0) else {
-            continue;
-        };
+        let (_, shape) = sweeps.min_by_key(|s| s.0)?;
         let (lamp, seen) = lit(pos);
-        let poses = transform_poses(&position_options(pos, model3d::Mode::Transform, &seen), lamp, shape, pos.phi_deg.to_radians());
+        Some(transform_poses(&position_options(pos, model3d::Mode::Transform, &seen), lamp, shape, pos.phi_deg.to_radians()))
+    };
+    if bg.is_none() {
+        let sweeps: Vec<_> = (0..positions.len()).map(sweep_of).collect();
+        weights.par_chunks_exact_mut(k).enumerate().filter(|(c, _)| owner[*c] == usize::MAX).for_each(|(c, cell)| {
+            let (x, y) = at_mm(c);
+            // Dark for the positions that look at this place, or for all when none does.
+            let looked_at = |at: &usize| kept(*at, x, y);
+            let any = (0..positions.len()).any(|at| looked_at(&at));
+            let poses = (0..positions.len()).filter(|at| !any || looked_at(at)).flat_map(|at| {
+                let (lamp, seen) = lit(&positions[at]);
+                let angle = if positions[at].spin { spin_angle(x, y, spin_look(lamp)) } else { positions[at].phi_deg.to_radians() };
+                let still = colour_poses(&seen, lamp, angle).map(|p| p.0);
+                still.into_iter().chain(sweeps[at].iter().flatten().copied())
+            });
+            cell[darkest_at(x, y, poses, resp)] = 1.0;
+        });
+    }
+    // Unlit cells inside the kept sectors of a position with animated models or pictures use
+    // the darkest option over its top animation's sweep (0xA7 glows at high g_t); others keep 0xA7.
+    for at in 0..positions.len() {
+        let Some(bg) = bg else { break };
+        let Some(poses) = sweep_of(at) else { continue };
         let (t_bg, _) = transform_background(&pos_crops[at], &poses, resp, preset);
         if t_bg == bg {
             continue;
@@ -1084,21 +1117,24 @@ pub fn weight_layers(s: &Solved, flat: &[u8]) -> Vec<u8> {
 }
 
 /// What every option looks like, for drawing on the graphics card: `[options u32][gt u32][gr u32]
-/// [groove u32][carve levels u32]` and `[g max f32][groove spread f32]`, the responses as RGB
+/// [groove u32][carve levels u32]` and `[g max f32][groove spread f32][leak f32]`, the responses as RGB
 /// floats ordered option, gt, gr, then the carve page's bytes at each level
 /// (`design::carve_looks`) the same way, then the groove's rainbow by `|g_r|` at `g_t = 0`.
+///
+/// Looks are shares of the white of their place, as the solver has them (`Responses::shown`).
 pub fn response_tables(resp: &Responses, carve: &[Vec<[f32; 3]>], pitch_um: f64) -> Vec<u8> {
     const GROOVE: usize = 512;
     let mut out = Vec::new();
     for v in [resp.options, resp.gt_bins, resp.gr_bins, GROOVE, carve.len()] {
         out.extend_from_slice(&(v as u32).to_le_bytes());
     }
-    for v in [design::G_MAX as f32, design::GROOVE_SOURCE as f32] {
+    for v in [design::G_MAX as f32, design::GROOVE_SOURCE as f32, resp.leak as f32] {
         out.extend_from_slice(&v.to_le_bytes());
     }
     let mut put = |p: [f32; 3]| p.iter().for_each(|v| out.extend_from_slice(&v.to_le_bytes()));
-    resp.rgb.iter().flatten().for_each(|p| put(*p));
-    carve.iter().flatten().for_each(|p| put(*p));
+    for looks in resp.rgb.iter().chain(carve) {
+        looks.iter().enumerate().for_each(|(i, p)| put(resp.shown(i / resp.gr_bins, *p)));
+    }
     (0..GROOVE).for_each(|i| put(design::groove_rainbow(i as f64 / (GROOVE - 1) as f64 * design::G_MAX, pitch_um)));
     out
 }
@@ -1223,7 +1259,7 @@ mod tests {
         let on = Scene { dead_zone_carriers: true, ..off.clone() };
         let opts = Options { grid: 64, ..Default::default() };
         let look = |sc: &Scene| {
-            let cb = design::codebook_for(sc, 0.1333);
+            let cb = design::codebook_for(sc, &reference_preset());
             let sol = solve(sc, &opts, &cb.0, &cb.1, &preset).unwrap();
             assert_eq!(sol.solved.weights.len(), 64 * 64 * cb.1.options);
             for cell in sol.solved.weights.chunks_exact(cb.1.options) {
@@ -1321,6 +1357,124 @@ mod tests {
     /// Every model at the first position.
     fn scene(phis: &[f64], objects: Vec<SceneObject>) -> Scene {
         spread(phis, objects.into_iter().map(|o| ("0", o)).collect())
+    }
+
+    /// A cell of `weights` at (`x`, `y`) on a disc with no `leak`, for an eye used to the place.
+    fn adapted_look(weights: &[f32], x: f64, y: f64, (eye, lamp): (V3, V3), resp: &Responses) -> [f64; 3] {
+        let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
+        let mut c = [0.0f64; 3];
+        for (j, w) in weights.iter().enumerate() {
+            c.iter_mut().zip(resp.adapted(j, gt, gr)).for_each(|(c, v)| *c += (*w * v) as f64);
+        }
+        c
+    }
+
+    fn luma_of(c: [f64; 3]) -> f64 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// A CD at the usual lamp: colours come out close, for an eye used to the place, anywhere the
+    /// designer says colour works there (`COLOUR_REACH_CD` in `usability.ts`), and black is dark.
+    #[test]
+    fn cd_colours_come_close_wherever_the_zones_show_them() {
+        let preset = crate::preset::cd_test_preset();
+        let shared = design::book(preset.media, preset.bit_um(), false);
+        let resp = &shared.1;
+        let opts = Options::default();
+        let poses = colour_poses(&opts, LAMP_MM, 0.0);
+        let (eye, lamp) = poses[0].0;
+        let sc = scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() };
+        let seen = |x: f64, y: f64, rgb: [f32; 3]| adapted_look(&solve_colour_cell(x, y, rgb, 1.0, &poses, resp), x, y, (eye, lamp), resp);
+        let mut places = 0;
+        for r in [30.0f64, 41.0, 52.0] {
+            for deg in (0..360).step_by(10) {
+                let (x, y) = (r * (deg as f64).to_radians().sin(), -r * (deg as f64).to_radians().cos());
+                let (gt, gr) = scene::g_at(&sc, x, y);
+                if gt.abs() < 0.15 || gr.abs() > 0.3 {
+                    continue;
+                }
+                places += 1;
+                let soft = [[200.0f32, 150.0, 120.0], [120.0, 160.0, 200.0], [150.0, 190.0, 130.0], [128.0; 3], [230.0; 3]];
+                let error = |rgb: [f32; 3]| {
+                    let (a, b) = (linear_srgb_to_oklab(seen(x, y, rgb)), linear_srgb_to_oklab(rgb.map(srgb_to_linear)));
+                    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+                };
+                let mean = soft.into_iter().map(error).sum::<f64>() / soft.len() as f64;
+                assert!(mean < 0.1, "{mean:.3} off at |g_t| {:.2}", gt.abs());
+                let (white, black) = (luma_of(seen(x, y, [255.0; 3])), luma_of(seen(x, y, [0.0; 3])));
+                assert!(white > 2.5 * black, "white {white:.2}, black {black:.2} at |g_t| {:.2}", gt.abs());
+            }
+        }
+        assert!(places > 20, "{places}");
+    }
+
+    /// The page draws a CD as it was solved: white near white, black well under it, nothing lit
+    /// where no light comes back.
+    #[test]
+    fn cd_tables_show_what_was_solved() {
+        let preset = crate::preset::cd_test_preset();
+        let shared = design::book(preset.media, preset.bit_um(), false);
+        let resp = &shared.1;
+        let carve = design::carve_looks(preset.media, preset.bit_um());
+        let floats: Vec<f32> = response_tables(resp, &carve, preset.base_pitch_um)[20..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(floats[2], 0.0, "no leak on a CD");
+        let look = |option: usize, gt: f64| {
+            let row = (gt / design::G_MAX * (resp.gt_bins - 1) as f64).round() as usize;
+            let at = 3 + ((option * resp.gt_bins + row) * resp.gr_bins) * 3;
+            [0, 1, 2].map(|c| floats[at + c] as f64)
+        };
+        let poses = colour_poses(&Options::default(), LAMP_MM, 0.0);
+        let (eye, lamp) = poses[0].0;
+        for (x, y) in [(0.0, -41.0), (0.0, 41.0), (25.0, -35.0), (-25.0, -35.0)] {
+            let gt = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y).0.abs();
+            let seen = |rgb: [f32; 3]| {
+                let w = solve_colour_cell(x, y, rgb, 1.0, &poses, resp);
+                luma_of([0, 1, 2].map(|c| w.iter().enumerate().map(|(j, w)| *w as f64 * look(j, gt)[c]).sum()))
+            };
+            let (white, black) = (seen([255.0; 3]), seen([0.0; 3]));
+            assert!((0.4..=1.1).contains(&white) && white > 2.5 * black, "|g_t| {gt:.2}: white {white:.2}, black {black:.2}");
+        }
+        assert!((0..resp.options).all(|j| luma_of(look(j, 0.0)) < 0.05), "the dead zone stays dark");
+        let dvd = design::book(crate::media::Media::Dvd, 0.1333, false);
+        assert!(dvd.1.rgb[0].iter().enumerate().all(|(i, p)| dvd.1.shown(i / dvd.1.gr_bins, *p) == *p), "a DVD is drawn as it is");
+    }
+
+    /// A model on a CD stands out from the disc around it, though nothing there is truly dark.
+    #[test]
+    fn cd_model_stands_out_from_its_background() {
+        // Real parallax splits the light between more views, so it stands out less.
+        for (mode, highlights) in [(model3d::Mode::Transform, 2.5), (model3d::Mode::Real, 1.6)] {
+            let (lit, mid, back) = cd_star(mode);
+            println!("{mode:?}: lit {lit:.3}, middling {mid:.3}, background {back:.3}");
+            assert!(lit > highlights * back, "{mode:?}: lit {lit:.3}, background {back:.3}");
+            assert!(mode != model3d::Mode::Transform || mid > 1.5 * back, "middling {mid:.3}, background {back:.3}");
+        }
+    }
+
+    /// How bright a star's highlights, its middling parts and the disc around it come out on a CD.
+    fn cd_star(mode: model3d::Mode) -> (f64, f64, f64) {
+        let preset = crate::preset::cd_test_preset();
+        let shared = design::book(preset.media, preset.bit_um(), false);
+        let opts = Options { grid: 128, ..Default::default() };
+        let model = SceneObject { mode, ..star(0.0, 41.0) };
+        let sol = solve(&scene(&[0.0], vec![model]), &opts, &shared.0, &shared.1, &preset).unwrap();
+        let pose = eye_and_lamp(&opts, LAMP_MM, 0.0, 0.0);
+        let (mut star, mut around) = (vec![], vec![]);
+        for (i, cell) in sol.solved.weights.chunks_exact(sol.solved.options).enumerate() {
+            let at = |i: usize| ((i as f64 + 0.5) / opts.grid as f64 - 0.5) * 2.0 * preset.outer_radius_mm;
+            let (x, y) = (at(i % opts.grid), at(i / opts.grid));
+            let luma = luma_of(adapted_look(cell, x, y, pose, &shared.1));
+            match x.hypot(y + 41.0) {
+                d if d < 10.0 => star.push(luma),
+                d if d > 14.0 && d < 17.0 && (preset.inner_radius_mm..preset.outer_radius_mm).contains(&x.hypot(y)) => around.push(luma),
+                _ => {}
+            }
+        }
+        let share = |v: &mut Vec<f64>, p: f64| {
+            v.sort_by(f64::total_cmp);
+            v[(v.len() as f64 * p) as usize]
+        };
+        (share(&mut star, 0.9), share(&mut star, 0.5), share(&mut around, 0.5))
     }
 
     #[test]
@@ -1481,7 +1635,7 @@ mod tests {
                     rgb[ch] += w[j] as f64 * c[ch] as f64;
                 }
             }
-            rgb.map(|v| v * (1.0 - PLAIN_LEAK)).iter().zip(pl).map(|(v, p)| v + PLAIN_LEAK * p as f64).collect::<Vec<_>>().try_into().unwrap()
+            rgb.map(|v| v * (1.0 - resp.leak)).iter().zip(pl).map(|(v, p)| v + resp.leak * p as f64).collect::<Vec<_>>().try_into().unwrap()
         };
         let look = spin_look(top_lamp);
         for hx in [0.0] {
@@ -1532,7 +1686,7 @@ mod tests {
                     rgb[ch] += w[j] as f64 * c[ch] as f64;
                 }
             }
-            std::array::from_fn(|ch| (1.0 - PLAIN_LEAK) * rgb[ch] + PLAIN_LEAK * pl[ch] as f64)
+            std::array::from_fn(|ch| (1.0 - resp.leak) * rgb[ch] + resp.leak * pl[ch] as f64)
         };
         let (red, blue) = (seen(-7.0, -41.0), seen(7.0, -41.0));
         assert!(red[0] > 2.0 * red[1] && red[0] > 2.0 * red[2], "red half at the look should be red: {red:?}");
@@ -1589,7 +1743,7 @@ mod tests {
                 }
             }
             for ch in 0..3 {
-                rgb[ch] = (1.0 - PLAIN_LEAK) * rgb[ch] + PLAIN_LEAK * pl[ch] as f64;
+                rgb[ch] = (1.0 - resp.leak) * rgb[ch] + resp.leak * pl[ch] as f64;
             }
             let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
             let lab = linear_srgb_to_oklab(rgb);
@@ -1639,7 +1793,7 @@ mod tests {
                     }
                 }
                 for ch in 0..3 {
-                    rgb[ch] = (1.0 - PLAIN_LEAK) * rgb[ch] + PLAIN_LEAK * pl[ch] as f64;
+                    rgb[ch] = (1.0 - resp.leak) * rgb[ch] + resp.leak * pl[ch] as f64;
                 }
                 let lab = linear_srgb_to_oklab(rgb);
                 ((lab[0] - target_lab[0]).powi(2) + (lab[1] - target_lab[1]).powi(2) + (lab[2] - target_lab[2]).powi(2)).sqrt()
@@ -1666,7 +1820,7 @@ mod tests {
         let w = solve_colour_cell(x, y, green, 1.0, &poses, resp);
         let (gt, gr) = scene::g_at(&scene::Scene { light_mm: pose.1, camera_mm: pose.0, ..Default::default() }, x, y);
         let luma = |c: [f32; 3]| 0.2126 * c[0] as f64 + 0.7152 * c[1] as f64 + 0.0722 * c[2] as f64;
-        let seen = (1.0 - PLAIN_LEAK) * (0..k).map(|j| w[j] as f64 * luma(resp.at(j, gt, gr))).sum::<f64>() + PLAIN_LEAK * luma(resp.at(plain, gt, gr));
+        let seen = (1.0 - resp.leak) * (0..k).map(|j| w[j] as f64 * luma(resp.at(j, gt, gr))).sum::<f64>() + resp.leak * luma(resp.at(plain, gt, gr));
         assert!(seen < 1.25 * asked, "robust Oklab solver washed out edge-of-reach green: seen={seen:.3} vs asked={asked:.3}");
     }
 
@@ -1718,7 +1872,7 @@ mod tests {
                 }
             }
             for ch in 0..3 {
-                rgb[ch] = (1.0 - PLAIN_LEAK) * rgb[ch] + PLAIN_LEAK * pl[ch] as f64;
+                rgb[ch] = (1.0 - resp.leak) * rgb[ch] + resp.leak * pl[ch] as f64;
             }
             rgb
         };
@@ -2068,8 +2222,8 @@ mod tests {
         for &(eye, lamp) in &poses {
             let s = scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() };
             let (gt, gr) = scene::g_at(&s, 0.0, -41.0);
-            let y = (1.0 - PLAIN_LEAK) * super::super::lightfield::luma(resp.at(bg_default, gt, gr))
-                + PLAIN_LEAK * super::super::lightfield::luma(resp.at(resp.options - 1, gt, gr));
+            let y = (1.0 - resp.leak) * super::super::lightfield::luma(resp.at(bg_default, gt, gr))
+                + resp.leak * super::super::lightfield::luma(resp.at(resp.options - 1, gt, gr));
             default_max = default_max.max(y);
         }
         println!(
@@ -2431,6 +2585,7 @@ mod tests {
 #[cfg(test)]
 mod frames_study {
     use super::*;
+    use crate::media::Media;
     use crate::holo::{codebook, design, lightfield, model3d, scene};
     use crate::preset::reference_preset;
     use crate::rng::SplitMix64;
@@ -2511,7 +2666,7 @@ mod frames_study {
             let mut row: Vec<f64> = (0..k).map(|j| lightfield::luma(resp.at(j, gt, gr))).collect();
             let mean = row.iter().sum::<f64>() / k as f64;
             for v in &mut row {
-                *v = (*v - mean) * (1.0 - PLAIN_LEAK);
+                *v = (*v - mean) * (1.0 - resp.leak);
             }
             a.extend(row);
         }
@@ -3207,7 +3362,7 @@ mod frames_study {
         if with_periodic {
             all_entries.extend(codebook::periodic_entries(bit_um));
         }
-        let full_cb = Codebook { bit_um, entries: all_entries };
+        let full_cb = Codebook { media: Media::Dvd, bit_um, entries: all_entries };
         let full_resp = design::responses_with_ref_peak(&full_cb, n_swatch, bit_um, design::DEFAULT_SOURCE_BLUR, design::DEFAULT_SIGMA_R);
         if keep_swatch {
             return (full_cb, full_resp);
@@ -3217,8 +3372,8 @@ mod frames_study {
         let rgb = full_resp.rgb[n_swatch..].to_vec();
         let options = rgb.len();
         (
-            Codebook { bit_um, entries },
-            Responses { options, gt_bins: full_resp.gt_bins, gr_bins: full_resp.gr_bins, rgb },
+            Codebook { media: Media::Dvd, bit_um, entries },
+            Responses { options, gt_bins: full_resp.gt_bins, gr_bins: full_resp.gr_bins, leak: full_resp.leak, white: full_resp.white.clone(), rgb },
         )
     }
 
@@ -3542,4 +3697,3 @@ mod frames_study {
         }
     }
 }
-

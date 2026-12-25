@@ -83,7 +83,7 @@
           :isolate="isolate && !rendering"
           :zones="zones"
           :inset-left="leftExtent + 12"
-          :dead-zone-carriers="!!scene.deadZoneCarriers"
+          :colour-reach="colourReach"
           @pick="pickOnDisc"
           @image-transform="onImageTransform"
           @crop-transform="onCropTransform"
@@ -130,7 +130,7 @@
           <HoloDesignSettings ref="designSettings" :name="designName" :scene="scene" @name="renameDesign" @describe="setDescription" @size="setDiscSize" />
           <HoloLightSettings :light="light" shared :groups="scene.positions.length" :following="followingLight" @edit="beginControlEdit" @held="lightHeld = $event" />
           <HoloDataSettings :scene="scene" :ring="ring" @edit="beginControlEdit" />
-          <UiAdvanced :label="t('holo.deadZoneCarriers')">
+          <UiAdvanced v-if="media === 'dvd'" :label="t('holo.deadZoneCarriers')">
             <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
             <p class="small muted">{{ t('holo.deadZoneCarriersHint') }}</p>
           </UiAdvanced>
@@ -213,7 +213,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, s
 import { call, on, defaultDesignLocation, pickDesign, pickImage, pickImages, pickModel, pickPngSave, pickFolder, pickSavePath, pickVideo, CANCELLED, revealPath, openInBrowser } from '../api'
 import { discImageFor } from '../disc'
 import type { LocalTemplate } from '../holo/templates'
-import type { ZoneKind } from '../holo/usability'
+import { colourReachOf, type ZoneKind } from '../holo/usability'
 import AddVideoDialog from '../components/AddVideoDialog.vue'
 import DepthModelDialog from '../components/DepthModelDialog.vue'
 import RenderDialog, { type RenderChoice } from '../components/RenderDialog.vue'
@@ -298,7 +298,7 @@ import {
   lightOf,
 } from '../holo/scene'
 import { hasActiveCrop } from '../holo/cropGlsl'
-import { issueOf, sizeCm } from '../catalog'
+import { issueOf, mediaOf, sizeCm } from '../catalog'
 import { t } from '../i18n'
 import { notifyError, notifySuccess } from '../notices'
 import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } from '../stores/process'
@@ -448,15 +448,17 @@ let previewTimer = 0
 
 // ---- Derived values ----
 const designSize = computed<DiscSizeCm>(() => sceneDiscSize(scene.value))
-const presetSize = computed<DiscSizeCm | null>(() => (s.preset && s.preset.media !== 'cd' ? sizeCm(s.preset) : null))
+const presetSize = computed<DiscSizeCm | null>(() => (s.preset ? sizeCm(s.preset) : null))
 const sizeMismatch = computed(() => presetSize.value != null && presetSize.value !== designSize.value)
-const isDvd = computed(() => !!s.preset && s.preset.media !== 'cd')
-const ready = computed(() => isDvd.value && !sizeMismatch.value)
+const ready = computed(() => !!s.preset && !sizeMismatch.value)
+/** The kind of disc the design is shown on: the calibration's. */
+const media = computed(() => mediaOf(previewPreset(s.preset, designSize.value)))
+const colourReach = computed(() => colourReachOf(media.value, !!scene.value.deadZoneCarriers))
 const visibleObjects = computed(() => sceneModels.value.filter((o) => o.visible))
 const hasPreviewSource = computed(() => visibleObjects.value.length > 0 || scenePictures.value.length > 0)
 const canBurn = computed(() => ready.value && hasPreviewSource.value && !s.job)
 /** Why a design cannot be burned with the disc picked. */
-const burnReason = computed(() => (!isDvd.value ? t('holo.needDvd') : sizeMismatch.value ? t('holo.sizeMismatch', { design: designSize.value, preset: presetSize.value ?? 12 }) : ''))
+const burnReason = computed(() => (!s.preset ? t('holo.needPreset') : sizeMismatch.value ? t('holo.sizeMismatch', { design: designSize.value, preset: presetSize.value ?? 12 }) : ''))
 const radii = computed(() => discRadiiMm(s.preset, designSize.value))
 function setDiscSize(next: DiscSizeCm) {
   if (next === designSize.value) return
@@ -757,7 +759,7 @@ function onCropTransform(p: { id: string; x: number; y: number; size: number; st
   syncPickedCrops()
 }
 
-/** How flat pictures are dithered: the carve page's burn safety settings. */
+/** How flat pictures are dithered: the burn safety settings. */
 function carveTone() {
   return { servoSafeDither: s.config.servoSafeDither, maxDarkDutyCycle: s.config.maxDarkDutyCycle }
 }
@@ -1609,7 +1611,7 @@ async function startDesign(start: DesignStart, target: DesignTarget) {
 }
 
 async function loadStart(start: DesignStart) {
-  const defaultSize: DiscSizeCm = s.preset && s.preset.media !== 'cd' ? sizeCm(s.preset) : 12
+  const defaultSize: DiscSizeCm = s.preset ? sizeCm(s.preset) : 12
   if (start.kind === 'blank') {
     const fresh = emptyScene(defaultSize)
     fresh.lampMm = [...LAMP_HELD_MM] as Vec3
@@ -1846,7 +1848,6 @@ function burnDesign() {
     viewing: viewingOf(guidePos),
     picture: designPicture(),
     prepare: build,
-    // A design burned with a calibration proves it as well as a carved picture does.
     mid: preset.mediaId,
     rateIssue: issueOf(preset.id) ?? undefined,
     shareable: preset.id.startsWith('user-') ? preset : undefined,
@@ -1878,6 +1879,7 @@ designerTools.value = createAiTools({
   name: () => designName.value,
   folder: () => designDir.value,
   radii: () => radii.value,
+  colourReach: () => colourReach.value,
   readPictures,
   readFiles: async (sc) => {
     const missing = await ensureMeshesLoaded(allModels(sc))
