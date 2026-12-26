@@ -1,0 +1,22 @@
+{
+  "driveModel": "HL-DT-ST DVD-RAM GHB0N JE01",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "GSD-B-535/Li091613D",
+  "brand": "Banana",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.012426707328007,
+  "outerRadiusMm": 58.07513211986874,
+  "pitchLinear": 4.662715385075065E-8,
+  "pitchQuadratic": 0.00001304002010433011,
+  "pitchCubic": -0.000018921884715583475,
+  "basePitchUm": 0.7412613240925277,
+  "rmsResidualDeg": 0.2021483396897875,
+  "measuredSpanMm": [
+    25.150188500410614,
+    57.10403501220829
+  ],
+  "createdAt": "2026-12-20T14:03:03.612Z",
+  "color": "",
+  "id": "issue-178"
+}

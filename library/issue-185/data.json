@@ -1,0 +1,23 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GUD1N 1.01",
+  "mediaId": "",
+  "stamperCode": "ZD0543-CDRW-M74E",
+  "brand": "unis",
+  "media": "cd",
+  "totalSectors": 359783,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.94576232773247,
+  "outerRadiusMm": 58.05841234053551,
+  "pitchLinear": -0.000005189246635831713,
+  "pitchQuadratic": 0.00003269728066237349,
+  "pitchCubic": -0.00003748423405517533,
+  "basePitchUm": 1.4999741296751812,
+  "rmsResidualDeg": 0.15074705466956229,
+  "measuredSpanMm": [
+    26.024451864921417,
+    57.10382285739872
+  ],
+  "createdAt": "2026-11-18T08:55:58.257Z",
+  "color": "",
+  "id": "issue-185"
+}

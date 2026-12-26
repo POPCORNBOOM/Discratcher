@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS SDRW-08D6S-U LD04",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "YS DVD-R002 S1 LPPBAND",
+  "brand": "百诗嫚",
+  "totalSectors": 2298496,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.91148935676311,
+  "outerRadiusMm": 57.93858211130415,
+  "pitchLinear": -0.00001077245020370557,
+  "pitchQuadratic": 0.000032482282854513864,
+  "pitchCubic": -0.000026866932734517257,
+  "basePitchUm": 0.7381493267626094,
+  "rmsResidualDeg": 0.210097201222538,
+  "measuredSpanMm": [
+    25.049528215018828,
+    56.96894632782078
+  ],
+  "createdAt": "2026-12-21T13:01:33.460Z",
+  "color": "",
+  "id": "issue-180"
+}

@@ -1,0 +1,22 @@
+{
+  "driveModel": "hp HLDS DVDRW  GUD1N LD02",
+  "mediaId": "MCC 004",
+  "stamperCode": "CM870-75656",
+  "brand": "绿联",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.09802318099094,
+  "outerRadiusMm": 58.02559957242412,
+  "pitchLinear": 0.000002970484302795696,
+  "pitchQuadratic": -5.289536363571697E-8,
+  "pitchCubic": -0.000006145838338396174,
+  "basePitchUm": 0.7395407657687008,
+  "rmsResidualDeg": 0.16615801488293166,
+  "measuredSpanMm": [
+    25.227804446122665,
+    57.05713242407325
+  ],
+  "createdAt": "2026-12-13T15:55:13.667Z",
+  "color": "#b0acd4",
+  "id": "issue-144"
+}

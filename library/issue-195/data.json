@@ -1,0 +1,23 @@
+{
+  "driveModel": "PLDS DVD-RW DS8A9SH EL3A",
+  "mediaId": "",
+  "stamperCode": "RTD80M-52359",
+  "brand": "Sony",
+  "color": "#a9afa5",
+  "media": "cd",
+  "totalSectors": 359629,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.938175927538012,
+  "outerRadiusMm": 58.00687272135155,
+  "pitchLinear": -0.000013289399497836758,
+  "pitchQuadratic": 0.000036694413966351634,
+  "pitchCubic": -0.00002832133751934119,
+  "basePitchUm": 1.4975572698746151,
+  "rmsResidualDeg": 0.4411627439757042,
+  "measuredSpanMm": [
+    26.015039763653945,
+    57.053351277127135
+  ],
+  "createdAt": "2026-12-26T08:50:39.131Z",
+  "id": "issue-195"
+}

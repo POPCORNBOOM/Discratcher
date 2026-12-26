@@ -1,0 +1,22 @@
+{
+  "driveModel": "aigo  XL63",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-CFMWM03-5003 83EA0310",
+  "brand": "pdd-拾荒者-可打印-5003 83EA0310",
+  "color": "#c2bcff",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.96775199582023,
+  "outerRadiusMm": 57.95512478359675,
+  "pitchLinear": 0.000050387371285294295,
+  "pitchQuadratic": -0.0001562908848789509,
+  "pitchCubic": 0.00011655584891958446,
+  "basePitchUm": 0.738136082588153,
+  "rmsResidualDeg": 0,
+  "measuredSpanMm": [
+    23.96775199582023,
+    57.95512478359675
+  ],
+  "createdAt": "2026-12-24T08:08:32.791Z",
+  "id": "issue-190"
+}

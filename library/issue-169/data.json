@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS SDRW-08D6S-U A315",
+  "mediaId": "RITEKF1",
+  "stamperCode": "DR5F6O-PW104",
+  "brand": "Verbatim威宝#98472 Printable",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.063110107901508,
+  "outerRadiusMm": 58.22734453997994,
+  "pitchLinear": 9.139424505950714E-7,
+  "pitchQuadratic": -9.20587273107717E-7,
+  "pitchCubic": -4.783632707168855E-7,
+  "basePitchUm": 0.7453079296055383,
+  "rmsResidualDeg": 0.11008325760113388,
+  "measuredSpanMm": [
+    25.204634914265352,
+    57.25349692701887
+  ],
+  "createdAt": "2026-12-17T15:59:51.323Z",
+  "color": "",
+  "id": "issue-169"
+}

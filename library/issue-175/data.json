@@ -1,0 +1,22 @@
+{
+  "driveModel": "TSSTcorp CDDVDW SN-208AB LA03",
+  "mediaId": "RITEK 004",
+  "stamperCode": "v0800042DE305",
+  "brand": "铼德",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.941672623092924,
+  "outerRadiusMm": 58.14378527779665,
+  "pitchLinear": -0.00013674088734062542,
+  "pitchQuadratic": 0.0003220166480769003,
+  "pitchCubic": -0.00020301995570046004,
+  "basePitchUm": 0.7451870074775779,
+  "rmsResidualDeg": 0.29729420706081794,
+  "measuredSpanMm": [
+    25.08697286049236,
+    57.169869685247704
+  ],
+  "createdAt": "2026-12-17T05:01:11.803Z",
+  "color": "#302f3a",
+  "id": "issue-175"
+}

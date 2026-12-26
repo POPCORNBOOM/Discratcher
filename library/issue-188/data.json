@@ -1,0 +1,22 @@
+{
+  "driveModel": "Slimtype DVD A  DU8AESH 6P5M",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "MAPA1OPK14091387",
+  "brand": "Verbatim",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99076470569521,
+  "outerRadiusMm": 57.96447773854419,
+  "pitchLinear": -0.0001283091000737048,
+  "pitchQuadratic": 0.0002995445644212539,
+  "pitchCubic": -0.0002193560997646593,
+  "basePitchUm": 0.7381479890857402,
+  "rmsResidualDeg": 0.9083512622818236,
+  "measuredSpanMm": [
+    25.124863366996983,
+    56.99572551367548
+  ],
+  "createdAt": "2026-12-23T15:25:14.434Z",
+  "color": "#464177",
+  "id": "issue-188"
+}

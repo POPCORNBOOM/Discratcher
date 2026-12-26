@@ -1,0 +1,23 @@
+{
+  "driveModel": "MATSHITA BD-MLT UJ240AS 1.00",
+  "mediaId": "",
+  "stamperCode": "N119qJ17D8105322A2",
+  "brand": "Verbatim",
+  "color": "#9c9ab6",
+  "media": "cd",
+  "totalSectors": 359630,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.27587115404859,
+  "outerRadiusMm": 58.268630987674115,
+  "pitchLinear": 0.000952941034180457,
+  "pitchQuadratic": -0.002379854362982252,
+  "pitchCubic": 0.0016204883014856691,
+  "basePitchUm": 1.504773891792008,
+  "rmsResidualDeg": 0.32556380414742436,
+  "measuredSpanMm": [
+    26.34402804020315,
+    57.314543435930375
+  ],
+  "createdAt": "2026-12-17T11:36:46.471Z",
+  "id": "issue-166"
+}

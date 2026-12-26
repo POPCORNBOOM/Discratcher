@@ -1,0 +1,22 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GP78N 1.02",
+  "mediaId": "",
+  "stamperCode": "DVD-RS0004",
+  "brand": "日盛risheng",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.931300976161996,
+  "outerRadiusMm": 57.98419885087864,
+  "pitchLinear": 0.0000021747614477880904,
+  "pitchQuadratic": -0.000003816464714533645,
+  "pitchCubic": 0.0000012712923749691436,
+  "basePitchUm": 0.7394940867880176,
+  "rmsResidualDeg": 0.15308086062728687,
+  "measuredSpanMm": [
+    25.070077031022592,
+    57.01388764205769
+  ],
+  "createdAt": "2026-12-15T01:32:04.233Z",
+  "color": "",
+  "id": "issue-149"
+}

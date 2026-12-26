@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS DRW-24D5MT 2.00",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-TYMSMO1-136 1003",
+  "brand": "联想",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.93409135025613,
+  "outerRadiusMm": 57.98715566193079,
+  "pitchLinear": 0.000024826632368533903,
+  "pitchQuadratic": -0.00007116061949115753,
+  "pitchCubic": 0.00005541506328900557,
+  "basePitchUm": 0.7395475922577897,
+  "rmsResidualDeg": 0.10447018440750527,
+  "measuredSpanMm": [
+    25.072823642208725,
+    57.01680160941701
+  ],
+  "createdAt": "2026-12-14T10:03:01.329Z",
+  "color": "#9c92ff",
+  "id": "issue-147"
+}

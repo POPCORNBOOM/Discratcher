@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD+-RW DH-16AES DD11",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-CFMWM03-0153 T505",
+  "brand": "Iron Disc",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.17225947041957,
+  "outerRadiusMm": 57.90710044787858,
+  "pitchLinear": 0.000007121408885735434,
+  "pitchQuadratic": 0.000041777624791256224,
+  "pitchCubic": -0.00011479566837491244,
+  "basePitchUm": 0.7340636245291063,
+  "rmsResidualDeg": 0,
+  "measuredSpanMm": [
+    24.17225947041957,
+    57.90710044787858
+  ],
+  "createdAt": "2026-12-22T13:59:26.692Z",
+  "color": "",
+  "id": "issue-184"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "issue-90",
+  "driveModel": "PIONEER DVD-RW DVR-XT11 0403",
+  "mediaId": "RITEK F16",
+  "stamperCode": "Sony DVD+R VR5F16-00934",
+  "brand": "Sony",
+  "color": "#6155d7",
+  "burnedAt": "",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.961395624558858,
+  "outerRadiusMm": 58.05595734858086,
+  "pitchLinear": -0.000024948563306092905,
+  "pitchQuadratic": 0.00006022999328375257,
+  "pitchCubic": -0.000040568771112906325,
+  "basePitchUm": 0.7422207218446795,
+  "rmsResidualDeg": 0.4278046150600862,
+  "measuredSpanMm": [
+    25.10134897973116,
+    57.08446873188382
+  ],
+  "createdAt": "2026-12-03T15:50:41.505Z"
+}
