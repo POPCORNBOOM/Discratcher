@@ -8,9 +8,12 @@
             <UiIcon :path="n.icon" :size="20" />
           </button>
         </TransitionGroup>
-        <button type="button" class="bottom" :class="{ on: s.view === 'settings' }" :aria-label="t('nav.settings')" :aria-current="s.view === 'settings' ? 'page' : undefined" :data-tooltip="t('nav.settings')" @click="s.view = 'settings'">
-          <UiIcon :path="mdiCogOutline" :size="20" />
-        </button>
+        <div class="foot">
+          <McpDots />
+          <button type="button" :class="{ on: s.view === 'settings' }" :aria-label="t('nav.settings')" :aria-current="s.view === 'settings' ? 'page' : undefined" :data-tooltip="t('nav.settings')" @click="s.view = 'settings'">
+            <UiIcon :path="mdiCogOutline" :size="20" />
+          </button>
+        </div>
       </nav>
       <main class="content">
         <DiscStage />
@@ -37,6 +40,7 @@ import { sizeCm } from './catalog'
 import { previewPreset } from './holo/referenceDiscs'
 import { say, t } from './i18n'
 import { designerWanted, listenForAssistant } from './mcp'
+import McpDots from './components/McpDots.vue'
 import DiscStage from './components/DiscStage.vue'
 import TitleBar from './components/TitleBar.vue'
 import StarPrompt from './components/StarPrompt.vue'
@@ -130,7 +134,8 @@ onBeforeUnmount(() => clearTimeout(poll))
 .rail .rail-item-enter-from, .rail .rail-item-leave-to { min-height: 0; max-height: 0; margin-bottom: 0; opacity: 0; }
 .rail button:hover { background-color: var(--oc-bg-hover); }
 .rail button.on { background-color: var(--oc-bg-active); color: var(--oc-fg-accent); }
-.rail .bottom { margin-top: auto; margin-bottom: 0; }
+.foot { margin-top: auto; }
+.rail .foot > button { margin-bottom: 0; }
 .content { position: relative; flex: 1; min-width: 0; display: flex; background: var(--oc-bg-stage); }
 .content > :not(canvas, .lens) { position: relative; }
 </style>

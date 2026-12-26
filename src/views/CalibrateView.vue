@@ -427,6 +427,13 @@ function simulate() {
   s.refreshDrives(true).then(begin)
 }
 
+s.calibration = {
+  inspect: () => (s.drive ? call<DiscKind>('inspect_disc', { driveId: s.drive.id }) : Promise.resolve('none')),
+  burn: burnCalibration,
+  measure: measureCalibration,
+  setLevel: (l) => (level.value = l),
+}
+
 onMounted(() => {
   on<CalibRungEvent>('calib://rung-progress', (e) => {
     const clock = performance.now()

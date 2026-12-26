@@ -159,6 +159,19 @@ pub fn check_burnable(id: &str, iso: &str, overwrite_id: Option<&str>) -> Result
     Ok(d.disc)
 }
 
+/// Refuses an erase of anything but a written rewritable disc, on a platform with an erase of its own.
+pub fn check_erasable(id: &str, overwrite_id: Option<&str>) -> Result<(), String> {
+    let d = list_drives_fresh().into_iter().find(|d| d.id == id).ok_or_else(|| format!("找不到光驱 {id}"))?;
+    check_disc(&d, overwrite_id)?;
+    if d.disc != DiscUse::Erasable {
+        return Err("这张光盘是空白的，不需要擦除".into());
+    }
+    if !erases_before_burn() {
+        return Err("这个平台不能单独擦除光盘，刻录时会直接覆盖".into());
+    }
+    Ok(())
+}
+
 fn check_disc(d: &OpticalDriveInfo, overwrite_id: Option<&str>) -> Result<(), String> {
     if d.probing {
         return Err("系统正在读取这张光盘，请稍候".into());
@@ -315,8 +328,8 @@ fn decorate(mut v: Vec<OpticalDriveInfo>) -> Vec<OpticalDriveInfo> {
     v
 }
 
-/// Quick-erases a written rewritable disc before it is burned again. Only
-/// `burn_iso_to_drive` calls it, after the user pressed the burn button. The erase cannot
+/// Quick-erases a written rewritable disc: `burn_iso_to_drive` before it burns one again, and
+/// `erase_disc`, both only when the user, or an assistant they let near discs, asked for it. The erase cannot
 /// be stopped once started; `cancel` only stops waiting for it.
 pub fn erase(id: &str, cancel: &AtomicBool, on_progress: &mut dyn FnMut(burner::BurnProgress)) -> Result<(), String> {
     on_progress(burner::erase_started());

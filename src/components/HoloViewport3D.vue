@@ -200,8 +200,6 @@ const props = defineProps<{
   groupIds: string[]
   /** What the zones on the disc show. */
   zones: ZoneKind
-  /** How much of the left side a panel covers, px: the axes stand clear of it. */
-  insetLeft?: number
   /** The design is solved with the dead-zone carriers, so colour pictures can be used further in. */
   /** `colourReachOf` this disc. */
   colourReach: [number, number]
@@ -1847,14 +1845,20 @@ function settlePick(e: PointerEvent) {
   if (pressed && props.groupIds.length > 1) emit('pick', pressed, e)
 }
 
+/** The canvas is not yet the size of its place. */
+let resizeDue = false
+/** A canvas given a new size is blank until drawn, so it is drawn at once; until it can be, it stays as it was. */
 function handleResize() {
-  if (!host.value || !renderer || !camera) return
+  if (!host.value?.offsetParent || !renderer || !camera) return
+  resizeDue = making
+  if (making) return
   const w = Math.max(1, host.value.clientWidth)
   const h = Math.max(1, host.value.clientHeight)
   camera.aspect = w / h
   camera.zoom = Math.min(1, camera.aspect / DISC_FITS_ASPECT)
   camera.updateProjectionMatrix()
   renderer.setSize(w, h, false)
+  draw()
 }
 
 // ---- Shaders, made before they are needed ----
@@ -1946,16 +1950,21 @@ function animate() {
   orbit?.update()
   if (unready && !making) void makeShaders()
   // What was drawn last stays until it can be drawn anew without holding the page up.
-  if (renderer && scene && camera && !making) {
-    pictureFrame?.updateForCamera(camera)
-    if (shadowDirty) {
-      renderer.shadowMap.needsUpdate = true
-      shadowDirty = false
-    }
-    renderer.render(scene, camera)
-    axes?.render(renderer, camera, props.insetLeft)
-    for (const done of onDrawn.splice(0)) done()
+  if (making) return
+  if (resizeDue) handleResize()
+  else draw()
+}
+
+function draw() {
+  if (!renderer || !scene || !camera) return
+  pictureFrame?.updateForCamera(camera)
+  if (shadowDirty) {
+    renderer.shadowMap.needsUpdate = true
+    shadowDirty = false
   }
+  renderer.render(scene, camera)
+  axes?.render(renderer, camera)
+  for (const done of onDrawn.splice(0)) done()
 }
 
 onMounted(() => {

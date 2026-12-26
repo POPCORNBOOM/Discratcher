@@ -1555,7 +1555,7 @@ mod tests {
     #[test]
     fn a_position_is_solved_under_its_own_lamp() {
         let preset = reference_preset();
-        let books = design::shared_codebook(133.3);
+        let books = design::shared_codebook(0.1333);
         let (cb, resp) = (&books.0, &books.1);
         let opts = Options { grid: 64, ..Default::default() };
         let (lamp, distance) = ([-150.0, 0.0, 300.0], 250.0);

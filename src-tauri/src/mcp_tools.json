@@ -18,7 +18,7 @@
  {
   "name": "get_setup",
   "title": "Read drives, calibration and lamps",
-  "description": "The drives attached, the disc in each, the calibration chosen, and the lamps to choose from by `preset`, built in and saved by the person. For information: nothing here can be changed.",
+  "description": "The drives attached, the disc in each and the speeds it can be burned at, the calibration in use, and the lamps to choose from by `preset`, built in and saved by the person. `chosen` marks the drive in use, which every disc tool works on; only the person can change it.",
   "inputSchema": {
    "type": "object",
    "properties": {},
@@ -932,6 +932,225 @@
   "annotations": {
    "readOnlyHint": false,
    "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "list_calibrations",
+  "title": "List calibrations",
+  "description": "The calibrations on this computer and those of the online library, best rated first. A design is solved for one disc model, so take one with `fitsDisc`: made on the kind of disc now in the drive.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "query": {
+     "type": "string",
+     "description": "Only those whose printed code, media id or brand holds this."
+    },
+    "fitsDisc": {
+     "type": "boolean",
+     "description": "true: only those for the disc in the drive."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "use_calibration",
+  "title": "Choose a calibration",
+  "description": "Use this calibration for solving and burning, downloading it first when it is in the library. The person sees it chosen.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "Its id, from list_calibrations."
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": true
+  }
+ },
+ {
+  "name": "prepare_burn",
+  "title": "Open the burn page",
+  "description": "Open the burn page for the open design, for the person to look over and start. Writes nothing.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "export_iso",
+  "title": "Export an ISO",
+  "description": "Make the open design's disc image, in a new folder, and return its path. Gigabytes for a DVD. Answers once started: follow it with get_job.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "folder": {
+     "type": "string",
+     "description": "Absolute path of the folder to make the new one in. Default: the person's folder for designs."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "get_job",
+  "title": "Read the running job",
+  "description": "What the app is busy with: its steps, how far it is and the time left, or how the last one ended. `question` is one the app is asking the person. Answers at once, also while another call is at work. Every 10 to 30 seconds is often enough.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "burn_disc",
+  "title": "Burn a disc",
+  "description": "Burn the disc in the drive, starting now, with no button for the person to press. A write-once disc is used up for good. Call it only when the person has asked for this very burn. Answers once started: follow it with get_job. When the disc and the calibration do not match, the app asks the person, and nothing is written before they answer.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "what": {
+     "type": "string",
+     "description": "`design`: the open design. `calibration`: a calibration disc, which is then measured, and the calibration it gives is chosen.",
+     "enum": [
+      "design",
+      "calibration"
+     ]
+    },
+    "erase": {
+     "type": "boolean",
+     "description": "true: the person agreed that what the rewritable disc holds is erased."
+    },
+    "speed": {
+     "type": "number",
+     "description": "One of the disc's `burnSpeeds` in get_setup. Default: the one set in the app, about 4x, where burns are best tested."
+    },
+    "verify": {
+     "type": "boolean",
+     "description": "Read the disc back afterwards, which about doubles the time. Default: as set in the app."
+    }
+   },
+   "required": [
+    "what"
+   ],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "erase_disc",
+  "title": "Erase a disc",
+  "description": "Erase the rewritable disc in the drive, starting now; what it holds is gone. burn_disc erases by itself, so this is only for a blank disc. Call it only when the person asked for it. Follow it with get_job.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "eject_disc",
+  "title": "Eject the disc",
+  "description": "Open the tray of the drive in use. Refused while a job runs.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {},
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "measure_disc",
+  "title": "Measure a calibration disc",
+  "description": "Measure the calibration disc in the drive, starting now, and choose the calibration it gives. Takes minutes and writes nothing to the disc. Follow it with get_job.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "level": {
+     "type": "string",
+     "description": "How closely: `fast`, `standard` or `fine`. Default: as set in the app.",
+     "enum": [
+      "fast",
+      "standard",
+      "fine"
+     ]
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": false,
+   "openWorldHint": false
+  }
+ },
+ {
+  "name": "stop_job",
+  "title": "Stop the running job",
+  "description": "Stop what the app is busy with. While a disc is being written this ruins a write-once disc, and is refused without `whileWriting`.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "whileWriting": {
+     "type": "boolean",
+     "description": "true: the person agreed to stop although the disc is being written."
+    }
+   },
+   "required": [],
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "destructiveHint": true,
    "openWorldHint": false
   }
  }

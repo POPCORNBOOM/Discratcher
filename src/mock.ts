@@ -135,8 +135,9 @@ export const openUrl = (url: string) => {
 const keptPictures: Record<string, string> = {}
 let mockDepth = false
 let mockMcp = false
-let mockAllow = { view: true, edit: true, render: true, files: true }
-const mcpStateNow = () => ({ enabled: mockMcp, running: mockMcp, url: 'http://127.0.0.1:41837/mcp', allow: mockAllow, trouble: null })
+let mockPort = 41837
+let mockAllow = { view: true, edit: true, render: true, files: true, prepare: true, disc: false }
+const mcpStateNow = () => ({ enabled: mockMcp, running: mockMcp, port: mockPort, defaultPort: 41837, url: `http://127.0.0.1:${mockPort}/mcp`, allow: mockAllow, trouble: null })
 declare global { var __mockVideo: ArrayBuffer | undefined; var __mockRenders: Record<string, string> | undefined; var __mockReplies: unknown[] | undefined; var __mockAsk: ((name: string, args?: unknown) => void) | undefined }
 // From the console: call a tool as an assistant would, and read `__mockReplies`.
 globalThis.__mockAsk = (name, args = {}) => emit('mcp://call', { id: Date.now(), name, args })
@@ -154,6 +155,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return [{ key: 'mock-1', id: '', vendor: 'HL-DT-ST', product: 'DVDRAM GUD1N', revision: '1.01', mediaPresent: m !== 'none', mediaType: m === 'none' ? 'None' : m === 'cd' ? 'CD-R' : m === 'rw' || probing ? 'DVD+RW' : 'DVD-R', mediaId: m === 'none' || probing ? '' : 'CMC MAG. AM3', totalSectors, isBlank: m === 'blank' || m === 'mini' || m === 'cd', writeSpeeds: probing ? [] : m === 'cd' ? [10, 16, 24] : m === 'rw' ? [2, 4] : undefined, supported: m !== 'none' && !probing, disc: m === 'none' || probing ? 'none' : m === 'rw' ? 'erasable' : 'blank', rewritable: m === 'rw', probing, imageSectors }, ...others]
     }
     case 'eject_disc': setMockDisc('none'); return null
+    case 'erase_disc': await wait(1500); setMockDisc('blank'); return null
     case 'user_locales': return { dir: '/Users/demo/Library/Application Support/discratcher/locales', files: globalThis.__mockLocales ?? [], problems: [] }
     case 'inspect_disc':
       return ({ none: 'none', cd: 'blank', blank: 'blank', mini: 'blank', written: 'calibration', rw: 'other' } as Record<string, string>)[media()] ?? 'none'
@@ -217,6 +219,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'scene_check': return null
     case 'mcp_state': return mcpStateNow()
     case 'mcp_enable': mockMcp = !!a.on; return mcpStateNow()
+    case 'mcp_port': mockPort = a.port; return mcpStateNow()
     case 'mcp_allow': mockAllow = a.allow; return mcpStateNow()
     case 'mcp_reply': (globalThis.__mockReplies ??= []).push(a); return null
     case 'analyze_artwork':

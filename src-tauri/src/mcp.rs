@@ -1,9 +1,9 @@
 //! A door for an AI assistant: a Model Context Protocol server on this machine only, off until the
 //! user opens it in the settings. It speaks the protocol and carries each tool's call to the page,
-//! which holds the design; what the tools do is in `src/holo/aiTools.ts`.
+//! which holds the design; what the tools do is in `src/holo/aiTools.ts` and `discTools.ts`.
 //!
-//! No tool here burns, erases, ejects, measures or stops a job, and none may be added: a disc is
-//! written only when the user presses the button for it.
+//! The tools that burn, erase, eject, measure or stop a job stay shut until the user turns on
+//! `Allow::disc`, which no update may turn on for them: anything on this machine can connect.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -13,8 +13,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-/// One address for good, so what is pasted into an assistant's settings keeps working.
-const PORT: u16 = 41837;
+/// The port until the user chooses another. Never picked by itself: an assistant is set up with it.
+const DEFAULT_PORT: u16 = 41837;
+/// Ports below this belong to the system.
+const LOWEST_PORT: u16 = 1024;
 /// Longest a tool may take. A render waits for the design's solve, seconds on a slow machine.
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
 const MAX_BODY: u64 = 8 << 20;
@@ -35,12 +37,19 @@ pub struct Mcp {
     waiting: Mutex<HashMap<u64, mpsc::Sender<Answer>>>,
 }
 
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Config {
     enabled: bool,
+    port: u16,
     /// Absent from settings kept before there was a choice: all of it then stays allowed.
-    #[serde(default)]
     allow: Allow,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { enabled: false, port: DEFAULT_PORT, allow: Allow::default() }
+    }
 }
 
 /// What the user lets an assistant do.
@@ -50,29 +59,36 @@ pub struct Allow {
     view: bool,
     edit: bool,
     render: bool,
-    /// Opening and saving designs.
+    /// Opening and saving designs, and exporting an image.
     files: bool,
+    /// Choosing a calibration, and opening the burn page for the user to start.
+    prepare: bool,
+    /// Burning, erasing, ejecting, measuring and stopping, with no button pressed.
+    disc: bool,
 }
 
 impl Default for Allow {
     fn default() -> Self {
-        Self { view: true, edit: true, render: true, files: true }
+        Self { view: true, edit: true, render: true, files: true, prepare: true, disc: false }
     }
 }
 
 impl Allow {
-    const NONE: Self = Self { view: false, edit: false, render: false, files: false };
+    const NONE: Self = Self { view: false, edit: false, render: false, files: false, prepare: false, disc: false };
 
     /// Whether `tool` may be used; one not known here may not. Changing a design takes its items'
-    /// ids and gives their settings back, so it needs viewing too; so does opening one, which shows it.
+    /// ids and gives their settings back, so it needs viewing too; so does opening one, which shows it,
+    /// and starting a job, which is followed with `get_job`.
     fn permits(self, tool: &str) -> bool {
         match tool {
-            "get_design" | "get_setup" => self.view,
+            "get_design" | "get_setup" | "list_calibrations" | "get_job" => self.view,
             "new_design" | "update_design" | "set_design" | "add_item" | "update_item" | "add_group" | "update_group" | "add_crop" | "update_crop" | "remove_items" | "make_parallax" | "undo" | "redo" => {
                 self.view && self.edit
             }
             "render" | "export_render" => self.render,
-            "list_designs" | "open_design" | "save_design" => self.view && self.files,
+            "list_designs" | "open_design" | "save_design" | "export_iso" => self.view && self.files,
+            "use_calibration" | "prepare_burn" => self.view && self.prepare,
+            "burn_disc" | "erase_disc" | "eject_disc" | "measure_disc" | "stop_job" => self.view && self.disc,
             _ => false,
         }
     }
@@ -88,9 +104,12 @@ fn keep(app: &AppHandle, c: &Config) -> Result<(), String> {
 }
 
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpState {
     enabled: bool,
     running: bool,
+    port: u16,
+    default_port: u16,
     url: String,
     allow: Allow,
     trouble: Option<String>,
@@ -100,7 +119,7 @@ fn state_of(app: &AppHandle) -> McpState {
     let (c, m) = (config(app), app.state::<Mcp>());
     let running = m.server.lock().unwrap().is_some();
     let trouble = m.trouble.lock().unwrap().clone();
-    McpState { enabled: c.enabled, running, url: format!("http://127.0.0.1:{PORT}/mcp"), allow: c.allow, trouble }
+    McpState { enabled: c.enabled, running, port: c.port, default_port: DEFAULT_PORT, url: format!("http://127.0.0.1:{}/mcp", c.port), allow: c.allow, trouble }
 }
 
 #[tauri::command]
@@ -111,9 +130,23 @@ pub fn mcp_state(app: AppHandle) -> McpState {
 /// Open or close the door.
 #[tauri::command]
 pub async fn mcp_enable(app: AppHandle, on: bool) -> Result<McpState, String> {
+    reopen(app, move |c| c.enabled = on).await
+}
+
+/// Choose the port; what was set up with the old one has to be set up again.
+#[tauri::command]
+pub async fn mcp_port(app: AppHandle, port: u16) -> Result<McpState, String> {
+    if port < LOWEST_PORT {
+        return Err(format!("端口须在 {LOWEST_PORT} 到 {} 之间", u16::MAX));
+    }
+    reopen(app, move |c| c.port = port).await
+}
+
+/// Change the settings and start again with them.
+async fn reopen(app: AppHandle, change: impl FnOnce(&mut Config) + Send + 'static) -> Result<McpState, String> {
     crate::blocking(move || {
         let mut c = config(&app);
-        c.enabled = on;
+        change(&mut c);
         keep(&app, &c)?;
         stop(&app);
         // Just closed, the port can take a moment to be free again.
@@ -162,7 +195,7 @@ pub fn start_if_enabled(app: &AppHandle) {
     if !c.enabled {
         return;
     }
-    match tiny_http::Server::http(("127.0.0.1", PORT)) {
+    match tiny_http::Server::http(("127.0.0.1", c.port)) {
         Ok(server) => {
             let server = Arc::new(server);
             *mcp.server.lock().unwrap() = Some(server.clone());
@@ -172,7 +205,7 @@ pub fn start_if_enabled(app: &AppHandle) {
                 if c.enabled { c.allow } else { Allow::NONE }
             };
             let page = app.clone();
-            serve(server, PORT, Arc::new(allowed), Arc::new(move |name: &str, args: Value| ask_page(&page, name, args)));
+            serve(server, c.port, Arc::new(allowed), Arc::new(move |name: &str, args: Value| ask_page(&page, name, args)));
         }
         Err(e) => *mcp.trouble.lock().unwrap() = Some(e.to_string()),
     }
@@ -294,7 +327,7 @@ fn trouble_with(why: &str) -> Value {
 }
 
 fn refused(tool: &str) -> Value {
-    trouble_with(&format!("The person has not allowed {tool}. They can turn it on in Discratcher, under Settings > AI and models."))
+    trouble_with(&format!("The person has not allowed {tool}. They can turn it on in Discratcher, under Settings > MCP and models."))
 }
 
 fn tools() -> Value {
@@ -326,20 +359,23 @@ mod tests {
         assert_eq!(reply(&json!({ "id": 3, "method": "nope" }), Allow::default(), &echo).unwrap()["error"]["code"], -32601);
     }
 
-    /// An assistant can design, but never touch a disc: not by a tool listed, nor by one guessed.
+    const ALL: Allow = Allow { disc: true, ..DEFAULT };
+    const DEFAULT: Allow = Allow { view: true, edit: true, render: true, files: true, prepare: true, disc: false };
+
+    /// Until the user allows it an assistant can design but not touch a disc: not by a tool listed, nor by one guessed.
     #[test]
-    fn no_tool_touches_a_disc() {
-        let tools = tools();
-        let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        for word in ["burn", "erase", "eject", "calibrat", "cancel", "write", "delete", "job"] {
-            assert!(!names.iter().any(|n| n.contains(word)), "{word}: {names:?}");
-        }
-        for t in tools.as_array().unwrap() {
+    fn no_tool_touches_a_disc_unasked() {
+        assert_eq!(Allow::default(), DEFAULT);
+        for t in tools().as_array().unwrap() {
             assert!(t["description"].as_str().is_some_and(|d| d.len() > 20) && t["inputSchema"]["type"] == "object", "{t}");
         }
         let never = |name: &str, _: Value| -> Answer { panic!("{name} reached the page") };
-        for name in ["burn_iso_to_drive", "eject_disc", "start_calibration", "cancel_job", ""] {
+        for name in ["burn_disc", "erase_disc", "eject_disc", "measure_disc", "stop_job"] {
             let got = reply(&json!({ "id": 1, "method": "tools/call", "params": { "name": name } }), Allow::default(), &never).unwrap();
+            assert_eq!(got["result"]["isError"], true, "{name}");
+        }
+        for name in ["burn_iso_to_drive", "start_calibration", "cancel_job", ""] {
+            let got = reply(&json!({ "id": 1, "method": "tools/call", "params": { "name": name } }), ALL, &never).unwrap();
             assert_eq!(got["error"]["code"], -32602);
         }
     }
@@ -363,21 +399,25 @@ mod tests {
                 .collect()
         };
         // Every tool listed belongs to something the user can choose.
-        assert_eq!(used(Allow::default()).len(), tools().as_array().unwrap().len());
+        assert_eq!(used(ALL).len(), tools().as_array().unwrap().len());
+        assert!(used(Allow { disc: true, ..Allow::NONE }).is_empty());
+        assert!(used(Allow { prepare: true, ..Allow::NONE }).is_empty());
+        assert_eq!(used(Allow { view: true, prepare: true, ..Allow::NONE }), ["get_design", "get_setup", "list_calibrations", "use_calibration", "prepare_burn", "get_job"]);
         assert!(used(Allow::NONE).is_empty());
-        assert_eq!(used(Allow { view: true, ..Allow::NONE }), ["get_design", "get_setup"]);
+        assert_eq!(used(Allow { view: true, ..Allow::NONE }), ["get_design", "get_setup", "list_calibrations", "get_job"]);
         assert_eq!(used(Allow { render: true, ..Allow::NONE }), ["render", "export_render"]);
-        assert_eq!(used(Allow { view: true, files: true, ..Allow::NONE }), ["get_design", "get_setup", "list_designs", "open_design", "save_design"]);
+        assert_eq!(used(Allow { view: true, files: true, ..Allow::NONE }), ["get_design", "get_setup", "list_designs", "open_design", "save_design", "list_calibrations", "export_iso", "get_job"]);
         assert!(used(Allow { files: true, ..Allow::NONE }).is_empty());
         assert!(!used(Allow { files: false, ..Allow::default() }).iter().any(|n| n.ends_with("_designs") || n == "open_design" || n == "save_design"));
         assert!(used(Allow { edit: true, ..Allow::NONE }).is_empty());
     }
 
     #[test]
-fn settings_from_before_keep_working() {
-        // With the token there once was, and from before there was a choice, or that of files.
+    fn settings_from_before_keep_working() {
+        // With the token there once was, and from before there was a choice, or that of files or discs:
+        // what reaches a disc stays shut.
         let c: Config = serde_json::from_str(r#"{"enabled":true,"token":"x"}"#).unwrap();
-        assert_eq!((c.enabled, c.allow), (true, Allow::default()));
+        assert_eq!((c.enabled, c.port, c.allow), (true, DEFAULT_PORT, Allow::default()));
         let c: Config = serde_json::from_str(r#"{"enabled":true,"token":"x","allow":{"view":true,"edit":false,"render":true}}"#).unwrap();
         assert_eq!(c.allow, Allow { edit: false, ..Allow::default() });
         assert!(!serde_json::to_string(&c).unwrap().contains("token"));
@@ -386,16 +426,15 @@ fn settings_from_before_keep_working() {
     /// The page answers every tool listed, and nothing it answers is left unlisted.
     #[test]
     fn the_page_has_every_tool() {
-        let page = include_str!("../../src/holo/aiTools.ts");
-        let from = page.find("  return {\n    get_design:").expect("the tools");
-        let made: Vec<&str> = page[from..]
+        let tools_in = |page: &'static str, first: &str| &page[page.find(&format!("  return {{\n    {first}")).expect("the tools")..];
+        let mut made: Vec<&str> = tools_in(include_str!("../../src/holo/aiTools.ts"), "get_design:")
             .lines()
+            .chain(tools_in(include_str!("../../src/holo/discTools.ts"), "async list_calibrations(").lines())
             .filter_map(|l| l.strip_prefix("    ").filter(|l| !l.starts_with(' ')))
             .filter_map(|l| l.strip_prefix("async ").and_then(|l| l.split_once('(')).or_else(|| l.split_once(": async ")).map(|(name, _)| name))
             .collect();
         let tools = tools();
         let mut listed: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        let mut made = made;
         listed.sort();
         made.sort();
         assert_eq!(made, listed);

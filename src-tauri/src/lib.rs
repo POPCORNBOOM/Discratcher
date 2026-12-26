@@ -1070,6 +1070,19 @@ async fn burn_iso_to_drive(
     .await
 }
 
+/// Erases a written rewritable disc, with nothing burned after.
+#[tauri::command]
+async fn erase_disc(state: State<'_, Studio>, drive_id: String, overwrite_id: Option<String>) -> Result<(), String> {
+    let cancel = fresh_cancel(&state);
+    let held = Holding::new(&state);
+    blocking(move || {
+        let _held = held;
+        drive::check_erasable(&drive_id, overwrite_id.as_deref())?;
+        drive::erase(&drive_id, &cancel, &mut |_| {})
+    })
+    .await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1100,6 +1113,7 @@ pub fn run() {
             start_calibration,
             inspect_disc,
             eject_disc,
+            erase_disc,
             user_locales,
             check_calibration_disc,
             analyze_artwork,
@@ -1136,6 +1150,7 @@ pub fn run() {
             depth_model::relief_frames,
             mcp::mcp_state,
             mcp::mcp_enable,
+            mcp::mcp_port,
             mcp::mcp_allow,
             mcp::mcp_reply,
             community::community_index,

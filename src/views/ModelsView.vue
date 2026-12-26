@@ -208,8 +208,8 @@
 <script setup lang="ts">
 import { mdiAccountOutline, mdiAlertOutline, mdiAngleAcute, mdiCheckCircleOutline, mdiChevronRight, mdiDotsHorizontal, mdiCloudOutline, mdiDiameterVariant, mdiDiscPlayer, mdiDownload, mdiExportVariant, mdiFileImportOutline, mdiHarddisk, mdiIdentifier, mdiInformationOutline, mdiOpenInNew, mdiPencilOutline, mdiRefresh, mdiRulerSquareCompass, mdiShareVariantOutline, mdiStar, mdiTagOutline, mdiTrashCanOutline } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
-import { call, loadIndex, loadPreset, openInBrowser, pickDataPath } from '../api'
-import { byRating, issueOf, issueUrl, isValidDiscCode, labelOf, matches, mediaOf, normalizeCode, sanitizeDiscCode, sharedAs, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
+import { call, loadIndex, openInBrowser, pickDataPath } from '../api'
+import { byRating, byScore, issueOf, issueUrl, isValidDiscCode, labelOf, libraryRowOf, matches, mediaOf, normalizeCode, sanitizeDiscCode, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
 import ContributeDialog from '../components/ContributeDialog.vue'
 import DiscLabelFields from '../components/DiscLabelFields.vue'
 import ImportPresetDialog from '../components/ImportPresetDialog.vue'
@@ -324,12 +324,10 @@ watch(query, (v) => {
   typing = window.setTimeout(() => (settled.value = v), DEBOUNCE_MS)
 })
 
-/** The library row a calibration here stands for: the one it was downloaded as, or the one it was shared as. */
-const libraryRowOf = (p: DiscGeometryPreset) => (issueOf(p.id) != null ? index.value.find((e) => e.id === p.id) : sharedAs(p, index.value))
 
 function localRow(preset: DiscGeometryPreset): Row {
   const downloaded = issueOf(preset.id) != null
-  const entry = libraryRowOf(preset)
+  const entry = libraryRowOf(preset, index.value)
   const shared = downloaded ? undefined : entry
   const state: RowState = downloaded ? 'downloaded' : shared ? 'contributed' : preset.burnedAt ? 'tested' : 'unverified'
   // Who made one downloaded, as the library says; one made here is the user's own.
@@ -346,13 +344,13 @@ const split = computed(() => {
   const fits = (cm: number, family: 'dvd' | 'cd') => (!want || cm === want) && (!media.value || family === media.value)
   const corrected = (has: boolean) => !correction.value || has
   const local = s.presets.filter((p) => fits(sizeCm(p), mediaOf(p)) && corrected(!!p.angleCorrection?.length) && matches(p, settled.value))
-  const here = new Set(s.presets.flatMap((p) => libraryRowOf(p)?.id ?? []))
+  const here = new Set(s.presets.flatMap((p) => libraryRowOf(p, index.value)?.id ?? []))
   const remote = index.value
     .filter((e) => e.verified && fits(e.size, mediaOf(e)) && corrected(!!e.corrected) && matches(e, settled.value) && !here.has(e.id))
     .sort(order.value === 'rating' ? byRating : (a, b) => b.createdAt.localeCompare(a.createdAt))
   // The chosen order holds for both groups: a downloaded or shared calibration has the library's rating too.
   const newest = (a: Row, b: Row) => (b.preset?.createdAt ?? '').localeCompare(a.preset?.createdAt ?? '')
-  const rated = (a: Row, b: Row) => (b.rating?.average ?? -1) - (a.rating?.average ?? -1) || (b.rating?.count ?? 0) - (a.rating?.count ?? 0) || newest(a, b)
+  const rated = (a: Row, b: Row) => byScore(a, b) || newest(a, b)
   return {
     local: local.map(localRow).sort(order.value === 'rating' ? rated : newest),
     remote: remote.map((entry): Row => ({ id: entry.id, state: 'online', look: entry, brand: entry.brand, size: entry.size, contributor: entry.contributor, rating: entry.rating, corrected: !!entry.corrected, preset: null })),
@@ -668,12 +666,8 @@ async function use(r: Row) {
   saving.value = r.id
   try {
     if (!r.preset) {
-      const preset = await download(r.id)
       // Kept under the same id, so the row glides from the library into this machine's list.
-      await flip(list.value, async () => {
-        await call('save_preset', { preset })
-        await s.refreshPresets()
-      })
+      await flip(list.value, () => s.download(r.id))
       notifySuccess(t('models.downloaded'))
       return
     }
@@ -683,15 +677,6 @@ async function use(r: Row) {
     notifyError(String(e))
   } finally {
     saving.value = ''
-  }
-}
-
-/** The geometry behind a row that is not on this machine yet: one folder, one request. */
-async function download(id: string) {
-  try {
-    return await loadPreset(id)
-  } catch (e) {
-    throw String(e).includes('404') ? t('models.gone') : t('models.offline')
   }
 }
 

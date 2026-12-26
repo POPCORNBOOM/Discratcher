@@ -1,8 +1,9 @@
 // What an AI assistant can do with the design, one function for each tool of
 // `src-tauri/src/mcp_tools.json`. Every change is checked as a design file is, goes in as one
-// undo step and shows at once. Nothing here reaches a drive, and nothing here may.
+// undo step and shows at once. What reaches beyond the design is in `discTools.ts`.
 import type { Ref } from 'vue'
 import { call } from '../api'
+import { burnSpeeds } from '../disc'
 import { t } from '../i18n'
 import type { AiTools, Content } from '../mcp'
 import { fileName, makeLayer } from '../layers'
@@ -92,6 +93,12 @@ export interface AiDesigner {
   goTo: (positionId: string) => void
   /** Bring the designer into view, unless a job is. */
   show: () => void
+  /** Why the open design cannot be made into a disc; empty when it can. */
+  notBurnable: () => string
+  /** The burn page for the open design; nothing is written yet. */
+  openBurnPage: () => void
+  /** Starts making the open design's image at `path`. */
+  exportIso: (path: string) => void
   hasDepthModel: () => Promise<boolean>
   makeRelief: (id: string, look: ReliefLook) => Promise<void>
   tiltDeg: (q: HoloPosition) => number
@@ -99,10 +106,10 @@ export interface AiDesigner {
 }
 
 type Args = Record<string, unknown>
-const say = (value: unknown): Content[] => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
+export const say = (value: unknown): Content[] => [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }]
 const num = (v: unknown, or: number, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : or)
 const record = (v: unknown): Args => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Args) : {})
-const needText = (v: unknown, what: string): string => {
+export const needText = (v: unknown, what: string): string => {
   if (typeof v !== 'string' || !v.trim()) throw `${what} is needed`
   return v
 }
@@ -110,7 +117,7 @@ const needText = (v: unknown, what: string): string => {
 /** What a setting may be: a number between two, one of a list, or of a kind. */
 type Rule = { from: number; to: number; whole?: true } | readonly unknown[] | 'boolean' | 'string' | 'object' | 'list'
 /** `raw` when each of its fields is known and as its rule says, so that nothing is quietly dropped or bent. */
-function checked(raw: unknown, rules: Record<string, Rule>, what: string): Args {
+export function checked(raw: unknown, rules: Record<string, Rule>, what: string): Args {
   if (raw == null) return {}
   if (typeof raw !== 'object' || Array.isArray(raw)) throw `${what} is an object`
   for (const [k, v] of Object.entries(raw)) {
@@ -482,10 +489,9 @@ export function createAiTools(d: AiDesigner): AiTools {
     async get_setup() {
       const p = s.preset
       return say({
-        drives: s.drives.map((x) => ({ model: [x.vendor, x.product].filter(Boolean).join(' '), chosen: s.drive?.key === x.key, disc: x.mediaPresent ? { type: x.mediaType, mediaId: x.mediaId, state: x.disc } : null })),
-        calibration: p ? { disc: p.brand || p.mediaId || p.stamperCode, media: p.media ?? 'dvd', innerRadiusMm: p.innerRadiusMm, outerRadiusMm: p.outerRadiusMm } : null,
+        drives: s.drives.map((x) => ({ model: [x.vendor, x.product].filter(Boolean).join(' '), chosen: s.drive?.key === x.key, disc: x.mediaPresent ? { type: x.mediaType, mediaId: x.mediaId, state: x.disc, burnSpeeds: burnSpeeds(x) } : null })),
+        calibration: p ? { id: p.id, disc: p.brand || p.mediaId || p.stamperCode, media: p.media ?? 'dvd', innerRadiusMm: p.innerRadiusMm, outerRadiusMm: p.outerRadiusMm } : null,
         lamps: namedLamps().map((l) => ({ preset: l.id, name: l.builtIn ? t(l.name) : l.name, ...lightWords(l) })),
-        note: 'Burning is started by the person, in the app.',
       })
     },
     async new_design(a) {

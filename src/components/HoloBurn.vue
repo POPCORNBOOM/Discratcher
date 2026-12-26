@@ -13,7 +13,7 @@
 </template>
 
 <script setup lang="ts">
-// What the design is for, at the foot of its panel, clear of everything that edits it.
+// What the design is for, at the foot of the panel, in reach whatever is scrolled or open above.
 import { mdiAlertOutline, mdiFire } from '@mdi/js'
 import { t } from '../i18n'
 import UiButton from './UiButton.vue'
@@ -24,6 +24,6 @@ defineEmits<{ burn: []; export: [] }>()
 </script>
 
 <style scoped>
-.burn { flex: none; margin-top: auto; display: flex; flex-direction: column; gap: var(--oc-space-xs); padding: var(--oc-space-xs); border-radius: var(--oc-radius-surface); background: var(--oc-bg-glass); box-shadow: var(--oc-glass-edge); backdrop-filter: blur(var(--oc-glass-blur)); }
+.burn { flex: none; display: flex; flex-direction: column; gap: var(--oc-space-md); }
 .actions { display: flex; gap: var(--oc-space-sm); }
 </style>

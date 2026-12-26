@@ -57,16 +57,16 @@ export function createAxesGizmo() {
 
   return {
     scene,
-    /** Draw over what `renderer` last drew, facing the way `view` faces, `left` px in from the left edge. */
-    render(renderer: WebGLRenderer, view: Camera, left = MARGIN) {
+    /** Draw over what `renderer` last drew, facing the way `view` faces. */
+    render(renderer: WebGLRenderer, view: Camera) {
       camera.quaternion.copy(view.quaternion)
       camera.position.set(0, 0, 5).applyQuaternion(view.quaternion)
       camera.updateMatrixWorld()
       const autoClear = renderer.autoClear
       renderer.autoClear = false
       renderer.setScissorTest(true)
-      renderer.setScissor(left, MARGIN, SIZE, SIZE)
-      renderer.setViewport(left, MARGIN, SIZE, SIZE)
+      renderer.setScissor(MARGIN, MARGIN, SIZE, SIZE)
+      renderer.setViewport(MARGIN, MARGIN, SIZE, SIZE)
       renderer.clearDepth()
       renderer.render(scene, camera)
       renderer.setScissorTest(false)

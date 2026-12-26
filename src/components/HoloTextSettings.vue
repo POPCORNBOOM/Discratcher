@@ -1,95 +1,95 @@
 <template>
-  <InspectorBlock :title="t('holo.text')">
-    <input class="text-input" :aria-label="t('holo.text')" :value="text.text" :maxlength="MAX_TEXT_LENGTH" autocomplete="off" spellcheck="false" @change="setWords($event.target as HTMLInputElement)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
-    <UiSelect :model-value="text.font" :label="t('holo.textFont')" :options="fonts" @update:model-value="$emit('draw', { font: $event as TextFont }, true)" />
-    <UiSlider :model-value="place.sizeMm" :label="t('holo.textSize')" :min="1" :max="20" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="lay({ sizeMm: $event })" />
-    <UiSwitch :model-value="arc" @update:model-value="bend">{{ t('holo.textArc') }}</UiSwitch>
-    <template v-if="arc">
-      <UiSlider :model-value="place.radiusMm" :label="t('holo.textRadius')" :min="10" :max="outerMm" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="lay({ radiusMm: $event })" />
-      <UiSwitch :model-value="place.inward" @update:model-value="turnIn">{{ t('holo.textInward') }}</UiSwitch>
-    </template>
-  </InspectorBlock>
-
-  <InspectorBlock :title="t('inspect.look')">
-    <UiSegmented :model-value="image.colour ? 'colour' : 'mono'" :options="colourOptions" :aria-label="t('holo.textColour')" @update:model-value="$emit('colour', $event === 'colour')" />
-    <template v-if="image.colour">
-      <div class="field">
-        <span>{{ t('holo.textColour') }}</span>
-        <div class="swatches" role="radiogroup" :aria-label="t('holo.textColour')">
-          <button
-            v-for="c in TEXT_COLOUR_PRESETS"
-            :key="c"
-            type="button"
-            role="radio"
-            class="swatch"
-            :class="{ on: textColour === c }"
-            :style="{ '--swatch': c }"
-            :aria-checked="textColour === c"
-            :aria-label="c"
-            :data-tooltip="c"
-            @click="pickColour(c, true)"
-          />
-          <UiColorPicker
-            :model-value="textColour"
-            :label="t('holo.textColourCustom')"
-            class="swatch custom"
-            :class="{ on: customColour }"
-            :style="customColour ? { '--swatch': textColour } : undefined"
-            @edit="$emit('edit')"
-            @update:model-value="pickColour($event, false)"
-          />
-        </div>
+  <label class="field">
+    <span>{{ t('holo.text') }}</span>
+    <input class="text-input" :value="text.text" :maxlength="MAX_TEXT_LENGTH" autocomplete="off" spellcheck="false" @change="setWords($event.target as HTMLInputElement)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
+  </label>
+  <UiSelect :model-value="text.font" :label="t('holo.textFont')" :options="fonts" @update:model-value="$emit('draw', { font: $event as TextFont }, true)" />
+  <UiSegmented :model-value="image.colour ? 'colour' : 'mono'" :options="colourOptions" :aria-label="t('holo.textColour')" @update:model-value="$emit('colour', $event === 'colour')" />
+  <template v-if="image.colour">
+    <div class="field">
+      <span>{{ t('holo.textColour') }}</span>
+      <div class="swatches" role="radiogroup" :aria-label="t('holo.textColour')">
+        <button
+          v-for="c in TEXT_COLOUR_PRESETS"
+          :key="c"
+          type="button"
+          role="radio"
+          class="swatch"
+          :class="{ on: textColour === c }"
+          :style="{ '--swatch': c }"
+          :aria-checked="textColour === c"
+          :aria-label="c"
+          :data-tooltip="c"
+          @click="pickColour(c, true)"
+        />
+        <UiColorPicker
+          :model-value="textColour"
+          :label="t('holo.textColourCustom')"
+          class="swatch custom"
+          :class="{ on: customColour }"
+          :style="customColour ? { '--swatch': textColour } : undefined"
+          @edit="$emit('edit')"
+          @update:model-value="pickColour($event, false)"
+        />
       </div>
-      <UiSlider
-        :model-value="image.exposure ?? DEFAULT_PICTURE_EXPOSURE"
-        :label="t('holo.pictureExposure')"
-        :min="0.3"
-        :max="1.5"
-        :step="0.05"
-        :ends="[t('holo.pictureExposureLow'), t('holo.pictureExposureHigh')]"
-        @pointerdown="$emit('edit')"
-        @update:model-value="$emit('exposure', $event)"
-      />
-    </template>
-    <UiAdvanced>
-      <UiSlider :model-value="text.outline" :label="t('holo.textOutline')" :min="0" :max="MAX_TEXT_OUTLINE" :step="0.01" :format="(v) => `${Math.round(v * 100)}%`" @pointerdown="$emit('edit')" @update:model-value="$emit('draw', { outline: $event }, false)" />
-      <div v-if="image.colour && text.outline > 0" class="field">
-        <span>{{ t('holo.textOutlineColour') }}</span>
-        <div class="swatches" role="radiogroup" :aria-label="t('holo.textOutlineColour')">
-          <button
-            v-for="c in OUTLINE_COLOUR_PRESETS"
-            :key="c"
-            type="button"
-            role="radio"
-            class="swatch"
-            :class="{ on: outlineColour === c }"
-            :style="{ '--swatch': c }"
-            :aria-checked="outlineColour === c"
-            :aria-label="c"
-            :data-tooltip="c"
-            @click="pickOutlineColour(c, true)"
-          />
-          <UiColorPicker
-            :model-value="outlineColour"
-            :label="t('holo.textColourCustom')"
-            class="swatch custom"
-            :class="{ on: customOutlineColour }"
-            :style="customOutlineColour ? { '--swatch': outlineColour } : undefined"
-            @edit="$emit('edit')"
-            @update:model-value="pickOutlineColour($event, false)"
-          />
-        </div>
-      </div>
-      <UiSwitch :model-value="image.invert" @update:model-value="invert">{{ t('carve.invert') }}</UiSwitch>
-    </UiAdvanced>
-  </InspectorBlock>
-
-  <InspectorBlock :title="t('carve.position')">
-    <template #actions><a class="action-link" role="button" tabindex="0" @click="reset" @keydown.enter="reset">{{ t('carve.reset') }}</a></template>
+    </div>
+    <UiSlider
+      :model-value="image.exposure ?? DEFAULT_PICTURE_EXPOSURE"
+      :label="t('holo.pictureExposure')"
+      :min="0.3"
+      :max="1.5"
+      :step="0.05"
+      :ends="[t('holo.pictureExposureLow'), t('holo.pictureExposureHigh')]"
+      @pointerdown="$emit('edit')"
+      @update:model-value="$emit('exposure', $event)"
+    />
+  </template>
+  <UiSlider :model-value="place.sizeMm" :label="t('holo.textSize')" :min="1" :max="20" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="lay({ sizeMm: $event })" />
+  <UiSwitch :model-value="arc" @update:model-value="bend">{{ t('holo.textArc') }}</UiSwitch>
+  <template v-if="arc">
+    <UiSlider :model-value="place.radiusMm" :label="t('holo.textRadius')" :min="10" :max="outerMm" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="lay({ radiusMm: $event })" />
+    <UiSwitch :model-value="place.inward" @update:model-value="turnIn">{{ t('holo.textInward') }}</UiSwitch>
+  </template>
+  <section class="section">
+    <div class="title row">
+      <span class="grow">{{ t('carve.position') }}</span>
+      <a class="action-link" role="button" tabindex="0" @click="reset" @keydown.enter="reset">{{ t('carve.reset') }}</a>
+    </div>
     <UiSlider :model-value="place.deg" :label="t(arc ? 'holo.textAngle' : 'carve.rotate')" :min="-180" :max="180" :step="0.5" :format="(v) => `${v.toFixed(1)}°`" @pointerdown="$emit('edit')" @update:model-value="lay({ deg: $event })" />
     <UiSlider :model-value="image.x * acrossMm" :label="t('carve.x')" :min="-outerMm" :max="outerMm" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="image.x = $event / acrossMm" />
     <UiSlider :model-value="image.y * acrossMm" :label="t('carve.y')" :min="-outerMm" :max="outerMm" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="image.y = $event / acrossMm" />
-  </InspectorBlock>
+  </section>
+  <UiAdvanced>
+    <UiSlider :model-value="text.outline" :label="t('holo.textOutline')" :min="0" :max="MAX_TEXT_OUTLINE" :step="0.01" :format="(v) => `${Math.round(v * 100)}%`" @pointerdown="$emit('edit')" @update:model-value="$emit('draw', { outline: $event }, false)" />
+    <div v-if="image.colour && text.outline > 0" class="field">
+      <span>{{ t('holo.textOutlineColour') }}</span>
+      <div class="swatches" role="radiogroup" :aria-label="t('holo.textOutlineColour')">
+        <button
+          v-for="c in OUTLINE_COLOUR_PRESETS"
+          :key="c"
+          type="button"
+          role="radio"
+          class="swatch"
+          :class="{ on: outlineColour === c }"
+          :style="{ '--swatch': c }"
+          :aria-checked="outlineColour === c"
+          :aria-label="c"
+          :data-tooltip="c"
+          @click="pickOutlineColour(c, true)"
+        />
+        <UiColorPicker
+          :model-value="outlineColour"
+          :label="t('holo.textColourCustom')"
+          class="swatch custom"
+          :class="{ on: customOutlineColour }"
+          :style="customOutlineColour ? { '--swatch': outlineColour } : undefined"
+          @edit="$emit('edit')"
+          @update:model-value="pickOutlineColour($event, false)"
+        />
+      </div>
+    </div>
+    <UiSwitch :model-value="image.invert" @update:model-value="invert">{{ t('carve.invert') }}</UiSwitch>
+  </UiAdvanced>
 </template>
 
 <script setup lang="ts">
@@ -99,7 +99,6 @@ import { asTextColour, bendText, DEFAULT_OUTLINE_COLOUR, DEFAULT_TEXT_COLOUR, la
 import { DEFAULT_PICTURE_EXPOSURE } from '../holo/constants'
 import type { HoloImage } from '../holo/scene'
 import { t } from '../i18n'
-import InspectorBlock from './InspectorBlock.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiColorPicker from './UiColorPicker.vue'
 import UiSegmented from './UiSegmented.vue'

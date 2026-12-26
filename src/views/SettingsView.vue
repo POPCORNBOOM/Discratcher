@@ -165,13 +165,14 @@
             <span>{{ t('settings.ai') }}</span>
           </header>
           <div class="card-body">
-            <div class="setting-row">
+            <div class="setting-row wordy">
               <div class="setting-label">
                 <span>{{ t('settings.mcp') }}</span>
+                <span class="small muted">{{ t('settings.mcpHint') }}</span>
                 <span v-if="mcp?.enabled && mcp.trouble" class="small danger-text selectable">{{ t('settings.mcpTrouble', { why: mcp.trouble }) }}</span>
               </div>
               <div class="setting-control">
-                <UiButton v-if="mcp?.running" variant="soft" :icon="mdiContentCopy" @click="copy(mcpConfig)">{{ t('settings.mcpCopy') }}</UiButton>
+                <UiCopyButton v-if="mcp?.running" :icon="mdiMessageTextOutline" :text="t('settings.mcpPrompt', { url: mcp.url })" @copied="notifySuccess(t('settings.mcpCopied'))">{{ t('settings.mcpCopyPrompt') }}</UiCopyButton>
                 <UiSwitch :model-value="!!mcp?.enabled" :disabled="!mcp" :aria-label="t('settings.mcp')" @update:model-value="setMcp($event)" />
               </div>
             </div>
@@ -185,14 +186,15 @@
                 </tr>
               </tbody>
             </table>
-            <UiAdvanced v-if="mcp?.running">
+            <UiAdvanced v-if="mcp?.enabled">
               <div class="setting-row">
                 <div class="setting-label">
-                  <span>{{ t('settings.mcpAddress') }}</span>
-                  <span class="mono small muted selectable">{{ mcp.url }}</span>
+                  <span>{{ t('settings.mcpPort') }}</span>
+                  <span class="small muted">{{ t('settings.mcpPortHint') }}</span>
                 </div>
                 <div class="setting-control">
-                  <UiButton variant="soft" :icon="mdiConsole" @click="copy(mcpCommand)">{{ t('settings.mcpCopyCommand') }}</UiButton>
+                  <UiButton v-if="mcp.port !== mcp.defaultPort" icon-only variant="ghost" :icon="mdiRestore" :aria-label="t('settings.restoreDefault')" @click="setPort(mcp.defaultPort)" />
+                  <input class="text-input mono port" inputmode="numeric" maxlength="5" autocomplete="off" spellcheck="false" :value="mcp.port" :aria-label="t('settings.mcpPort')" @change="typePort($event.target as HTMLInputElement)" @keydown.enter="($event.target as HTMLInputElement).blur()" />
                 </div>
               </div>
             </UiAdvanced>
@@ -215,10 +217,16 @@
 
         <section class="card">
           <header class="card-header">
-            <UiIcon :path="mdiUpdate" :size="16" class="card-icon" />
-            <span>{{ t('settings.updates') }}</span>
+            <UiIcon :path="mdiInformationOutline" :size="16" class="card-icon" />
+            <span>{{ t('settings.about') }}</span>
           </header>
           <div class="card-body">
+            <div class="setting-row">
+              <div class="setting-label">{{ t('settings.licence') }}</div>
+              <div class="setting-control">
+                <UiButton v-for="file in ['NOTICE', 'LICENSE']" :key="file" variant="soft" external @click="browse(`${REPOSITORY_URL}/blob/main/${file}`)">{{ file }}</UiButton>
+              </div>
+            </div>
             <div class="setting-row">
               <div class="setting-label">{{ t('settings.version') }}</div>
               <div class="setting-control">
@@ -254,11 +262,13 @@
 
 <script setup lang="ts">
 import { restoreTutorial, spentTutorials, type TutorialId } from '../tutorial/tutorials'
-import { mdiClose, mdiAlertOctagonOutline, mdiCogOutline, mdiConsole, mdiContentCopy, mdiCreationOutline, mdiDownload, mdiFolderOpenOutline, mdiFolderOutline, mdiPaletteOutline, mdiRefresh, mdiShieldCheckOutline, mdiTrashCanOutline, mdiUpdate } from '@mdi/js'
+import { mdiClose, mdiAlertOctagonOutline, mdiCogOutline, mdiCreationOutline, mdiDownload, mdiFolderOpenOutline, mdiFolderOutline, mdiInformationOutline, mdiMessageTextOutline, mdiPaletteOutline, mdiRefresh, mdiRestore, mdiShieldCheckOutline, mdiTrashCanOutline, mdiUpdate } from '@mdi/js'
 import { computed, onMounted, ref } from 'vue'
-import { defaultDesignLocation, pickDepthModel, pickFolder, revealPath, setTempDir, tempDirInfo, type TempDirInfo } from '../api'
+import { defaultDesignLocation, openInBrowser, pickDepthModel, pickFolder, revealPath, setTempDir, tempDirInfo, type TempDirInfo } from '../api'
+import { REPOSITORY_URL } from '../catalog'
 import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
+import UiCopyButton from '../components/UiCopyButton.vue'
 import UiColorPicker from '../components/UiColorPicker.vue'
 import UiIcon from '../components/UiIcon.vue'
 import UiSegmented from '../components/UiSegmented.vue'
@@ -269,7 +279,7 @@ import VersionMark from '../components/VersionMark.vue'
 import { poseTuner } from '../discPose'
 import { locales, missingLocale, preference, setLocale, SYSTEM, t } from '../i18n'
 import { DEPTH_MODEL_MB, depthModel, installDepthModel, readDepthModel, removeDepthModel } from '../depthModel'
-import { mcpAllow, mcpEnable, mcpState, type McpAllow, type McpState } from '../mcp'
+import { mcpAllow, mcpEnable, mcpNow as mcp, mcpPort, mcpState, type McpAllow } from '../mcp'
 import { notifyError, notifySuccess } from '../notices'
 import { localeDir, reloadUserLocales } from '../userLocales'
 import { useProcess } from '../stores/process'
@@ -330,7 +340,6 @@ async function chooseTempDir() {
 }
 
 // ---- An AI assistant's way in ----
-const mcp = ref<McpState | null>(null)
 async function setMcp(on: boolean) {
   try {
     mcp.value = await mcpEnable(on)
@@ -347,6 +356,8 @@ const abilities = computed(() => {
     { id: 'edit' as const, label: t('settings.mcpEdit'), what: t('settings.mcpEditWhat'), on: may.view && may.edit, disabled: !may.view },
     { id: 'render' as const, label: t('settings.mcpRender'), what: t('settings.mcpRenderWhat'), on: may.render, disabled: false },
     { id: 'files' as const, label: t('settings.mcpFiles'), what: t('settings.mcpFilesWhat'), on: may.view && may.files, disabled: !may.view },
+    { id: 'prepare' as const, label: t('settings.mcpPrepare'), what: t('settings.mcpPrepareWhat'), on: may.view && may.prepare, disabled: !may.view },
+    { id: 'disc' as const, label: t('settings.mcpDisc'), what: t('settings.mcpDiscWhat'), on: may.view && may.disc, disabled: !may.view },
   ]
 })
 async function allow(id: keyof McpAllow, on: boolean) {
@@ -361,17 +372,22 @@ async function allow(id: keyof McpAllow, on: boolean) {
     notifyError(String(e))
   }
 }
-/** As most assistants take it: a server by its address. */
-const mcpConfig = computed(() => JSON.stringify({ mcpServers: { discratcher: { type: 'http', url: mcp.value?.url } } }, null, 2))
-const mcpCommand = computed(() => `claude mcp add --transport http discratcher ${mcp.value?.url}`)
-async function copy(text: string) {
+async function setPort(port: number) {
   try {
-    await navigator.clipboard.writeText(text)
-    notifySuccess(t('settings.mcpCopied'))
+    mcp.value = await mcpPort(port)
   } catch (e) {
     notifyError(String(e))
   }
 }
+async function typePort(input: HTMLInputElement) {
+  const port = Number(input.value)
+  if (Number.isInteger(port) && port >= 1024 && port <= 65535) await setPort(port)
+  else notifyError(t('settings.mcpPortRange'))
+  // What is really in use, when it was not taken.
+  input.value = String(mcp.value?.port ?? '')
+}
+
+const browse = (url: string) => openInBrowser(url).catch((e) => notifyError(String(e)))
 
 async function depthFromFile() {
   const file = await pickDepthModel()
@@ -468,6 +484,11 @@ onMounted(async () => {
   min-height: 44px;
 }
 
+/* A long hint takes what the controls leave. */
+.setting-row.wordy {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
 .abilities {
   margin-block: var(--oc-space-2xs) var(--oc-space-sm);
 }
@@ -476,6 +497,13 @@ onMounted(async () => {
 }
 .abilities td {
   height: 36px;
+}
+/* Its edges in line with the rows above and below. */
+.abilities :is(th, td):first-child {
+  padding-left: 0;
+}
+.abilities :is(th, td):last-child {
+  padding-right: 0;
 }
 .abilities .name {
   font-size: var(--oc-text-base);
@@ -513,6 +541,11 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: var(--oc-space-2xs);
+}
+
+.port {
+  width: 88px;
+  text-align: right;
 }
 
 .control-wide {
@@ -561,13 +594,12 @@ onMounted(async () => {
   background: var(--oc-hue-wheel);
 }
 
-
 @media (max-width: 680px) {
   .settings-content {
     padding: var(--oc-space-lg) var(--oc-space-md);
   }
 
-  .setting-row {
+  .setting-row, .setting-row.wordy {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
     gap: var(--oc-space-xs);

@@ -98,11 +98,11 @@
           <div v-if="current" class="meta">
             <template v-if="current.community">
               <span class="fact" :data-tooltip="t('wizard.source')"><UiIcon :path="mdiBookshelf" :size="14" />{{ t('wizard.library') }}</span>
-              <a class="fact" role="button" tabindex="0" :data-tooltip="t('wizard.contributor')" @click="openInBrowser(profileOf(current.community))" @keydown.enter="openInBrowser(profileOf(current.community))"><UiIcon :path="mdiAccountOutline" :size="14" />{{ current.community.author.name || current.community.author.login }}</a>
+              <a class="fact" role="button" tabindex="0" :data-tooltip="t('wizard.contributor')" @click="openInBrowser(profileOf(current.community))" @keydown.enter="openInBrowser(profileOf(current.community))"><UiIcon :path="mdiAccountOutline" :size="14" />{{ current.community.author.name || current.community.author.login }}<UiIcon :path="mdiOpenInNew" :size="12" /></a>
             </template>
             <template v-else-if="current.builtin">
               <span class="fact" :data-tooltip="t('wizard.source')"><UiIcon :path="mdiPackageVariantClosed" :size="14" />{{ t('wizard.builtin') }}</span>
-              <a class="fact" role="button" tabindex="0" :data-tooltip="t('wizard.author')" @click="openInBrowser(REPOSITORY_URL)" @keydown.enter="openInBrowser(REPOSITORY_URL)"><UiIcon :path="mdiAccountOutline" :size="14" />Discratcher</a>
+              <a class="fact" role="button" tabindex="0" :data-tooltip="t('wizard.author')" @click="openInBrowser(REPOSITORY_URL)" @keydown.enter="openInBrowser(REPOSITORY_URL)"><UiIcon :path="mdiAccountOutline" :size="14" />Discratcher<UiIcon :path="mdiOpenInNew" :size="12" /></a>
             </template>
             <span v-else class="fact" :data-tooltip="t('wizard.source')"><UiIcon :path="mdiHarddisk" :size="14" />{{ t('wizard.savedHere') }}</span>
           </div>

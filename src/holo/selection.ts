@@ -1,4 +1,4 @@
-// What is selected in the designer: one thing, read by the tree, the inspector and the disc alike.
+// What is selected in the designer: one thing, read by the lists, the settings and the disc alike.
 //
 // `raw` is what was last asked for. `selected` is that as the scene now has it, worked out each time
 // it is read, so whatever undo, a deletion, an opened design or an assistant takes away, nothing
@@ -7,26 +7,26 @@ import { computed, shallowRef, type Ref } from 'vue'
 import { LAMP_ID } from './constants'
 import { isModel, positionOf, type HoloPosition, type HoloScene } from './scene'
 
-/** Something that can be selected. The tree has rows for all but crops: those say where a group is seen, and are listed with its settings. */
-export type Target = { kind: 'design' } | { kind: 'group' | 'crop' | 'item'; id: string }
+/** Something that can be selected. */
+export interface Target { kind: 'group' | 'crop' | 'item'; id: string }
 
 interface Raw {
   kind: Target['kind']
-  /** Everything picked of that kind, the lead first: the inspector shows the lead's settings. */
+  /** Everything picked of that kind, the lead first: its settings are the ones shown. */
   ids: string[]
-  /** Groups picked together, the shown one first; a crop of it may be picked while they stay. */
+  /** Groups picked together, the shown one first; what it holds may be picked while they stay. */
   groups: string[]
   /** Where the shown group stood, for when it goes. */
   at: number
   /** The frame of the lead animation picked to be placed on its own. */
   frameId: string | null
-  /** The lamp's handles are up on the disc. The inspector stays where that lamp is set. */
+  /** The lamp's handles are up on the disc. */
   lamp: boolean
 }
 
 export interface Selected {
   kind: Target['kind']
-  /** Picked models and pictures, lead first, in whichever groups they are; empty unless `kind` is item. */
+  /** Picked models and pictures, lead first, all in the shown group; empty unless `kind` is item. */
   items: string[]
   cropId: string | null
   /** Picked groups, the shown one first. */
@@ -45,23 +45,21 @@ export function resolve(scene: HoloScene, raw: Raw): Selected {
   const known = raw.groups.filter(has)
   const fallback = known[0] ?? scene.positions[Math.min(raw.at, scene.positions.length - 1)].id
   const none = { items: [], cropId: null, frameId: null, lamp: raw.lamp }
+  /** Group `id` is shown: those picked with it stay picked, unless it is not one of them. */
+  const showing = (id: string) => ({ groups: known.includes(id) ? [id, ...known.filter((x) => x !== id)] : [id], groupId: id })
   if (raw.kind === 'item') {
-    const items = raw.ids.filter((id) => positionOf(scene, id))
-    // The group follows the item: moved to another, by hand or by undo, it is shown there.
-    if (items.length) {
-      const groupId = positionOf(scene, items[0])!.id
-      return { ...none, kind: 'item', items, groups: [groupId], groupId, frameId: items[0] === raw.ids[0] ? raw.frameId : null }
+    const lead = raw.ids.map((id) => positionOf(scene, id)).find((q) => q)
+    if (lead) {
+      const items = raw.ids.filter((id) => positionOf(scene, id) === lead)
+      return { ...none, kind: 'item', items, ...showing(lead.id), frameId: items[0] === raw.ids[0] ? raw.frameId : null }
     }
   }
   if (raw.kind === 'crop') {
     const q = cropHolder(scene, raw.ids[0])
-    if (q) return { ...none, kind: 'crop', cropId: raw.ids[0], groups: known.includes(q.id) ? [q.id, ...known.filter((id) => id !== q.id)] : [q.id], groupId: q.id }
+    if (q) return { ...none, kind: 'crop', cropId: raw.ids[0], ...showing(q.id) }
   }
-  return { ...none, kind: raw.kind === 'design' ? 'design' : 'group', groups: known.length ? known : [fallback], groupId: fallback }
+  return { ...none, kind: 'group', groups: known.length ? known : [fallback], groupId: fallback }
 }
-
-/** The items in the order the tree shows them. */
-const itemOrder = (scene: HoloScene) => scene.positions.flatMap((q) => q.items.map((i) => i.id))
 
 /** `ids` with `id` taken in as the lead, or let go; the lead's place falls to the last picked. */
 function toggled(ids: string[], id: string): string[] {
@@ -86,31 +84,29 @@ export function useSelection(scene: Ref<HoloScene>) {
     raw.value = { ...to, groups: now.groups, at: scene.value.positions.findIndex((q) => q.id === now.groupId) }
   }
 
-  const selectDesign = () => set({ kind: 'design' })
   const selectGroups = (ids: string[]) => set({ kind: 'group' }, ids)
   const selectGroup = (id: string = selected.value.groupId) => selectGroups([id])
   const selectItems = (ids: string[]) => (ids.length ? set({ kind: 'item', ids }) : selectGroup())
   const selectCrop = (id: string) => set({ kind: 'crop', ids: [id] })
   /** One frame of an animation, or all of it. */
   const selectFrame = (id: string, frameId: string | null) => set({ kind: 'item', ids: [id], frameId })
-  /** The lamp of whatever light is being set: the design's while the design is selected, else the group's. */
-  const selectLamp = () => set({ kind: selected.value.kind === 'design' ? 'design' : 'group', lamp: true })
+  const selectLamp = () => set({ kind: 'group', lamp: true })
 
   function select(to: Target) {
-    if (to.kind === 'design') selectDesign()
-    else if (to.kind === 'group') selectGroup(to.id)
+    if (to.kind === 'group') selectGroup(to.id)
     else if (to.kind === 'crop') selectCrop(to.id)
     else selectItems([to.id])
   }
-  /** A click on something: alone, with Shift a run from the lead, with Ctrl/Cmd one more or less. Groups go with groups, and models and pictures with each other. */
+  /** A click on something: alone, with Shift a run from the lead, with Ctrl/Cmd one more or less. Groups go with groups, and models and pictures with the others in the shown group. */
   function click(to: Target, e?: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) {
     const now = selected.value
-    const more = !!e && (e.metaKey || e.ctrlKey)
-    if (to.kind === 'group' && (now.kind === 'group' || now.kind === 'crop') && (e?.shiftKey || more)) {
-      const ids = e?.shiftKey ? runTo(scene.value.positions.map((q) => q.id), now.groupId, to.id) : toggled(now.groups, to.id)
+    const run = !!e?.shiftKey
+    const more = run || !!e?.metaKey || !!e?.ctrlKey
+    if (to.kind === 'group' && more) {
+      const ids = run ? runTo(scene.value.positions.map((q) => q.id), now.groupId, to.id) : toggled(now.groups, to.id)
       if (ids.length) selectGroups(ids)
-    } else if (to.kind === 'item' && now.kind === 'item' && (e?.shiftKey || more)) {
-      const ids = e?.shiftKey ? runTo(itemOrder(scene.value), now.items[0], to.id) : toggled(now.items, to.id)
+    } else if (to.kind === 'item' && now.kind === 'item' && more && positionOf(scene.value, to.id)?.id === now.groupId) {
+      const ids = run ? runTo(position.value.items.map((i) => i.id), now.items[0], to.id) : toggled(now.items, to.id)
       if (ids.length) selectItems(ids)
     } else select(to)
   }
@@ -151,7 +147,7 @@ export function useSelection(scene: Ref<HoloScene>) {
     selectedImage: computed(() => (lead.value && !isModel(lead.value) ? lead.value : null)),
     /** What the disc's handles are on. */
     handleId: computed(() => (selected.value.lamp ? LAMP_ID : lead.value && isModel(lead.value) ? lead.value.id : null)),
-    select, click, selectDesign, selectGroups, selectGroup, selectItems, selectCrop, selectFrame, selectLamp, leaveCrop, showGroup, heir, begin,
+    select, click, selectGroups, selectGroup, selectItems, selectCrop, selectFrame, selectLamp, leaveCrop, showGroup, heir, begin,
   }
 }
 export type Selection = ReturnType<typeof useSelection>

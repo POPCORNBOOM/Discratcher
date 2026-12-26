@@ -1,49 +1,18 @@
-// The lamp and the eye's distance being set: the design's own, shared by the groups without one,
-// or a group's. They are the scene's, so they are saved, opened and undone with it; what the
-// controls show is only read off them.
+// The lamp and the eye's distance: the design's own, shared by the groups without one, and a
+// group's. They are the scene's, so they are saved, opened and undone with it; what the controls
+// show is only read off them.
 import { computed, ref, type Ref } from 'vue'
 import { cylindricalToLampMm, DEFAULT_DISTANCE_MM, LAMP_PRESETS, LAMP_REACH_MM, LAMP_RIGHT_MM, lampMmToCylindrical, type LampPresetId, type Vec3 } from './constants'
 import { lampPresetOf } from './lampMatch'
 import { lightOf, type HoloLight, type HoloPosition, type HoloScene } from './scene'
 import { deleteUserLamp, saveUserLamp, userLamps } from './userLamps'
 
-export function useSceneLight(opts: {
-  scene: Ref<HoloScene>
-  /** The group shown. */
-  position: () => HoloPosition
-  /** The shown group and any picked with it: they take a light of their own together. */
-  picked: () => HoloPosition[]
-  /** The design is selected, so its shared light is the one being set, whatever the shown group has. */
-  forDesign: () => boolean
-  pushHistory: () => void
-}) {
-  const { scene, pushHistory } = opts
-  /** The light being set. */
-  const light = computed<HoloLight>(() => {
-    if (!opts.forDesign()) return lightOf(scene.value, opts.position())
-    const { lampMm, distanceMm, ...group } = opts.position()
-    return lightOf(scene.value, group)
-  })
-  /** The shown group has a light of its own. */
-  const own = computed(() => !!opts.position().lampMm)
-
+/** The controls of one light, read with `read` and kept on each of `holders`. */
+function lightControls(read: () => HoloLight, holders: () => object[], pushHistory: () => void) {
+  const light = computed(read)
   function setLight(to: Partial<HoloLight>) {
     const next = { ...light.value, ...to }
-    const targets = opts.forDesign() || !own.value ? [scene.value] : opts.picked()
-    for (const x of targets) Object.assign(x, { lampMm: [...next.lampMm], distanceMm: next.distanceMm })
-  }
-  /** Gives the picked groups a light of their own, starting from the one they are under, or back the shared one. */
-  function setOwn(on: boolean) {
-    if (on === own.value) return
-    pushHistory()
-    const now = light.value
-    for (const q of opts.picked()) {
-      if (on) Object.assign(q, { lampMm: [...now.lampMm], distanceMm: now.distanceMm })
-      else {
-        delete q.lampMm
-        delete q.distanceMm
-      }
-    }
+    for (const x of holders()) Object.assign(x, { lampMm: [...next.lampMm], distanceMm: next.distanceMm })
   }
 
   /** The radius and azimuth last set, kept while they still give the lamp: rounding, or a lamp straight ahead, would lose the azimuth. */
@@ -71,10 +40,48 @@ export function useSceneLight(opts: {
   }
 
   return {
-    light, own, setLight, setOwn, lampAt, setLamp, preset, setPreset,
+    light, setLight, lampAt, setLamp, preset, setPreset,
     setDistance: (mm: number) => setLight({ distanceMm: Math.round(mm) }),
     save: (name: string) => void saveUserLamp(name, light.value.lampMm, light.value.distanceMm),
     forget: () => deleteUserLamp(preset.value),
   }
 }
-export type SceneLight = ReturnType<typeof useSceneLight>
+export type LightControls = ReturnType<typeof lightControls>
+
+export function useSceneLight(opts: {
+  scene: Ref<HoloScene>
+  /** The group shown. */
+  position: () => HoloPosition
+  /** The shown group and any picked with it: they take a light of their own together. */
+  picked: () => HoloPosition[]
+  pushHistory: () => void
+}) {
+  const { scene, pushHistory } = opts
+  const global = lightControls(
+    () => {
+      const { lampMm, distanceMm, ...without } = opts.position()
+      return lightOf(scene.value, without)
+    },
+    () => [scene.value],
+    pushHistory,
+  )
+  /** The shown group has a light of its own. */
+  const own = computed(() => !!opts.position().lampMm)
+  /** The light the shown group is under, whichever that is. */
+  const group = lightControls(() => lightOf(scene.value, opts.position()), () => (own.value ? opts.picked() : [scene.value]), pushHistory)
+
+  /** Gives the picked groups a light of their own, starting from the one they are under, or back the global one. */
+  function setOwn(on: boolean) {
+    if (on === own.value) return
+    pushHistory()
+    const now = group.light.value
+    for (const q of opts.picked()) {
+      if (on) Object.assign(q, { lampMm: [...now.lampMm], distanceMm: now.distanceMm })
+      else {
+        delete q.lampMm
+        delete q.distanceMm
+      }
+    }
+  }
+  return { global, group, own, setOwn }
+}

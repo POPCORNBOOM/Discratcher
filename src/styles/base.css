@@ -130,7 +130,7 @@ table.data tr.selected td { background: var(--oc-bg-selected); }
   color: var(--oc-fg-default);
   font-size: var(--oc-text-sm);
   line-height: 1.4;
-  white-space: pre-line;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   box-shadow: var(--oc-shadow-sm);
   pointer-events: none;

@@ -41,7 +41,7 @@
       <code class="mono small selectable">{{ poseSource(poseTuner.tune) }}</code>
       <div class="row">
         <UiButton variant="solid" @click="save">{{ saved ? t('tuner.saved') : t('tuner.save') }}</UiButton>
-        <UiButton @click="copy">{{ copied ? t('tuner.copied') : t('tuner.copy') }}</UiButton>
+        <UiCopyButton :text="poseSource(poseTuner.tune)" @copied="onCopied">{{ copied ? t('tuner.copied') : t('tuner.copy') }}</UiCopyButton>
         <span class="grow" />
         <UiButton variant="ghost" @click="reset">{{ t('tuner.reset') }}</UiButton>
         <UiButton variant="ghost" :disabled="!poseTuner.saved[s.view]" @click="forgetPose(s.view)">{{ t('tuner.default') }}</UiButton>
@@ -60,6 +60,7 @@ import { t } from '../i18n'
 import { useStudio } from '../stores/studio'
 import UiButton from './UiButton.vue'
 import UiColorPicker from './UiColorPicker.vue'
+import UiCopyButton from './UiCopyButton.vue'
 import UiSlider from './UiSlider.vue'
 
 const s = useStudio()
@@ -108,11 +109,7 @@ function flash(flag: { value: boolean }) {
 }
 const copied = ref(false)
 const saved = ref(false)
-async function copy() {
-  if (!poseTuner.tune) return
-  await navigator.clipboard.writeText(poseSource(poseTuner.tune)).catch(() => {})
-  flash(copied)
-}
+const onCopied = () => flash(copied)
 function save() {
   savePose(s.view)
   flash(saved)

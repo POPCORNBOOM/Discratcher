@@ -31,7 +31,8 @@ const graded = computed(() => props.zones === 'depth' || props.zones === 'colour
 </script>
 
 <style scoped>
-.legend { display: flex; flex-direction: column; align-items: flex-end; gap: var(--oc-space-2xs); }
+.legend { display: flex; align-items: flex-start; gap: var(--oc-space-sm); }
+.legend-name { line-height: 8px; }
 .zone-name-enter-active, .zone-name-leave-active { transition: opacity 300ms var(--oc-ease), transform 300ms var(--oc-ease); }
 .zone-name-enter-from { opacity: 0; transform: translateY(3px); }
 .zone-name-leave-to { opacity: 0; transform: translateY(-3px); }

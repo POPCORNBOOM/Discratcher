@@ -1,60 +1,100 @@
 <template>
   <div
-    ref="root"
     class="page holo"
-    :class="{ docking: leftDragging || rightDragging, tight: stageWidth - leftExtent - rightExtent < 660 }"
-    :style="{ '--dock-left': `${leftExtent + 12}px`, '--dock-right': `${rightExtent + 12}px` }"
     @dragover.prevent="onDragOver"
     @dragleave="onDragLeave"
     @drop.prevent="onDrop"
   >
     <Transition name="page"><HoloStart v-if="home" :inert="opening" @create="wizardOpen = true" @browse="openDesign" @open="openDesignAt" /></Transition>
-    <!-- What the design is made of, and burning it. -->
     <Transition name="fade">
-    <UiDock v-show="!home" ref="leftDock" :inert="opening" v-model:extent="leftExtent" v-model:dragging="leftDragging" class="side" side="left" name="design" :label="t('dock.left')" :initial="272" :min="240" :max="dockMax">
-      <div v-if="missingFiles.length" class="notice warn">
-        <UiIcon :path="mdiAlertOutline" />
-        <div class="grow">{{ t('holo.missingFiles', { files: missingFiles.join(', ') }) }}</div>
-        <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="missingFiles = []" />
+    <aside v-show="!home" class="side" :inert="opening">
+      <div class="flow fields">
+        <HoloTitle ref="title" :name="designName" :folder="designDir" :dirty="dirty" :scene="scene" @name="renameDesign" @describe="setDescription" @size="setDiscSize" />
+
+        <div v-if="missingFiles.length" class="notice warn">
+          <UiIcon :path="mdiAlertOutline" />
+          <div class="grow">{{ t('holo.missingFiles', { files: missingFiles.join(', ') }) }}</div>
+          <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="missingFiles = []" />
+        </div>
+
+        <div v-if="loadError" class="notice danger">
+          <UiIcon :path="mdiAlertOctagonOutline" />
+          <div class="grow">{{ loadError }}</div>
+          <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="loadError = ''" />
+        </div>
+
+        <UiAccordion v-model="openGroup">
+          <!-- Where on the disc this position is, how it is solved, its crops and what it shows. -->
+          <UiSection name="positions" :icon="mdiCrosshairsGps" :title="t('holo.positions')">
+            <HoloPositions :positions="scene.positions" :shown="position" :picked="selected.groups" :max="MAX_POSITIONS" :history="dragHistory" @pick="(id, e) => pick({ kind: 'group', id }, e)" @add="addPosition" @duplicate="duplicatePosition" @remove="removePosition" @spin="setPositionSpin" @turn="setPhi" @edit="beginControlEdit" @place="placePositions" />
+
+            <UiAccordion v-model="positionPart">
+              <HoloCrops :crops="position.crops" :picked="selected.cropId" :thumbnails="smallPictures" :history="dragHistory" @pick="selectCrop" @add="addCropKind" @toggle="toggleCropVisibility" @duplicate="duplicateCrop" @delete="removeCrop" @place="placeCrops" />
+
+              <HoloContents v-model:expanded="expandedId" :group="position" :picked="selected.items" :frame="selectedFrame" :thumbnails="smallPictures" :loading="loadingMesh" :history="dragHistory" @pick="(id, e) => pick({ kind: 'item', id }, e)" @frame="pickFrame" @add="ADD[$event]()" @add-frames="addFrames" @remove-frame="removeFrame" @toggle="toggleVisibility" @duplicate="duplicateItems" @delete="deleteItems" @place="placeItems" />
+
+              <!-- This group's own lamp, in place of the global one. -->
+              <UiSection name="light" :icon="mdiSpotlightBeam" :title="t('holo.lightSource')">
+                <UiSegmented :model-value="light.own.value ? 'own' : 'global'" :options="lightScopes" :aria-label="t('holo.lightSource')" @update:model-value="light.setOwn($event === 'own')" />
+              </UiSection>
+            </UiAccordion>
+          </UiSection>
+
+          <HoloDataSettings :scene="scene" :ring="ring" @edit="beginControlEdit" />
+
+          <!-- The lamp and where you look from, for every position without its own. -->
+          <UiSection name="lighting" :icon="mdiLightbulbOutline" :title="t('holo.lighting')">
+            <p v-if="followingLight < scene.positions.length" class="small muted">{{ t('holo.lightFollowing', { n: followingLight, of: scene.positions.length }) }}</p>
+            <HoloLightSettings :light="light.global" @edit="beginControlEdit" />
+            <UiSwitch v-model="showEye">{{ t('holo.showEye') }}</UiSwitch>
+          </UiSection>
+        </UiAccordion>
       </div>
-      <div v-if="loadError" class="notice danger">
-        <UiIcon :path="mdiAlertOctagonOutline" />
-        <div class="grow">{{ loadError }}</div>
-        <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="loadError = ''" />
-      </div>
-      <div class="card">
-        <DesignTree
-          ref="tree"
-          :scene="scene"
-          :name="designName"
-          :folder="designDir"
-          :dirty="dirty"
-          :selected="selected"
-          :thumbnails="smallPictures"
-          :loading="loadingMesh"
-          :max-groups="MAX_POSITIONS"
-          @pick="pick"
-          @add="addContent"
-          @add-group="addPosition"
-          @toggle="toggleVisibility"
-          @duplicate="(lane, ids) => (lane === 'group' ? duplicatePosition(ids[0]) : duplicateItems(ids))"
-          @delete="(lane, ids) => (lane === 'group' ? removePositions(ids) : deleteItems(ids))"
-          @move="(ids, to) => moveTo(scene, ids, to, pushHistory)"
-          @rename="editName"
-        />
-      </div>
+
       <HoloBurn :ready="canBurn" :reason="burnReason" @burn="burnDesign" @export="exportDesignIso" />
-    </UiDock>
+    </aside>
     </Transition>
 
     <!-- Centre stage: Edit | Preview -->
     <Transition name="fade">
-    <div v-show="!home" class="stage" :inert="opening">
-      <HoloStageBar v-model:tab="tab" v-model:mode="gizmoMode" v-model:snap="snap" v-model:isolate="isolate" v-model:eye="showEye" class="over" :shown="shownTab" :can-undo="!!undoStack.length" :can-redo="!!redoStack.length" :can-render="hasPreviewSource" :can-focus="!!handleId" :readout="previewReadout" @do="STAGE_ACTIONS[$event]()">
-        <template v-if="isDev" #view>
+    <div v-show="!home" class="stage" :inert="opening" :style="{ '--bar': `${barHeight}px` }">
+      <HoloStageBar v-model:tab="tab" v-model:mode="gizmoMode" v-model:snap="snap" v-model:isolate="isolate" class="over" :shown="shownTab" :can-undo="!!undoStack.length" :can-redo="!!redoStack.length" :can-render="hasPreviewSource" :can-focus="!!handleId" :has-selection="hasSelection" :readout="previewReadout" @do="STAGE_ACTIONS[$event]()" @height="barHeight = $event">
+        <template v-if="isDev">
           <UiButton icon-only variant="ghost" :icon="mdiImageOutline" aria-label="Thumbnail (dev)" @click="devThumb" />
         </template>
       </HoloStageBar>
+
+      <!-- The settings of what is picked, or of the group's own light, beside the disc in edit and preview alike. -->
+      <Transition name="fade">
+      <HoloSettingsPanel v-if="panelName !== null" :name="panelName" :resets="!ownLightOpen && (!!selectedCrop || !!selectedModel)" @reset="selectedCrop ? cropSettings?.reset() : resetModel()" @close="closePanel">
+        <HoloLightSettings v-if="ownLightOpen" :light="light.group" @edit="beginControlEdit" />
+        <HoloCropSettings v-else-if="selectedCrop" ref="cropSettings" :crop="selectedCrop" @step="pushHistory" @edit="beginControlEdit" @changed="syncPickedCrops" @replace="replaceSelectedMaskImage" />
+        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" :neutral="neutralNow" @step="pushHistory" @edit="beginControlEdit" @neutral="setNeutral" />
+        <HoloTextSettings v-else-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" @colour="setPicturesColour" @exposure="setPicturesExposure" />
+        <HoloPictureSettings
+          v-else-if="selectedImage && editLayer"
+          :images="pickedPictures"
+          :layer="editLayer"
+          :frame="selectedFrame"
+          :spin="!!position.spin"
+          :dark="!!pictures[editLayer.path]?.suggestInvert"
+          :relief="reliefOf(selectedImage)"
+          :relief-busy="reliefBusy"
+          @edit="beginControlEdit"
+          @colour="setPicturesColour"
+          @exposure="setPicturesExposure"
+          @invert="invertPicture"
+          @reset="resetPicture"
+          @depth="giveDepth(selectedImage.id)"
+          @relief="changeRelief(selectedImage.id, $event)"
+        >
+          <UiAdvanced v-if="selectedImage.colour && media === 'dvd'" :label="t('holo.deadZoneCarriers')">
+            <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
+            <p class="small muted">{{ t('holo.deadZoneCarriersHint') }}</p>
+          </UiAdvanced>
+        </HoloPictureSettings>
+      </HoloSettingsPanel>
+      </Transition>
 
       <!-- Edit viewport -->
       <Transition name="stage">
@@ -72,17 +112,16 @@
           :inner-radius-mm="radii.inner"
           :data-outer-mm="ring.dataSummary.value?.outerMm"
           :outer-radius-mm="radii.outer"
-          :lamp-mm="light.light.value.lampMm"
-          :show-light="lightHeld || selected.lamp"
+          :lamp-mm="editedLight.light.value.lampMm"
+          :show-light="lightOpen || selected.lamp"
           :show-eye="showEye"
-          :distance-mm="light.light.value.distanceMm"
+          :distance-mm="editedLight.light.value.distanceMm"
           :images="drawnPictures"
           :thumbnails="thumbnails"
           :selected-image-id="rendering ? null : selectedImage?.id ?? null"
           :selected-crop-id="rendering ? null : selected.cropId"
           :isolate="isolate && !rendering"
           :zones="zones"
-          :inset-left="leftExtent + 12"
           :colour-reach="colourReach"
           @pick="pickOnDisc"
           @image-transform="onImageTransform"
@@ -95,7 +134,7 @@
           <UiIcon :path="mdiFilePlusOutline" :size="28" />
           <span>{{ t('holo.dropHint') }}</span>
         </div>
-        <div v-if="!hasItems && !loadingMesh && !opening" class="hint">{{ t('holo.dropHint') }}</div>
+        <div v-if="!hasItems && !loadingMesh && !opening && !dropHover" class="hint">{{ t('holo.dropHint') }}</div>
         <div class="float left small muted gestures edit-gestures">
           <span v-for="g in EDIT_GESTURES" :key="g.text" class="gesture"><UiIcon :path="g.icon" :size="16" />{{ t(g.text) }}</span>
         </div>
@@ -106,7 +145,7 @@
       <!-- Preview: drag round the disc to turn it, move across it to tilt it -->
       <Transition name="stage">
       <div v-show="shownTab === 'preview'" class="stage-body" data-tutorial="holo.preview">
-        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :mode="previewMode.mode" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="shownLight.lampMm" :distance-mm="shownLight.distanceMm" :tilt-deg="previewMode.tiltDeg" />
+        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :mode="previewMode.mode" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="light.group.light.value.lampMm" :distance-mm="light.group.light.value.distanceMm" :tilt-deg="previewMode.tiltDeg" />
         <div v-if="!hasPreviewSource && !opening" class="hint">{{ t('holo.previewEmpty') }}</div>
         <div v-if="previewBusy" class="float small muted">{{ t('holo.previewSolve') }}</div>
         <div v-if="hasPreviewSource" class="float left small muted gestures">
@@ -122,59 +161,7 @@
       </div>
     </Transition>
 
-    <!-- The settings of what is selected. -->
-    <Transition name="fade">
-    <UiDock v-show="!home" ref="rightDock" :inert="opening" v-model:extent="rightExtent" v-model:dragging="rightDragging" class="side right" side="right" name="position" :label="t('dock.right')" :initial="312" :min="280" :max="dockMax">
-      <DesignInspector :title="inspected.title" :holder="inspected.holder" :of="inspected.of" @up="selected.kind === 'crop' ? leaveCrop() : selectGroup()">
-        <template v-if="selected.kind === 'design'">
-          <HoloDesignSettings ref="designSettings" :name="designName" :scene="scene" @name="renameDesign" @describe="setDescription" @size="setDiscSize" />
-          <HoloLightSettings :light="light" shared :groups="scene.positions.length" :following="followingLight" @edit="beginControlEdit" @held="lightHeld = $event" />
-          <HoloDataSettings :scene="scene" :ring="ring" @edit="beginControlEdit" />
-          <UiAdvanced v-if="media === 'dvd'" :label="t('holo.deadZoneCarriers')">
-            <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
-            <p class="small muted">{{ t('holo.deadZoneCarriersHint') }}</p>
-          </UiAdvanced>
-        </template>
-        <template v-else-if="selected.kind !== 'item'">
-          <p v-if="manyPicked" class="small muted">{{ t('holo.pickedMany', { n: pickedPositions.length }) }}</p>
-          <HoloGroupSettings :group="position" :many="manyPicked" :turns="scene.positions.length > 1 && !position.spin" @edit="beginControlEdit" @turn="setPhi" @spin="setPositionSpin" />
-          <HoloCrops :crops="position.crops" :picked="selected.cropId" :thumbnails="smallPictures" :history="dragHistory" @pick="$event ? selectCrop($event) : leaveCrop()" @add="addCropKind" @toggle="toggleCropVisibility" @duplicate="duplicateCrop" @delete="removeCrop" @place="placeCrops">
-            <HoloCropSettings v-if="selectedCrop" :crop="selectedCrop" @step="pushHistory" @edit="beginControlEdit" @changed="syncPickedCrops" @replace="replaceSelectedMaskImage" />
-          </HoloCrops>
-          <HoloLightSettings :light="light" :shared="false" :groups="scene.positions.length" :following="followingLight" @edit="beginControlEdit" @held="lightHeld = $event" />
-          <!-- Kept per group: its models are solved together. -->
-          <InspectorBlock v-if="pickedPositions.some((q) => q.items.some((i) => isModel(i) && i.visible))" :title="t('inspect.groupModels')">
-            <UiSlider :model-value="neutralNow" :label="t('holo.chroma')" :min="0" :max="3" :step="0.05" :ends="[t('holo.chromaLow'), t('holo.chromaHigh')]" @pointerdown="beginControlEdit" @update:model-value="setNeutral" />
-          </InspectorBlock>
-        </template>
-        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" @step="pushHistory" @edit="beginControlEdit" @reset="resetModel" />
-        <HoloTextSettings v-else-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" @colour="setPicturesColour" @exposure="setPicturesExposure" />
-        <HoloPictureSettings
-          v-else-if="selectedImage && editLayer"
-          :images="pickedPictures"
-          :layer="editLayer"
-          :frame="selectedFrame"
-          :spin="!!position.spin"
-          :thumbnails="smallPictures"
-          :dark="!!pictures[editLayer.path]?.suggestInvert"
-          :relief="reliefOf(selectedImage)"
-          :relief-busy="reliefBusy"
-          :history="dragHistory"
-          @edit="beginControlEdit"
-          @colour="setPicturesColour"
-          @exposure="setPicturesExposure"
-          @invert="invertPicture"
-          @reset="resetPicture"
-          @frame="pickFrame(selectedImage, $event)"
-          @add-frames="addFrames(selectedImage)"
-          @remove-frame="removeFrame(selectedImage, $event)"
-          @depth="giveDepth(selectedImage.id)"
-          @relief="changeRelief(selectedImage.id, $event)"
-        />
-      </DesignInspector>
-    </UiDock>
-    </Transition>
-
+    <AddImagesDialog v-if="imagesAsk" :count="imagesAsk.count" @close="imagesAsk.answer(null)" @pick="imagesAsk.answer" />
     <AddVideoDialog v-if="videoPath" :path="videoPath" @close="videoPath = ''" @add="takeVideo" />
     <DepthModelDialog v-if="depthFor" @close="depthFor = ''" @install="installForDepth" />
     <RenderDialog v-if="renderOpen" :preview="renderPreview" :tilt-deg="previewMode.tiltDeg" :busy="renderBusy" @close="renderOpen = false" @save="saveRender" />
@@ -208,38 +195,39 @@
 <script setup lang="ts">
 import { composeThumb, THUMB_DISC } from '../holo/designThumb'
 import { thanksScene } from '../holo/thanksDisc'
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiClose, mdiCursorDefaultOutline, mdiFilePlusOutline, mdiImageOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiClose, mdiCrosshairsGps, mdiCursorDefaultOutline, mdiFilePlusOutline, mdiImageOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiSpotlightBeam } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { call, on, defaultDesignLocation, pickDesign, pickImage, pickImages, pickModel, pickPngSave, pickFolder, pickSavePath, pickVideo, CANCELLED, revealPath, openInBrowser } from '../api'
 import { discImageFor } from '../disc'
 import type { LocalTemplate } from '../holo/templates'
 import { colourReachOf, type ZoneKind } from '../holo/usability'
+import AddImagesDialog, { type ImagesAs } from '../components/AddImagesDialog.vue'
 import AddVideoDialog from '../components/AddVideoDialog.vue'
 import DepthModelDialog from '../components/DepthModelDialog.vue'
 import RenderDialog, { type RenderChoice } from '../components/RenderDialog.vue'
-import DesignInspector from '../components/DesignInspector.vue'
-import DesignTree, { type AddKind } from '../components/DesignTree.vue'
 import HoloBurn from '../components/HoloBurn.vue'
+import HoloContents, { type AddKind } from '../components/HoloContents.vue'
 import HoloCrops from '../components/HoloCrops.vue'
 import HoloCropSettings from '../components/HoloCropSettings.vue'
 import HoloDataSettings from '../components/HoloDataSettings.vue'
-import HoloDesignSettings from '../components/HoloDesignSettings.vue'
-import HoloGroupSettings from '../components/HoloGroupSettings.vue'
 import HoloLegend from '../components/HoloLegend.vue'
 import HoloLightSettings from '../components/HoloLightSettings.vue'
+import HoloSettingsPanel from '../components/HoloSettingsPanel.vue'
 import HoloModelSettings from '../components/HoloModelSettings.vue'
 import HoloPictureSettings from '../components/HoloPictureSettings.vue'
+import HoloPositions from '../components/HoloPositions.vue'
 import HoloPreview from '../components/HoloPreview.vue'
 import HoloStageBar, { GIZMOS, type StageAction } from '../components/HoloStageBar.vue'
 import HoloStart from '../components/HoloStart.vue'
 import HoloTextSettings from '../components/HoloTextSettings.vue'
+import HoloTitle from '../components/HoloTitle.vue'
 import HoloViewport3D, { type DiscThing, type GizmoMode } from '../components/HoloViewport3D.vue'
-import InspectorBlock from '../components/InspectorBlock.vue'
+import UiAccordion from '../components/UiAccordion.vue'
 import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
-import UiDock from '../components/UiDock.vue'
 import UiIcon from '../components/UiIcon.vue'
-import UiSlider from '../components/UiSlider.vue'
+import UiSection from '../components/UiSection.vue'
+import UiSegmented from '../components/UiSegmented.vue'
 import UiSwitch from '../components/UiSwitch.vue'
 import {
   DEFAULT_DISTANCE_MM,
@@ -301,7 +289,7 @@ import { hasActiveCrop } from '../holo/cropGlsl'
 import { issueOf, mediaOf, sizeCm } from '../catalog'
 import { t } from '../i18n'
 import { notifyError, notifySuccess } from '../notices'
-import { useProcess, type DiscPicture, type StepContext, type ViewingSetup } from '../stores/process'
+import { useProcess, type BurnPlan, type DiscPicture, type StepContext, type ViewingSetup } from '../stores/process'
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio } from '../stores/studio'
 import { completeTutorialStep, tutorialSession } from '../tutorial/tutorials'
@@ -310,7 +298,8 @@ import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
 import { placedGroup } from '../holo/listDrag'
 import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
 import { drawDiscText, layText, textPlace, type DiscText } from '../holo/discText'
-import { createAiTools, saveShots } from '../holo/aiTools'
+import { createAiTools, saveShots, type AiDesigner } from '../holo/aiTools'
+import { createDiscTools } from '../holo/discTools'
 import { DEFAULT_RELIEF, useRelief } from '../holo/relief'
 import { tiltsAcross, useRenders, type RenderLook } from '../holo/renders'
 import type { SimulatedLook } from '../holo/simulatedDisc'
@@ -325,7 +314,6 @@ import { loadRecents } from '../holo/recents'
 import { previewPreset } from '../holo/referenceDiscs'
 import { useSceneLight } from '../holo/sceneLight'
 import { useSelection, type Target } from '../holo/selection'
-import { moveTo } from '../holo/treeMoves'
 import { submissionUrl } from '../holo/community'
 import NewDesignDialog, { type DesignStart, type DesignTarget } from '../components/NewDesignDialog.vue'
 import SaveDesignDialog from '../components/SaveDesignDialog.vue'
@@ -351,20 +339,25 @@ const snap = ref(false)
 const isolate = ref(false)
 const scene = ref<HoloScene>(emptyScene())
 const { undoStack, redoStack, pushHistory, beginControlEdit, dragHistory, clearHistory, stepBack, stepForward } = useSceneHistory(scene)
-const { selected, position, pickedPositions, pickedItems, selectedCrop, selectedModel, selectedImage, handleId, click, selectDesign, selectGroup, selectItems, selectCrop, selectFrame, selectLamp, leaveCrop, showGroup, heir, begin } = useSelection(scene)
+const { selected, position, pickedPositions, pickedItems, selectedCrop, selectedModel, selectedImage, handleId, click, selectGroup, selectItems, selectCrop, selectFrame, selectLamp, leaveCrop, showGroup, heir, begin } = useSelection(scene)
 /** Whether the edit view draws the eye colour pictures are solved for: a view setting, not saved. */
 const showEye = ref(false)
-/** The panels floating over the stage, and how far each reaches in from its side, px. */
-const leftDock = ref<InstanceType<typeof UiDock> | null>(null)
-const rightDock = ref<InstanceType<typeof UiDock> | null>(null)
-const [leftExtent, rightExtent] = [ref(0), ref(0)]
-const [leftDragging, rightDragging] = [ref(false), ref(false)]
-const root = ref<HTMLElement | null>(null)
-const stageWidth = ref(1312)
-/** Neither grows past what leaves the stage's toolbars 400 px between them. */
-const dockMax = computed(() => Math.min(440, Math.floor((stageWidth.value - 400) / 2)))
-/** The pointer or the keyboard is on the light's settings: the lamp's cone shows. */
-const lightHeld = ref(false)
+/** The settings group open in the side panel. */
+const openGroup = ref('positions')
+/** Which part of the position group is open: its crops, its contents or its light. */
+const positionPart = ref('contents')
+function openPositionPart(part: 'crops' | 'contents' | 'light') {
+  openGroup.value = 'positions'
+  positionPart.value = part
+}
+// What is picked, in a list or on the disc, has its settings open.
+watch([() => selected.value.kind, () => selected.value.items[0], () => selected.value.cropId, () => selected.value.lamp], ([kind, , , lamp]) => {
+  if (lamp) {
+    if (openGroup.value === 'lighting') return
+    if (light.own.value) openPositionPart('light')
+    else openGroup.value = 'lighting'
+  } else if (kind !== 'group') openPositionPart(kind === 'crop' ? 'crops' : 'contents')
+})
 const MAX_POSITIONS = 24
 /** Every model and every picture in the design, whichever position holds it. */
 const sceneModels = computed(() => allModels(scene.value))
@@ -456,6 +449,8 @@ const media = computed(() => mediaOf(previewPreset(s.preset, designSize.value)))
 const colourReach = computed(() => colourReachOf(media.value, !!scene.value.deadZoneCarriers))
 const visibleObjects = computed(() => sceneModels.value.filter((o) => o.visible))
 const hasPreviewSource = computed(() => visibleObjects.value.length > 0 || scenePictures.value.length > 0)
+/** The stage bar's, px. */
+const barHeight = ref(32)
 const canBurn = computed(() => ready.value && hasPreviewSource.value && !s.job)
 /** Why a design cannot be burned with the disc picked. */
 const burnReason = computed(() => (!s.preset ? t('holo.needPreset') : sizeMismatch.value ? t('holo.sizeMismatch', { design: designSize.value, preset: presetSize.value ?? 12 }) : ''))
@@ -491,7 +486,7 @@ function redo() {
   if (stepForward()) void ensureMeshesLoaded(sceneModels.value)
 }
 
-// ---- Selecting: the tree, the disc and the inspector all go by `useSelection` ----
+// ---- Selecting: the lists, the settings and the disc all go by `useSelection` ----
 function pick(to: Target, e?: MouseEvent | KeyboardEvent) {
   turnedBy.value = 0
   click(to, e)
@@ -501,34 +496,23 @@ function pickOnDisc(thing: DiscThing | null, e: PointerEvent) {
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
   if (thing?.kind === 'lamp') selectLamp()
   else if (thing) click(thing, e)
-  else if (selected.value.kind === 'design') selectDesign()
   else selectGroup()
 }
-const groupName = (q: HoloPosition) => t('tree.group', { n: scene.value.positions.indexOf(q) + 1 })
-/** What the inspector says it is setting. `of` changes with the thing. */
-const inspected = computed(() => {
-  const { kind, groupId, items } = selected.value
-  if (kind === 'design') return { title: designName.value, holder: '', of: 'design' }
-  const group = groupName(position.value)
-  if (selectedCrop.value) return { title: cropLabel(selectedCrop.value), holder: group, of: groupId }
-  if (kind === 'item') return { title: items.length > 1 ? t('inspect.manyItems', { n: items.length }) : pickedItems.value[0].name, holder: group, of: items[0] }
-  return { title: manyPicked.value ? t('inspect.manyGroups', { n: pickedPositions.value.length }) : group, holder: '', of: groupId }
+const title = ref<InstanceType<typeof HoloTitle> | null>(null)
+const cropSettings = ref<InstanceType<typeof HoloCropSettings> | null>(null)
+/** The shown group's own light is being set: its settings take the panel. */
+const ownLightOpen = computed(() => openGroup.value === 'positions' && positionPart.value === 'light' && light.own.value)
+/** What the settings panel is headed with; null when it has nothing to set. */
+const panelName = computed(() => {
+  if (ownLightOpen.value) return t('holo.lightSource')
+  return selectedCrop.value ? cropLabel(selectedCrop.value) : pickedItems.value[0]?.name ?? null
 })
-const tree = ref<InstanceType<typeof DesignTree> | null>(null)
-const designSettings = ref<InstanceType<typeof HoloDesignSettings> | null>(null)
-async function editName() {
-  selectDesign()
-  rightDock.value?.open()
-  await nextTick()
-  designSettings.value?.editName()
+function closePanel() {
+  if (ownLightOpen.value) positionPart.value = ''
+  leaveCrop()
 }
 
 const ADD: Record<AddKind, () => Promise<void>> = { picture: addImage, model: addModelFromPicker, video: addVideo, text: addText }
-/** Adds to a group, turning to it first. */
-function addContent(kind: AddKind, groupId: string) {
-  showGroup(groupId)
-  void ADD[kind]()
-}
 /** A group as it is now, for what was started in it a while ago; the shown one once it is gone. */
 const groupNow = (id: string) => scene.value.positions.find((q) => q.id === id) ?? position.value
 
@@ -606,10 +590,10 @@ function addPosition() {
   selectGroup(q.id)
 }
 
-/** A copy of a view group, with all it holds, just after it and at the widest free turn. */
-function duplicatePosition(id: string) {
+/** A copy of the shown view group, with all it holds, just after it and at the widest free turn. */
+function duplicatePosition() {
   if (scene.value.positions.length >= MAX_POSITIONS) return
-  const src = groupNow(id)
+  const src = position.value
   pushHistory()
   const copy: HoloPosition = JSON.parse(JSON.stringify(src))
   copy.id = makeObjectId()
@@ -620,15 +604,17 @@ function duplicatePosition(id: string) {
   selectGroup(copy.id)
 }
 
-/** Deletes view groups with all they show; a design keeps at least one. */
-function removePositions(ids: string[]) {
-  const left = scene.value.positions.filter((q) => !ids.includes(q.id))
-  if (!left.length) {
-    notifyError(t('tree.keepOne'))
-    return
-  }
+/** Deletes the shown view group with all it shows; a design keeps at least one. */
+function removePosition() {
+  if (scene.value.positions.length < 2) return
   pushHistory()
-  scene.value.positions = left
+  scene.value.positions = scene.value.positions.filter((q) => q !== position.value)
+}
+function placePositions(ids: string[], id: string, to: number) {
+  scene.value.positions = placedGroup(scene.value.positions, ids, id, to)
+}
+function placeItems(ids: string[], id: string, to: number) {
+  position.value.items = placedGroup(position.value.items, ids, id, to)
 }
 
 /** A spinning position is solved whatever the turn, so it holds pictures only and stays unturned. */
@@ -830,16 +816,32 @@ async function readPictures(files: string[]): Promise<ArtworkAnalysis[]> {
 /** Name order, frame 2 before frame 10. */
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
 
-/** Add the pictures picked, each an item of its own, in name order and all of one size: filling the disc when the position had none. */
+/** Add the pictures picked, in name order. */
 async function addImage() {
   const files = (await pickImages()).sort(byName)
   if (files.length) await addImagePaths(files)
 }
 
+/** Several pictures at once: asking whether they are frames of one animation. */
+const imagesAsk = shallowRef<{ count: number; answer: (as: ImagesAs | null) => void } | null>(null)
+function askImages(count: number): Promise<ImagesAs | null> {
+  return new Promise((resolve) => {
+    imagesAsk.value = { count, answer: (as) => { imagesAsk.value = null; resolve(as) } }
+  })
+}
+
+/** Add pictures, each an item of its own and all of one size, filling the disc when the position had none; or as one animation, if they are its frames. */
 async function addImagePaths(files: string[]) {
   const into = position.value.id
+  // Seen from every angle there is no tilt to animate.
+  const as = files.length > 1 && !position.value.spin ? await askImages(files.length) : 'apart'
+  if (!as) return
   try {
     const read = await readPictures(files)
+    if (as === 'sequence') {
+      addAnimation(groupNow(into), fileName(files[0]), files.map((path, k) => ({ path, name: fileName(path), width: read[k].width, height: read[k].height })), read[0])
+      return
+    }
     pushHistory()
     const q = groupNow(into)
     const fill = !q.items.some(isPicture)
@@ -852,6 +854,17 @@ async function addImagePaths(files: string[]) {
   } catch (e) {
     notifyError(String(e))
   }
+}
+
+/** Adds one picture showing `frames` in turn as the disc tilts; `first` is what was read of the first. */
+function addAnimation(q: HoloPosition, name: string, frames: (Pick<Layer, 'path' | 'width' | 'height'> & { name?: string })[], first: ArtworkAnalysis) {
+  pushHistory()
+  const img: HoloImage = { ...makeLayer(frames[0].path, first, !q.items.some(isPicture)), name, invert: false, kind: 'picture', colour: false }
+  const [lead] = frameRows(img)
+  setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
+  q.items.unshift(img)
+  selectItems([img.id])
+  tab.value = 'edit'
 }
 
 // ---- A video, as a tilt animation ----
@@ -883,13 +896,7 @@ function takeVideo(video: OpenVideo, clip: VideoClip) {
         })
         const read = await readPictures(frames.map((f) => f.path))
         const q = scene.value.positions.find((x) => x.id === into && !x.spin) ?? position.value
-        pushHistory()
-        const img: HoloImage = { ...makeLayer(frames[0].path, read[0], !q.items.some(isPicture)), name: video.name, invert: false, kind: 'picture', colour: false }
-        const [lead] = frameRows(img)
-        setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
-        q.items.unshift(img)
-        selectItems([img.id])
-        tab.value = 'edit'
+        addAnimation(q, video.name, frames, read[0])
       },
     }],
     cleanup: async () => video.close(),
@@ -1053,10 +1060,12 @@ const editLayer = computed<Layer | null>(() => {
 })
 
 // ---- An animation's frames ----
-/** Pick a frame to place and tone it on its own, the preview tilting to it; or all of them. */
-function pickFrame(img: HoloImage, k: number | null) {
-  selectFrame(img.id, k === null ? null : frameRows(img)[k].id)
-  if (k !== null) previewT.value = frameTime(k, framesOf(img).length)
+/** The one whose frames are listed. */
+const expandedId = ref<string | null>(null)
+/** Pick a frame to place and tone it on its own; the preview tilts to it. */
+function pickFrame(img: HoloImage, k: number) {
+  selectFrame(img.id, frameRows(img)[k].id)
+  previewT.value = frameTime(k, framesOf(img).length)
 }
 function removeFrame(img: HoloImage, id: string) {
   pushHistory()
@@ -1079,6 +1088,7 @@ async function addFrames(img: HoloImage) {
     const last = rows[rows.length - 1]
     pushHistory()
     setFrames(img, [...rows, ...picked.map((path, k) => ({ ...last, id: crypto.randomUUID(), path, name: fileName(path), width: read[k].width, height: read[k].height }))])
+    expandedId.value = img.id
   } catch (e) {
     notifyError(String(e))
   }
@@ -1113,7 +1123,7 @@ function toggleVisibility(ids: string[], visible: boolean) {
   for (const o of sceneModels.value) if (ids.includes(o.id)) o.visible = visible
 }
 
-/** Whether the keys, the toolbar and the menu have something to copy or delete. A whole group is only deleted from the tree. */
+/** Whether the keys, the toolbar and the menu have something to copy or delete. */
 const hasSelection = computed(() => selected.value.items.length > 0 || !!selectedCrop.value)
 function deleteSelected() {
   if (selected.value.items.length) deleteItems(selected.value.items)
@@ -1136,7 +1146,7 @@ function resetModel() {
 
 function onTransformChange(payload: { id: string; positionMm: Vec3; rotationDeg: Vec3; scaleMm: Vec3 }) {
   if (payload.id === LAMP_ID) {
-    light.setLight({ lampMm: payload.positionMm })
+    editedLight.value.setLight({ lampMm: payload.positionMm })
     return
   }
   const obj = sceneModels.value.find((o) => o.id === payload.id)
@@ -1160,10 +1170,15 @@ function onImageTransform(p: { id: string; x: number; y: number; size: number; s
 
 
 // ---- Light ----
-const light = useSceneLight({ scene, position: () => position.value, picked: () => pickedPositions.value, forDesign: () => selected.value.kind === 'design', pushHistory })
-/** The light the shown group is under, which is not always the one being set. */
-const shownLight = computed(() => lightOf(scene.value, position.value))
-/** How many groups are under the design's light. */
+const light = useSceneLight({ scene, position: () => position.value, picked: () => pickedPositions.value, pushHistory })
+/** The light on the disc being edited: the shown group's, or the global one while that is being set. */
+const editedLight = computed(() => (openGroup.value === 'lighting' ? light.global : light.group))
+const lightOpen = computed(() => openGroup.value === 'lighting' || (openGroup.value === 'positions' && positionPart.value === 'light'))
+const lightScopes = computed(() => [
+  { value: 'global', label: t('holo.lightGlobal') },
+  { value: 'own', label: t('holo.lightOwn') },
+])
+/** How many groups are under the global light. */
 const followingLight = computed(() => scene.value.positions.filter((q) => !q.lampMm).length)
 
 // A scene from before the light was saved with it takes the usual one.
@@ -1198,6 +1213,7 @@ function closeDesign() {
   selectGroup(empty.positions[0].id)
   designDir.value = null
   draftName.value = ''
+  title.value?.cancel()
   missingFiles.value = []
   clearHistory()
   markSaved()
@@ -1661,6 +1677,7 @@ async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
   turnedBy.value = 0
   designDir.value = dir
   draftName.value = ''
+  title.value?.cancel()
   clearHistory()
   markSaved()
   await nextTick()
@@ -1678,6 +1695,7 @@ const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|tiff?)$/i
 async function addDropped(files: { path: string; name?: string }[]) {
   // A drop is the system's, not the page's: the tour's shade does not stop it.
   if (tutorialSession.value && tutorialSession.value.step.id !== 'add') return
+  if (imagesAsk.value) return
   for (const f of files) if (MODEL_EXT_RE.test(f.path)) await addModelPath(f.path, f.name)
   const images = files.map((f) => f.path).filter((p) => IMAGE_EXT_RE.test(p)).sort(byName)
   if (images.length) await addImagePaths(images)
@@ -1833,26 +1851,30 @@ function designPicture(): DiscPicture | undefined {
 /** The burn page's design picture, px square: sharp on the stage's disc at any window size. */
 const BURN_PICTURE_PX = 1024
 
-function burnDesign() {
+/** The design's burn with the calibration selected now; null, having said why, when it cannot be. */
+function burnPlan(): BurnPlan | null {
   if (burnReason.value) {
     notifyError(burnReason.value)
-    return
+    return null
   }
-  const { guidePos, note, build } = discImage()
+  const { note, build } = discImage()
   const preset = s.preset!
-  p.openBurn({
+  return {
     title: () => t('holo.burnTitle'),
     note,
     fileName: 'holo.iso',
     prepareLabel: () => t('holo.compose'),
-    viewing: viewingOf(guidePos),
-    picture: designPicture(),
     prepare: build,
     mid: preset.mediaId,
     rateIssue: issueOf(preset.id) ?? undefined,
     shareable: preset.id.startsWith('user-') ? preset : undefined,
     onBurned: () => s.markBurned(preset),
-  })
+    remake: burnPlan,
+  }
+}
+function burnDesign() {
+  const plan = burnPlan()
+  if (plan) p.openBurn({ ...plan, viewing: viewingOf(discImage().guidePos), picture: designPicture() })
 }
 
 /** The same image as a burn makes, written to a file the user picks; nothing touches a disc. */
@@ -1861,9 +1883,11 @@ async function exportDesignIso() {
     notifyError(burnReason.value)
     return
   }
-  const { build } = discImage()
   const out = await pickSavePath(`${designName.value}.iso`)
-  if (!out) return
+  if (out) exportIsoTo(out)
+}
+function exportIsoTo(out: string) {
+  const { build } = discImage()
   p.open({
     title: () => t('carve.exportTitle'),
     note: fileName(out),
@@ -1874,7 +1898,7 @@ async function exportDesignIso() {
 }
 
 // ---- An AI assistant's way in (holo/aiTools, mcp.ts) ----
-designerTools.value = createAiTools({
+const assistant: AiDesigner = {
   scene, home, dirty, position,
   name: () => designName.value,
   folder: () => designDir.value,
@@ -1897,7 +1921,7 @@ designerTools.value = createAiTools({
   canRedo: () => redoStack.value.length > 0,
   redo,
   missingFiles: () => missingFiles.value,
-  asking: () => !!saveDialog.value || !!pendingDiscard.value || wizardOpen.value,
+  asking: () => !!saveDialog.value || !!pendingDiscard.value || wizardOpen.value || !!imagesAsk.value,
   open: openDesignAt,
   openTemplate: async (name, title) => {
     await whileOpening(async () => {
@@ -1927,11 +1951,15 @@ designerTools.value = createAiTools({
     // Not over a burn page or a running job: what is going on there matters more.
     if (s.view !== 'process' && !s.job) s.view = 'holo'
   },
+  notBurnable: () => burnReason.value || (canBurn.value ? '' : 'There is nothing visible to burn yet, or it is still being loaded'),
+  openBurnPage: burnDesign,
+  exportIso: exportIsoTo,
   hasDepthModel: readDepthModel,
   makeRelief,
   tiltDeg: (q) => lookOf(q).tiltDeg,
   renders,
-})
+}
+designerTools.value = { ...createAiTools(assistant), ...createDiscTools(assistant) }
 onBeforeUnmount(() => (designerTools.value = null))
 
 const STAGE_ACTIONS: Record<StageAction, () => void> = {
@@ -1942,6 +1970,8 @@ const STAGE_ACTIONS: Record<StageAction, () => void> = {
   render: () => (renderOpen.value = true),
   submit: () => void submitTemplate(),
   close: () => guardUnsaved(closeDesign),
+  duplicate: duplicateSelected,
+  delete: deleteSelected,
   focus: () => viewportRef.value?.focusSelected(),
   resetCamera: () => viewportRef.value?.resetCamera(),
 }
@@ -2047,7 +2077,6 @@ watch(tab, () => {
   void solveScene()
 })
 
-let rootObserver: ResizeObserver | null = null
 onMounted(async () => {
   s.holo = {
     newDesign: () => guardUnsaved(() => (wizardOpen.value = true)),
@@ -2060,9 +2089,7 @@ onMounted(async () => {
     editing: () => !home.value,
     showForTour: () => {
       tab.value = 'edit'
-      leftDock.value?.open()
-      rightDock.value?.open()
-      void tree.value?.reveal()
+      openPositionPart('contents')
     },
     discSize: () => designSize.value,
     canBurn: () => canBurn.value,
@@ -2076,11 +2103,6 @@ onMounted(async () => {
     hasSelection: () => !home.value && hasSelection.value,
   }
   window.addEventListener('keydown', onKeyDown)
-  rootObserver = new ResizeObserver(() => {
-    // Nothing to measure while the page is out of sight.
-    if (root.value?.clientWidth) stageWidth.value = root.value.clientWidth
-  })
-  if (root.value) rootObserver.observe(root.value)
   void setupTauriFileDrop()
 
   void loadRecents()
@@ -2089,7 +2111,6 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   s.holo = null
   window.removeEventListener('keydown', onKeyDown)
-  rootObserver?.disconnect()
   unlistenQuit?.()
   clearTimeout(previewTimer)
   unlistenTauriDrop?.()
@@ -2097,37 +2118,35 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-/* Clipped, not only hidden: bringing something in a sliding panel into view must not scroll the page. */
-.holo { position: relative; overflow: hidden; overflow: clip; }
-/* A panel floating over either side of the stage: the design's tree on the left, what is selected on the right. */
-.side { padding: var(--oc-space-lg) 0 var(--oc-space-lg) var(--oc-space-lg); }
-.side.right { padding: var(--oc-space-lg) var(--oc-space-lg) var(--oc-space-lg) 0; }
-.side > :deep(.content) > .notice { flex: none; }
-.card { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--oc-border-muted); border-radius: var(--oc-radius-surface); background: var(--oc-bg-glass); box-shadow: var(--oc-glass-edge); backdrop-filter: blur(var(--oc-glass-blur)); overflow: hidden; }
-.stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.over { position: absolute; z-index: 1; top: var(--oc-space-md); left: var(--dock-left); right: var(--dock-right); }
+.holo { position: relative; --side: calc(var(--oc-page-gutter) + 348px + var(--oc-space-lg)); }
+/* The stage runs to the panel's edge, so the panel keeps its own gap from it. */
+.side { width: var(--side); flex: none; min-height: 0; display: flex; flex-direction: column; gap: var(--oc-space-md); padding: 64px var(--oc-space-lg) var(--oc-space-lg) var(--oc-page-gutter); }
+/* A scroller clips sideways too: room for the 2px focus ring of full-width fields, the content stays put. */
+.fields { width: auto; max-width: none; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; margin-inline: -4px; padding-inline: 4px; }
+/* The height of the bar over it, for what sits below: a length, so that it can glide. */
+@property --bar { syntax: '<length>'; inherits: true; initial-value: 32px; }
+.stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; transition: --bar var(--oc-duration-fold) var(--oc-ease); }
+.over { position: absolute; z-index: 1; top: var(--oc-space-md); left: var(--oc-space-lg); right: var(--oc-space-md); }
+/* Going, they stay where they were and leave the page to the start list. */
+.side.fade-leave-active, .stage.fade-leave-active { position: absolute; inset: 0 auto 0 0; }
+.stage.fade-leave-active { inset: 0 0 0 var(--side); }
 .stage-body { position: absolute; inset: 0; display: grid; place-items: center; }
 /* Edit and preview cross-fade, the one arriving settling in from a touch larger. */
 .stage-enter-active, .stage-leave-active { transition: opacity 280ms var(--oc-ease), transform 280ms var(--oc-ease); }
 .stage-enter-from { opacity: 0; transform: scale(1.02); }
 .stage-leave-to { opacity: 0; transform: scale(0.98); }
 @media (prefers-reduced-motion: reduce) { .stage-enter-active, .stage-leave-active { transition: none; } }
-.drop-scrim { position: absolute; inset: 0; display: grid; place-items: center; background: var(--oc-bg-glass); pointer-events: none; }
+.drop-scrim { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--oc-space-sm); background: var(--oc-bg-glass); pointer-events: none; }
 .hint { position: absolute; padding: var(--oc-space-2xs) var(--oc-space-md); border-radius: var(--oc-radius-pill); background: var(--oc-bg-glass); box-shadow: var(--oc-glass-edge); backdrop-filter: blur(18px); pointer-events: none; }
 /* Over the start page, edit and preview alike; while a design opens, nothing under it is to be reached. */
 .waiting { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; }
 .waiting.through { pointer-events: none; }
 .waiting-leave-active { pointer-events: none; transition: opacity 120ms var(--oc-ease); }
 .waiting-leave-to { opacity: 0; }
-/* What lies over the stage keeps clear of the panels, moving with them. */
-.over, .float { transition: left var(--oc-duration) var(--oc-ease), right var(--oc-duration) var(--oc-ease); }
-.docking .over, .docking .float { transition: none; }
-.float { position: absolute; right: var(--dock-right); bottom: var(--oc-space-sm); pointer-events: none; }
-.float.left { right: auto; left: var(--dock-left); }
+.float { position: absolute; right: var(--oc-space-md); bottom: var(--oc-space-sm); pointer-events: none; }
+.float.left { right: auto; left: var(--oc-space-lg); }
 .gestures { display: flex; gap: var(--oc-space-md); }
 /* Beside the axes in the corner. */
-.float.left.edit-gestures { left: calc(var(--dock-left) + 84px); flex-wrap: wrap; max-width: calc(100% - var(--dock-left) - var(--dock-right) - 84px - 280px); }
-/* No room beside the legend. */
-.tight .float.left.edit-gestures { display: none; }
-.gesture { white-space: nowrap; display: inline-flex; align-items: center; gap: var(--oc-space-2xs); }
+.float.left.edit-gestures { left: 96px; flex-wrap: wrap; max-width: calc(100% - 96px - 260px); }
+.gesture { display: inline-flex; align-items: center; gap: var(--oc-space-2xs); }
 </style>
