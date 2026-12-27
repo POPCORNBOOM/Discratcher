@@ -103,7 +103,9 @@ With more than one drive attached, a drive picker appears on the page, and your 
 
 Turn on "MCP server" in Settings > MCP and models, press "Copy the setup prompt", and send it to an agent that speaks MCP (Claude Code, Cursor and others), which then sets itself up. It can read the open design, add and adjust pictures, videos, models, text, view groups, crops and lighting, look at renders, open and save designs, export an ISO, download and choose calibrations, and open the burn page. Every change to a design shows at once and can be undone. Each ability has a switch of its own. While an agent is at work, dots appear above the settings button; hover over them to see what it did.
 
-Burning, erasing and ejecting discs, measuring calibration discs and stopping jobs belong to the "Drive" switch, which is off by default. With it on, an agent can start a burn without you pressing a button, and a write-once disc cannot be recovered. The server listens on this computer only, turns away requests from web pages, and is off by default. While it is on, any program on this computer can connect. Renders and the design's contents are sent to the client you connect.
+> Note: The server listens on this computer only, turns away requests from web pages, and is off by default. While it is on, any program on this computer can connect. Renders and the design's contents are sent to the client you connect.
+
+Community project (third-party): [discratcher-showcase](https://github.com/YuanApollo/discratcher-showcase) turns a design's simulated look into showcase videos, Motion Photos and Live Photos over MCP.
 
 ## Updates
 
