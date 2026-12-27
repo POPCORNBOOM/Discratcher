@@ -375,8 +375,9 @@ impl WinDrive {
 impl TimedDrive for WinDrive {
     fn read_timed(&mut self, lba: u32, fua: bool) -> Result<TimedRead, String> {
         let mut b = vec![0u8; 2048];
+        let started = Instant::now();
         self.exec(&mmc::read12(lba, 1, fua), Some(&mut b)).map_err(|f| f.text(0xA8))?;
-        Ok(TimedRead { t_end_ns: self.epoch.elapsed().as_nanos() as f64 })
+        Ok(TimedRead { t_end_ns: self.epoch.elapsed().as_nanos() as f64, elapsed_ns: started.elapsed().as_nanos() as f64 })
     }
 
     fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> {

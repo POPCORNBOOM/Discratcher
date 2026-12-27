@@ -65,6 +65,7 @@ const SAFE_STRING_KEYS = new Set([
   'kind', 'reason', 'status', 'phase', 'step', 'job', 'view', 'error', 'message', 'area', 'event',
   'drivemodel', 'media', 'mediaid', 'mediatype', 'vendor', 'product', 'revision', 'os', 'arch', 'line',
   'action', 'found', 'level', 'specproblem',
+  'strategy', 'timingcheck',
 ])
 
 function clip(text: string, max = MAX_STRING_LENGTH) {

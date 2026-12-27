@@ -120,13 +120,15 @@ impl TimedDrive for MacDrive {
         let mut buf = vec![0u8; 2048];
         match self.t() {
             Transport::Scsi(s) => {
+                let started = Instant::now();
                 let t_end_ns = s.exec(&mmc::read12(lba, 1, fua), Some(&mut buf))?;
-                Ok(TimedRead { t_end_ns })
+                Ok(TimedRead { t_end_ns, elapsed_ns: started.elapsed().as_nanos() as f64 })
             }
             Transport::Raw(f) => {
                 use std::os::unix::fs::FileExt;
+                let started = Instant::now();
                 f.read_exact_at(&mut buf, lba as u64 * 2048).map_err(|e| raw_read_failure(lba, e))?;
-                Ok(TimedRead { t_end_ns: self.epoch.elapsed().as_nanos() as f64 })
+                Ok(TimedRead { t_end_ns: self.epoch.elapsed().as_nanos() as f64, elapsed_ns: started.elapsed().as_nanos() as f64 })
             }
         }
     }

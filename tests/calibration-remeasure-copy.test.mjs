@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 for (const [locale, retryText, driveText, reportText] of [
-  ['en', 'If this happens again', 'another drive', 'diagnostic report'],
-  ['zh-CN', '若再次失败', '更换光驱', '诊断报告'],
+  ['en', 'Measuring again', 'cache eviction', 'diagnostic report'],
+  ['zh-CN', '重新测量', '逐出缓存', '诊断报告'],
 ]) {
   test(`${locale} directs repeated timing failures to diagnostics and another drive`, async () => {
     const messages = JSON.parse(await readFile(new URL(`../src/i18n/locales/${locale}.json`, import.meta.url), 'utf8'))
@@ -14,3 +14,8 @@ for (const [locale, retryText, driveText, reportText] of [
     assert.ok(note.includes(reportText), note)
   })
 }
+
+test('diagnostics retain the strategy and timing comparison fields', async () => {
+  const source = await readFile(new URL('../src/diag.ts', import.meta.url), 'utf8')
+  assert.match(source, /'strategy', 'timingcheck'/)
+})

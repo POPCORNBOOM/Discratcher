@@ -14,6 +14,7 @@ use crate::spiral::Spiral;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// A circular phase distribution whose scatter is σ radians has resultant
 /// coherence exp(-σ²/2). Deriving the floor from a scatter budget keeps it tied
@@ -61,6 +62,18 @@ const SETTLE_READS: usize = 16;
 /// A time/patience budget: 20 rounds is roughly half a minute of probing before
 /// the drive is declared unable to hold a speed.
 const SETTLE_ROUNDS: usize = 20;
+const FINAL_TIMING_CHECK_READS: usize = 4;
+/// Fast, incoherent FUA rounds strongly suggest cached completions; slow reads retain
+/// all 20 rounds so a drive that is still spinning up gets time to settle.
+const EARLY_FUA_CACHE_ROUNDS: usize = 4;
+const FAST_COMMAND_MS: f64 = 1.5;
+/// Separate eviction reads across cache segments before the timed target read.
+const FAR_EVICT_READS: usize = 4;
+const FAR_EVICT_SPACING: u32 = 5000;
+/// Bound the alternate startup attempt and its post-failure command comparison.
+const FALLBACK_SETTLE_BUDGET: Duration = Duration::from_secs(60);
+const TIMING_CHECK_BUDGET: Duration = Duration::from_secs(5);
+const FALLBACK_SETTLE_TIMEOUT: &str = "远端读取逐出缓存后的稳定测量超过 60 秒上限";
 /// Failed reads in a row that mean a read burst rather than a one-off error.
 const READ_FAILURE_STREAK: usize = 4;
 /// Failed reads tolerated while filling one sampling block.
@@ -216,8 +229,19 @@ pub enum CalibDiagKind {
     ClvProbe,
     WakeCavAttempt,
     WakeCavResult,
+    StrategySwitch,
+    StrategySummary,
+    TimingCheck,
     Done,
     Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReadStrategy {
+    Fua,
+    EvictBeforeWait,
+    EvictAfterWait,
 }
 
 /// One diagnostic step during calibration, for an issue report. Only the fields relevant
@@ -270,6 +294,16 @@ pub struct CalibDiagEvent {
     pub accepted: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strategy: Option<ReadStrategy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_command_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_command_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_used: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kbps: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -352,6 +386,30 @@ struct Session<'a> {
     far_lba: u32,
     media: Media,
     shape: LadderShape,
+    strategy: ReadStrategy,
+    last_probe_elapsed_ns: Vec<f64>,
+    fallback_deadline: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SampledRead {
+    t_end_ns: f64,
+    elapsed_ns: f64,
+}
+
+#[derive(Debug)]
+enum SettleFailure {
+    Probe(String),
+    NoCoherence(String),
+    Unstable(String),
+}
+
+impl SettleFailure {
+    fn message(self) -> String {
+        match self {
+            Self::Probe(message) | Self::NoCoherence(message) | Self::Unstable(message) => message,
+        }
+    }
 }
 
 /// One measured target: wrapped phase relative to the reference.
@@ -373,25 +431,55 @@ impl Session<'_> {
         (self.diag)(&event);
     }
 
+    fn far_lbas(&self, target: u32) -> [u32; FAR_EVICT_READS] {
+        let base = if target > self.total / 2 { self.far_lba / 4 } else { self.far_lba };
+        std::array::from_fn(|index| {
+            let offset = FAR_EVICT_SPACING * index as u32;
+            let lba = if base > self.total / 2 { base.saturating_sub(offset) } else { base.saturating_add(offset).min(self.total - 16) };
+            self.media.align(lba)
+        })
+    }
+
     /// Reads finish a fixed whole number of turns apart, which would hide the phase, so
     /// every read starts after a random fraction of a turn.
-    fn read(&mut self, lba: u32) -> Result<f64, String> {
-        let wait = (self.rng.unit() * self.period_ns) as u64;
-        self.drive.host_wait(wait);
-        let fua = self.drive.supports_fua();
-        if !fua {
-            let far = if lba > self.total / 2 { self.far_lba / 4 } else { self.far_lba };
-            self.drive.read_timed(far, false)?;
+    fn read(&mut self, lba: u32) -> Result<SampledRead, String> {
+        if self.fallback_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(FALLBACK_SETTLE_TIMEOUT.into());
         }
-        Ok(self.drive.read_timed(lba, fua)?.t_end_ns)
+        let wait = (self.rng.unit() * self.period_ns) as u64;
+        let far = self.far_lbas(lba)[0];
+        match self.strategy {
+            ReadStrategy::Fua => self.drive.host_wait(wait),
+            ReadStrategy::EvictBeforeWait => {
+                self.drive.host_wait(wait);
+                self.drive.read_timed(far, false)?;
+            }
+            ReadStrategy::EvictAfterWait => {
+                for far in self.far_lbas(lba) {
+                    if self.fallback_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                        return Err(FALLBACK_SETTLE_TIMEOUT.into());
+                    }
+                    self.drive.read_timed(far, false)?;
+                }
+                self.drive.host_wait(wait);
+            }
+        }
+        if self.fallback_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(FALLBACK_SETTLE_TIMEOUT.into());
+        }
+        let timed = self.drive.read_timed(lba, self.strategy == ReadStrategy::Fua)?;
+        Ok(SampledRead { t_end_ns: timed.t_end_ns, elapsed_ns: timed.elapsed_ns })
     }
 
     /// One sampling read that tolerates an isolated drive error: a failed read is
     /// counted and dropped, cancellation is returned at once, and only a sustained
     /// burst ends the block with a readable error. A successful read does not clear
     /// the streak until the caller counts it as a useful sample.
-    fn sampled_read(&mut self, lba: u32, failures: &mut ReadFailures, context: &str) -> Result<Option<f64>, String> {
+    fn sampled_read(&mut self, lba: u32, failures: &mut ReadFailures, context: &str) -> Result<Option<SampledRead>, String> {
         self.check()?;
+        if self.fallback_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(FALLBACK_SETTLE_TIMEOUT.into());
+        }
         match self.read(lba) {
             Ok(t) => Ok(Some(t)),
             Err(e) if e == "已取消" => Err(e),
@@ -432,8 +520,8 @@ impl Session<'_> {
                         break;
                     }
                 };
-                refs.push(r);
-                tgts.push(t);
+                refs.push(r.t_end_ns);
+                tgts.push(t.t_end_ns);
                 failures.succeeded();
             }
             if let Some(e) = read_error {
@@ -458,7 +546,7 @@ impl Session<'_> {
             last_total_reads = Some(refs.len());
             if let Some(issue) = block_issue(&fit, ref_period_ns, &stats, MIN_BLOCK_SAMPLES.min(reps)) {
                 if attempt < MEASURE_ATTEMPTS {
-                    self.settle(reference)?;
+                    self.settle(reference, false).map_err(|failure| self.finish_settle_failure(reference, failure))?;
                 }
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::MeasureRetry);
                 ev.lba = Some(target);
@@ -495,10 +583,13 @@ impl Session<'_> {
 
     fn probe_period(&mut self, lba: u32) -> Result<PeriodFit, String> {
         let mut ts = Vec::with_capacity(SETTLE_READS);
+        self.last_probe_elapsed_ns.clear();
+        self.last_probe_elapsed_ns.reserve(SETTLE_READS);
         let mut failures = ReadFailures::default();
         while ts.len() < SETTLE_READS {
             if let Some(t) = self.sampled_read(lba, &mut failures, "探测转速")? {
-                ts.push(t);
+                ts.push(t.t_end_ns);
+                self.last_probe_elapsed_ns.push(t.elapsed_ns);
                 failures.succeeded();
             }
         }
@@ -578,18 +669,20 @@ impl Session<'_> {
         ev.woke = Some(woke);
         self.emit(ev);
         on_status("等待光驱转速稳定");
-        self.settle(reference)?;
+        self.settle(reference, false).map_err(|failure| self.finish_settle_failure(reference, failure))?;
         Ok(woke)
     }
 
     /// Waits for the spindle by reading, never by idling: the GUD1N slows down after
     /// 30–60 s without a read, so a quiet wait ends with the speed it was meant to avoid.
-    fn settle(&mut self, lba: u32) -> Result<(), String> {
+    fn settle(&mut self, lba: u32, allow_early_fua_fallback: bool) -> Result<(), SettleFailure> {
         // The period already known (the slowest plausible one at startup, then the
         // last measured speed) keeps host waits and future probes anchored.
         let mut previous: Option<f64> = None;
         let (mut last_coherence, mut last_period_ns, mut last_drift_ns, mut last_drift_pct) = (0.0, 0.0, None, None);
         let mut last_used_reads = 0usize;
+        let mut ever_accepted = false;
+        let mut fast_incoherent_rounds = 0usize;
         for round in 1..=SETTLE_ROUNDS {
             let fit = match self.probe_period(lba) {
                 Ok(fit) => fit,
@@ -607,7 +700,11 @@ impl Session<'_> {
                     }
                     ev.error = Some(e.clone());
                     self.emit(ev);
-                    return Err(e);
+                    return if e == FALLBACK_SETTLE_TIMEOUT {
+                        Err(SettleFailure::NoCoherence(e))
+                    } else {
+                        Err(SettleFailure::Probe(e))
+                    };
                 }
             };
             let accepted = fit.coherence >= settle_coherence_floor();
@@ -628,6 +725,20 @@ impl Session<'_> {
             ev.total_reads = Some(SETTLE_READS);
             ev.accepted = Some(accepted);
             ev.stable = Some(stable);
+            ev.strategy = Some(self.strategy);
+            let command_median_ms = if !self.last_probe_elapsed_ns.is_empty() {
+                let mut elapsed = self.last_probe_elapsed_ns.clone();
+                elapsed.sort_by(f64::total_cmp);
+                let middle = elapsed.len() / 2;
+                let median = if elapsed.len() % 2 == 0 {
+                    (elapsed[middle - 1] + elapsed[middle]) / 2.0
+                } else {
+                    elapsed[middle]
+                };
+                ev.min_command_ms = Some(elapsed[0] / 1e6);
+                ev.median_command_ms = Some(median / 1e6);
+                Some(median / 1e6)
+            } else { None };
             self.emit(ev);
             last_coherence = fit.coherence;
             last_period_ns = fit.period_ns;
@@ -636,8 +747,35 @@ impl Session<'_> {
             last_used_reads = fit.used_reads;
             if !accepted {
                 previous = None;
+                if allow_early_fua_fallback
+                    && self.strategy == ReadStrategy::Fua
+                    && command_median_ms.is_some_and(|duration| duration < FAST_COMMAND_MS)
+                {
+                    fast_incoherent_rounds += 1;
+                } else {
+                    fast_incoherent_rounds = 0;
+                }
+                if fast_incoherent_rounds >= EARLY_FUA_CACHE_ROUNDS {
+                    let error = format!(
+                        "FUA 读取命令持续快于 {FAST_COMMAND_MS:.1} ms 且没有稳定周期，相位未从完成时间中测出；改用远端读取逐出缓存。"
+                    );
+                    let mut failed = CalibDiagEvent::new(CalibDiagKind::SettleFailed);
+                    failed.lba = Some(lba);
+                    failed.rounds = Some(round);
+                    failed.coherence = Some(last_coherence);
+                    failed.period_ms = Some(last_period_ns / 1e6);
+                    failed.drift_ms = last_drift_ns.map(|d| d / 1e6);
+                    failed.drift_pct = last_drift_pct;
+                    failed.used_reads = Some(last_used_reads);
+                    failed.total_reads = Some(SETTLE_READS);
+                    failed.strategy = Some(self.strategy);
+                    failed.error = Some(error.clone());
+                    self.emit(failed);
+                    return Err(SettleFailure::NoCoherence(error));
+                }
                 continue;
             }
+            ever_accepted = true;
             if stable {
                 self.period_ns = fit.period_ns;
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::SettleDone);
@@ -659,10 +797,103 @@ impl Session<'_> {
         ev.used_reads = Some(last_used_reads);
         ev.total_reads = Some(SETTLE_READS);
         self.emit(ev);
-        Err(format!(
+        let error = format!(
             "光驱转速无法稳定（{SETTLE_ROUNDS} 轮，最后相干度 {last_coherence:.3}，周期 {:.2} ms），标定中止。可重试，或更换光驱。",
             last_period_ns / 1e6
-        ))
+        );
+        if ever_accepted { Err(SettleFailure::Unstable(error)) } else { Err(SettleFailure::NoCoherence(error)) }
+    }
+
+    fn timing_check(&mut self, lba: u32) -> Result<String, String> {
+        fn stats(samples: &mut Vec<f64>) -> Option<(f64, f64)> {
+            if samples.is_empty() { return None; }
+            samples.sort_by(f64::total_cmp);
+            let middle = samples.len() / 2;
+            let median = if samples.len() % 2 == 0 { (samples[middle - 1] + samples[middle]) / 2.0 } else { samples[middle] };
+            Some((samples[0] / 1e6, median / 1e6))
+        }
+        fn show(label: &str, samples: &mut Vec<f64>) -> String {
+            let count = samples.len();
+            match stats(samples) {
+                Some((min, median)) => format!("{label}={median:.2}/{min:.2}ms({count}/{FINAL_TIMING_CHECK_READS})"),
+                None => format!("{label}=unavailable(0/{FINAL_TIMING_CHECK_READS})"),
+            }
+        }
+        let far_lbas = self.far_lbas(lba);
+        let deadline = Instant::now() + TIMING_CHECK_BUDGET;
+        let mut results = Vec::new();
+        for (label, fua, evict) in [("fua", true, false), ("plain", false, false), ("afterFar", false, true)] {
+            let mut samples = Vec::with_capacity(FINAL_TIMING_CHECK_READS);
+            for _ in 0..FINAL_TIMING_CHECK_READS {
+                if Instant::now() >= deadline { break; }
+                self.check()?;
+                if evict {
+                    let mut evicted = true;
+                    for far in far_lbas {
+                        if Instant::now() >= deadline { evicted = false; break; }
+                        match self.drive.read_timed(far, false) {
+                            Ok(_) => {}
+                            Err(e) if e == "已取消" => return Err(e),
+                            Err(_) => { evicted = false; break; }
+                        }
+                    }
+                    if !evicted { continue; }
+                }
+                if Instant::now() >= deadline { break; }
+                match self.drive.read_timed(lba, fua) {
+                    Ok(read) => samples.push(read.elapsed_ns),
+                    Err(e) if e == "已取消" => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            results.push(show(label, &mut samples));
+        }
+        Ok(results.join(";"))
+    }
+
+    fn startup_settle(&mut self, lba: u32) -> Result<(), String> {
+        match self.settle(lba, true) {
+            Ok(()) => Ok(()),
+            Err(SettleFailure::NoCoherence(first_error)) if self.strategy == ReadStrategy::Fua => {
+                let mut switched = CalibDiagEvent::new(CalibDiagKind::StrategySwitch);
+                switched.lba = Some(lba);
+                switched.strategy = Some(ReadStrategy::EvictAfterWait);
+                switched.error = Some("FUA settle rounds had no coherent period; retrying with distant-read cache eviction".into());
+                self.strategy = ReadStrategy::EvictAfterWait;
+                self.emit(switched);
+                self.fallback_deadline = Some(Instant::now() + FALLBACK_SETTLE_BUDGET);
+                let fallback = self.settle(lba, false);
+                self.fallback_deadline = None;
+                match fallback {
+                    Ok(()) => Ok(()),
+                    Err(SettleFailure::NoCoherence(second_error) | SettleFailure::Unstable(second_error)) => {
+                        self.finish_startup_failure(lba, second_error, Some(first_error))
+                    }
+                    Err(other) => Err(other.message()),
+                }
+            }
+            Err(SettleFailure::NoCoherence(error) | SettleFailure::Unstable(error)) => self.finish_startup_failure(lba, error, None),
+            Err(SettleFailure::Probe(error)) => Err(error),
+        }
+    }
+
+    fn finish_startup_failure(&mut self, lba: u32, last_error: String, first_error: Option<String>) -> Result<(), String> {
+        let timing_check = self.timing_check(lba)?;
+        let mut ev = CalibDiagEvent::new(CalibDiagKind::TimingCheck);
+        ev.lba = Some(lba);
+        ev.strategy = Some(self.strategy);
+        ev.fallback_used = Some(first_error.is_some());
+        ev.timing_check = Some(timing_check.clone());
+        ev.error = Some(first_error.map_or(last_error.clone(), |first| format!("initial FUA failure: {first}; final failure: {last_error}")));
+        self.emit(ev);
+        Err(format!("无法从光盘读取完成时间中测得稳定的转动相位；计时对照：{timing_check}。请尝试其他光驱，或提交诊断报告。"))
+    }
+
+    fn finish_settle_failure(&mut self, lba: u32, failure: SettleFailure) -> String {
+        match failure {
+            SettleFailure::NoCoherence(error) | SettleFailure::Unstable(error) => self.finish_startup_failure(lba, error, None).unwrap_err(),
+            SettleFailure::Probe(error) => error,
+        }
     }
 }
 
@@ -776,6 +1007,7 @@ fn run_ladder_inner(
         }
     }
     (on_diag)(&speed_ev);
+    let strategy = if drive.supports_fua() { ReadStrategy::Fua } else { ReadStrategy::EvictBeforeWait };
     let mut s = Session {
         drive,
         cancel,
@@ -787,6 +1019,9 @@ fn run_ladder_inner(
         far_lba: align(total - 2048),
         media,
         shape: media.ladder(),
+        strategy,
+        last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
+        fallback_deadline: None,
     };
     let mut warmup_failures = ReadFailures::default();
     for lba in [0, total / 4, total / 2, total / 2 + total / 4] {
@@ -803,7 +1038,7 @@ fn run_ladder_inner(
             }
         }
     }
-    s.settle(reference)?;
+    s.startup_settle(reference)?;
 
     let inner_probe = align((total as f64 * 0.08) as u32).max(lo);
     let can_probe_clv = inner_probe.abs_diff(reference) >= total / 5;
@@ -1017,6 +1252,11 @@ fn run_ladder_inner(
         angle_correction: correction.map(|f| f.knots).unwrap_or_default(),
     };
     let suspect = is_suspect(cubic.rms_deg, noise);
+    let mut strategy = CalibDiagEvent::new(CalibDiagKind::StrategySummary);
+    strategy.lba = Some(reference);
+    strategy.strategy = Some(s.strategy);
+    strategy.fallback_used = Some(s.strategy == ReadStrategy::EvictAfterWait);
+    s.emit(strategy);
     Ok(CalibrationResult {
         suspect,
         spec_problem: super::disc_check::spec_problem(&preset),
@@ -1472,6 +1712,7 @@ mod tests {
     struct UnstableDrive {
         inner: SimDrive,
         rng: SplitMix64,
+        claim_fua: bool,
     }
 
     impl TimedDrive for UnstableDrive {
@@ -1487,7 +1728,7 @@ mod tests {
             self.inner.read_sector(lba, buf)
         }
         fn supports_fua(&self) -> bool {
-            self.inner.supports_fua()
+            self.claim_fua
         }
         fn set_read_speed(&mut self, kbps: u16) -> Result<(), String> {
             self.inner.set_read_speed(kbps)
@@ -1499,7 +1740,7 @@ mod tests {
 
     #[test]
     fn reports_diagnostic_events_for_a_successful_run() {
-        let mut d = SimDrive::new(reference_preset().spiral_params(), 7);
+        let mut d = FourSegmentCacheDrive { inner: SimDrive::new(reference_preset().spiral_params(), 7), calls: 0, calls_log: Vec::new(), cache: std::collections::VecDeque::new(), ignore_fua: false, now_ns: 1e9, inner_now_ns: 1e9 };
         let mut diag = Vec::new();
         let r = run_ladder_with_diag(
             &mut d,
@@ -1511,6 +1752,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r.rungs.len(), 56);
+        let baseline = run(SimDrive::new(reference_preset().spiral_params(), 7)).unwrap().0;
+        assert_eq!(r.preset, baseline.preset);
+        assert_eq!(r.spindle_period_ms, baseline.spindle_period_ms);
+        assert!(d.calls_log.len() > 4);
+        assert!(d.calls_log[..4].iter().all(|(_, fua)| !fua));
+        assert!(d.calls_log[4..].iter().all(|(_, fua)| *fua));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::Start));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::ReadSpeed && e.ok == Some(true)));
         let settle_round = diag.iter().find(|e| e.kind == CalibDiagKind::SettleRound).expect("settle round event");
@@ -1521,6 +1768,13 @@ mod tests {
         assert_eq!(settle_round.total_reads, Some(SETTLE_READS));
         assert!(settle_round.accepted.is_some());
         assert!(settle_round.stable.is_some());
+        assert_eq!(settle_round.strategy, Some(ReadStrategy::Fua));
+        assert!(settle_round.min_command_ms.is_some());
+        assert!(settle_round.median_command_ms.is_some());
+        assert!(!diag.iter().any(|e| e.kind == CalibDiagKind::StrategySwitch));
+        let strategy = diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap();
+        assert_eq!(strategy.strategy, Some(ReadStrategy::Fua));
+        assert_eq!(strategy.fallback_used, Some(false));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleDone && e.period_ms.is_some()));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::ClvProbe));
         let done = diag.iter().find(|e| e.kind == CalibDiagKind::Done).expect("done event");
@@ -1534,6 +1788,7 @@ mod tests {
         let mut d = UnstableDrive {
             inner: SimDrive::new(reference_preset().spiral_params(), 7),
             rng: SplitMix64(3),
+            claim_fua: true,
         };
         let mut diag = Vec::new();
         let err = run_ladder_with_diag(
@@ -1545,18 +1800,150 @@ mod tests {
             &mut |e| diag.push(e.clone()),
         )
         .unwrap_err();
-        assert!(err.contains("光驱转速无法稳定"), "{err}");
-        assert!(err.contains(&format!("{SETTLE_ROUNDS} 轮")), "{err}");
-        assert!(err.contains("最后相干度"), "{err}");
-        assert!(err.contains("周期"), "{err}");
+        assert!(err.contains("无法从光盘读取完成时间中测得稳定的转动相位"), "{err}");
+        assert!(err.contains("fua="), "{err}");
+        assert!(err.contains("afterFar="), "{err}");
         let failed = diag.iter().find(|e| e.kind == CalibDiagKind::SettleFailed).expect("settle failed event");
         assert_eq!(failed.rounds, Some(SETTLE_ROUNDS));
         assert!(failed.coherence.is_some());
         assert!(failed.period_ms.is_some());
         assert_eq!(failed.total_reads, Some(SETTLE_READS));
         assert!(failed.used_reads.is_some());
-        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound).count(), SETTLE_ROUNDS);
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound).count(), SETTLE_ROUNDS * 2);
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::Fua)).count(), SETTLE_ROUNDS);
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait)).count(), SETTLE_ROUNDS);
+        assert!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait)).all(|e| e.stable == Some(false)));
+        assert!(diag.iter().any(|e| e.kind == CalibDiagKind::StrategySwitch));
+        let timing = diag.iter().find(|e| e.kind == CalibDiagKind::TimingCheck).expect("final timing check");
+        assert_eq!(timing.strategy, Some(ReadStrategy::EvictAfterWait));
+        assert_eq!(timing.fallback_used, Some(true));
+        assert!(timing.timing_check.as_deref().is_some_and(|check| check.contains("fua=") && check.contains("afterFar=")));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::Failed && e.error.as_deref() == Some(err.as_str())));
+    }
+
+    #[test]
+    fn phase_free_noise_is_rejected_with_the_initial_eviction_strategy_too() {
+        let mut inner = SimDrive::new(reference_preset().spiral_params(), 19);
+        inner.fua = false;
+        let mut d = UnstableDrive { inner, rng: SplitMix64(41), claim_fua: false };
+        let mut diag = Vec::new();
+        let error = run_ladder_with_diag(
+            &mut d,
+            &LadderConfig::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |_| {},
+            &mut |event| diag.push(event.clone()),
+        ).unwrap_err();
+        assert!(error.contains("无法从光盘读取完成时间中测得稳定的转动相位"));
+        assert!(diag.iter().any(|event| event.kind == CalibDiagKind::SettleRound
+            && event.strategy == Some(ReadStrategy::EvictBeforeWait)
+            && event.accepted == Some(false)));
+        assert!(!diag.iter().any(|event| event.kind == CalibDiagKind::StrategySwitch));
+        assert!(diag.iter().any(|event| event.kind == CalibDiagKind::TimingCheck
+            && event.strategy == Some(ReadStrategy::EvictBeforeWait)));
+    }
+
+    struct FourSegmentCacheDrive {
+        inner: SimDrive,
+        calls: usize,
+        calls_log: Vec<(u32, bool)>,
+        cache: std::collections::VecDeque<u32>,
+        ignore_fua: bool,
+        now_ns: f64,
+        inner_now_ns: f64,
+    }
+
+    impl TimedDrive for FourSegmentCacheDrive {
+        fn read_timed(&mut self, lba: u32, fua: bool) -> Result<crate::drive::TimedRead, String> {
+            self.calls += 1;
+            self.calls_log.push((lba, fua));
+            let block = lba / Media::Dvd.block();
+            let cached = self.cache.contains(&block) && !(fua && !self.ignore_fua);
+            if cached {
+                let started = self.now_ns;
+                self.now_ns += 1.1e6;
+                return Ok(crate::drive::TimedRead { t_end_ns: self.now_ns, elapsed_ns: self.now_ns - started });
+            }
+            if self.now_ns > self.inner_now_ns {
+                let wait = (self.now_ns - self.inner_now_ns) as u64;
+                self.inner.host_wait(wait);
+                self.inner_now_ns += wait as f64;
+            }
+            let read = self.inner.read_timed(lba, if self.ignore_fua { false } else { fua })?;
+            self.now_ns = self.now_ns.max(read.t_end_ns);
+            self.inner_now_ns = self.inner_now_ns.max(read.t_end_ns);
+            self.cache.retain(|cached| *cached != block);
+            self.cache.push_back(block);
+            while self.cache.len() > 4 { self.cache.pop_front(); }
+            Ok(read)
+        }
+        fn capacity(&mut self) -> Result<u32, String> { self.inner.capacity() }
+        fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> { self.inner.read_sector(lba, buf) }
+        fn supports_fua(&self) -> bool { true }
+        fn set_read_speed(&mut self, kbps: u16) -> Result<(), String> { self.inner.set_read_speed(kbps) }
+        fn host_wait(&mut self, ns: u64) { self.inner.host_wait(ns); self.now_ns += ns as f64; self.inner_now_ns += ns as f64; }
+    }
+
+    #[test]
+    fn ignores_fua_falls_back_to_distant_eviction_and_recovers_geometry() {
+        let params = reference_preset().spiral_params();
+        let mut inner = SimDrive::new(params, 29);
+        inner.fua = false;
+        let mut d = FourSegmentCacheDrive { inner, calls: 0, calls_log: Vec::new(), cache: std::collections::VecDeque::new(), ignore_fua: true, now_ns: 1e9, inner_now_ns: 1e9 };
+        let mut diag = Vec::new();
+        let result = run_ladder_with_diag(
+            &mut d,
+            &LadderConfig::default(),
+            &AtomicBool::new(false),
+            &mut |_| {},
+            &mut |_| {},
+            &mut |event| diag.push(event.clone()),
+        ).expect("eviction strategy should recover the cached drive");
+        assert!(diag.iter().any(|e| e.kind == CalibDiagKind::StrategySwitch));
+        assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleRound
+            && e.strategy == Some(ReadStrategy::EvictAfterWait)
+            && e.accepted == Some(true)));
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::Fua)).count(), EARLY_FUA_CACHE_ROUNDS);
+        let summary = diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap();
+        assert_eq!(summary.strategy, Some(ReadStrategy::EvictAfterWait));
+        assert_eq!(summary.fallback_used, Some(true));
+        let fallback_reads = &d.calls_log[4 + EARLY_FUA_CACHE_ROUNDS * SETTLE_READS
+            ..4 + EARLY_FUA_CACHE_ROUNDS * SETTLE_READS + FAR_EVICT_READS + 1];
+        assert!(fallback_reads[..FAR_EVICT_READS].iter().all(|(_, fua)| !fua));
+        assert_eq!(fallback_reads[FAR_EVICT_READS].0, Media::Dvd.align((params.total_sectors as f64 * 0.49) as u32));
+        assert_eq!(fallback_reads[..FAR_EVICT_READS].iter().map(|(lba, _)| lba / Media::Dvd.block()).collect::<std::collections::HashSet<_>>().len(), FAR_EVICT_READS);
+        let fua_round = diag.iter().find(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::Fua)).unwrap();
+        let evicted_round = diag.iter().find(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait)).unwrap();
+        assert!(fua_round.median_command_ms.unwrap() < 2.0, "{fua_round:?}");
+        assert!(evicted_round.median_command_ms.unwrap() > 1.1, "{evicted_round:?}");
+        let truth = Spiral::new(params).unwrap();
+        assert!(worst_error(&truth, &result.preset.spiral().unwrap()) < 1.0);
+        assert!(d.calls > 16 * SETTLE_ROUNDS);
+    }
+
+    #[test]
+    fn cancellation_during_fua_fallback_returns_promptly() {
+        let mut inner = SimDrive::new(reference_preset().spiral_params(), 7);
+        inner.fua = false;
+        let mut d = FourSegmentCacheDrive { inner, calls: 0, calls_log: Vec::new(), cache: std::collections::VecDeque::new(), ignore_fua: true, now_ns: 1e9, inner_now_ns: 1e9 };
+        let cancel = AtomicBool::new(false);
+        let mut switched = false;
+        let error = run_ladder_with_diag(
+            &mut d,
+            &LadderConfig::default(),
+            &cancel,
+            &mut |_| {},
+            &mut |_| {},
+            &mut |event| {
+                if event.kind == CalibDiagKind::StrategySwitch {
+                    switched = true;
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        ).unwrap_err();
+        assert!(switched);
+        assert_eq!(error, "已取消");
     }
 
     struct FlakyDrive {
@@ -1687,6 +2074,9 @@ mod tests {
                 far_lba: Media::Dvd.align(total - 2048),
                 media: Media::Dvd,
                 shape: Media::Dvd.ladder(),
+                strategy: ReadStrategy::Fua,
+                last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
+                fallback_deadline: None,
             };
             err = match s.measure(reference, target, 16) {
                 Ok(_) => panic!("expected a read error"),
@@ -1816,7 +2206,7 @@ mod tests {
     impl TimedDrive for TickDrive {
         fn read_timed(&mut self, _lba: u32, _fua: bool) -> Result<crate::drive::TimedRead, String> {
             self.now_ns += 1e9 / HOST_TICK_HZ;
-            Ok(crate::drive::TimedRead { t_end_ns: self.now_ns })
+            Ok(crate::drive::TimedRead { t_end_ns: self.now_ns, elapsed_ns: 1e9 / HOST_TICK_HZ })
         }
         fn capacity(&mut self) -> Result<u32, String> {
             Ok(self.total)
@@ -1970,14 +2360,17 @@ mod tests {
             far_lba: Media::Dvd.align(total - 2048),
             media: Media::Dvd,
             shape,
+            strategy: ReadStrategy::Fua,
+            last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
+            fallback_deadline: None,
         };
-        s.settle(reference).unwrap();
+        s.settle(reference, false).unwrap();
         let measured = s.period_ns;
         assert!((measured - 25.474e6).abs() < 1e5, "{measured}");
         assert!(measured < slowest);
         max_wait.store(0, Ordering::Relaxed);
         // The second call must draw waits from the measured turn, not the old slowest one.
-        s.settle(reference).unwrap();
+        s.settle(reference, false).unwrap();
         let second_max = max_wait.load(Ordering::Relaxed);
         assert!(second_max > 0);
         assert!(second_max <= (measured * 1.001) as u64, "{second_max} vs {measured}");

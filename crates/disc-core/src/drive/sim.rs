@@ -58,11 +58,12 @@ impl SimDrive {
 
 impl TimedDrive for SimDrive {
     fn read_timed(&mut self, lba: u32, fua: bool) -> Result<TimedRead, String> {
+        let started_ns = self.now_ns;
         let block = lba / self.media.block();
         let hit = !(fua && self.fua) && self.cached_block == Some(block);
         if hit {
             self.now_ns += 1.1e6;
-            return Ok(TimedRead { t_end_ns: self.now_ns });
+            return Ok(TimedRead { t_end_ns: self.now_ns, elapsed_ns: self.now_ns - started_ns });
         }
         // Seek cost grows with distance, then wait for the block's end to reach the head.
         let dist = lba.abs_diff(self.head_lba) as f64 / self.spiral.params.total_sectors as f64;
@@ -78,7 +79,7 @@ impl TimedDrive for SimDrive {
         self.now_ns = end.max(self.now_ns);
         self.head_lba = lba;
         self.cached_block = Some(block);
-        Ok(TimedRead { t_end_ns: end })
+        Ok(TimedRead { t_end_ns: end, elapsed_ns: end - started_ns })
     }
 
     fn capacity(&mut self) -> Result<u32, String> {

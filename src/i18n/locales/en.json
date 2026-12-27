@@ -64,7 +64,7 @@
   "cal.reburnNote": "This is a rewritable disc: erase it, burn a new calibration disc, then measure",
   "cal.reinsert": "The drive ejected the disc. Put the disc you just burned back in",
   "cal.remeasure": "Measure again",
-  "cal.remeasureNote": "The calibration data is readable, but the drive could not provide stable timing. If this happens again, try another drive and include the diagnostic report. No need to burn again.",
+  "cal.remeasureNote": "The drive could not provide stable rotation timing. Measuring again also tries cache eviction. If it still fails, try another drive and include the diagnostic report. No need to burn again.",
   "cal.rungs": "Rungs",
   "cal.start": "Start calibrating",
   "cal.suspectErr": "The measurement is unreliable and was not saved. Calibrate again.",

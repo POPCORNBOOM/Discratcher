@@ -239,6 +239,8 @@ pub fn image_fits(image: u64, disc: u64) -> Result<(), String> {
 pub struct TimedRead {
     /// Completion instant, nanoseconds on a monotonic clock.
     pub t_end_ns: f64,
+    /// Time spent in the read command, excluding host-side waits before it.
+    pub elapsed_ns: f64,
 }
 
 pub trait TimedDrive: Send {
