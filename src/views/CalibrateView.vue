@@ -444,6 +444,7 @@ onMounted(() => {
   on<string>('calib://status', (m) => {
     if (m === 'cal.cacheFallback') ctx?.report(null, () => t('cal.cacheFallback'))
     else if (m === 'cal.cacheFallbackEscalate') ctx?.report(null, () => t('cal.cacheFallbackEscalate'))
+    else if (m === 'cal.speedFallback') ctx?.report(null, () => t('cal.speedFallback'))
     else ctx?.report(null, m)
   })
   on<number>('calib://check', (percent) => checkCtx?.report(percent))

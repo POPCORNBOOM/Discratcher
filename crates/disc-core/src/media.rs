@@ -22,6 +22,8 @@ pub struct LadderShape {
     pub sigma_ri_mm: f64,
     pub sigma_pitch_mm: f64,
     pub read_speed_kbps: u16,
+    /// Tried when the drive cannot settle at `read_speed_kbps`.
+    pub slower: Option<SlowerRead>,
     /// Spindle speeds the settling search covers.
     pub rpm: (f64, f64),
     /// Longest wait drawn before a period is known: one slowest-plausible turn.
@@ -33,6 +35,14 @@ pub struct LadderShape {
     pub near_turns: &'static [f64],
     /// Closest a near rung may sit to the reference, in sectors.
     pub near_min_sectors: u32,
+}
+
+/// A lower read speed and the slowest spindle it can mean, which the settling search has
+/// to reach: past its end, half the real period would look like the answer.
+#[derive(Clone, Copy, Debug)]
+pub struct SlowerRead {
+    pub kbps: u16,
+    pub rpm_lo: f64,
 }
 
 impl Media {
@@ -145,6 +155,9 @@ impl Media {
                 sigma_pitch_mm: 0.02e-3,
                 // 4x, the one speed the method has been validated at on hardware.
                 read_speed_kbps: 5540,
+                // disc-probe issue 1: an HP GUD0N held 2401 rpm and an LG SP80NB80 1432 rpm
+                // at this speed, both after failing at a higher one.
+                slower: Some(SlowerRead { kbps: 3324, rpm_lo: 1300.0 }),
                 rpm: (1500.0, 12_000.0),
                 slowest_turn_ns: 60e9 / 1200.0,
                 min_spacing_sectors: 2000,
@@ -161,6 +174,7 @@ impl Media {
                 sigma_ri_mm: 2.0,
                 sigma_pitch_mm: 0.2e-3,
                 read_speed_kbps: 1411,
+                slower: None,
                 rpm: (400.0, 6000.0),
                 slowest_turn_ns: 60e9 / 600.0,
                 min_spacing_sectors: 600,

@@ -68,6 +68,7 @@
   "cal.remeasure": "Measure again",
   "cal.remeasureNote": "The disc is fine and does not need another burn. Measure again; if it keeps failing, try another drive or send the diagnostic report.",
   "cal.rungs": "Rungs",
+  "cal.speedFallback": "Still no stable timing. Trying a lower read speed; measuring will take longer.",
   "cal.start": "Start calibrating",
   "cal.suspectErr": "The measurement is unreliable and was not saved. Calibrate again.",
   "cal.suspectMsg": "This measurement is unreliable and was not saved.",

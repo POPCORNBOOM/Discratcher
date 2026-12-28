@@ -68,6 +68,7 @@
   "cal.remeasure": "重新测量",
   "cal.remeasureNote": "光盘数据正常，无需重刻。请重新测量；若持续失败，请更换光驱或提交诊断报告。",
   "cal.rungs": "阶梯数",
+  "cal.speedFallback": "仍未测得稳定计时，正在降低读取速度后重试，测量时间会更长。",
   "cal.start": "开始标定",
   "cal.suspectErr": "测量结果不可靠，未保存。请重新标定。",
   "cal.suspectMsg": "本次测量结果不可靠，未保存。",
