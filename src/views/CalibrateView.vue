@@ -441,7 +441,11 @@ onMounted(() => {
     rungClock = clock
     if (plan) ctx?.report(plan.rungDone(e.lba, referenceLba))
   })
-  on<string>('calib://status', (m) => ctx?.report(null, m))
+  on<string>('calib://status', (m) => {
+    if (m === 'cal.cacheFallback') ctx?.report(null, () => t('cal.cacheFallback'))
+    else if (m === 'cal.cacheFallbackEscalate') ctx?.report(null, () => t('cal.cacheFallbackEscalate'))
+    else ctx?.report(null, m)
+  })
   on<number>('calib://check', (percent) => checkCtx?.report(percent))
   on<Record<string, unknown>>('calib://diag', (payload) => {
     recordDiag('calibrate', 'diag', payload && typeof payload === 'object' ? payload : { reason: String(payload ?? '') })
