@@ -31,9 +31,10 @@ const CUT_SIGMAS: f64 = 4.0;
 /// Frequency-scan samples per coherence lobe.
 const GRID_PER_LOBE: f64 = 8.0;
 /// A lower-frequency peak is taken as the fundamental when it keeps this share of
-/// the best coherence. A whole-turn train makes its integer harmonics nearly equal;
-/// unrelated frequencies stay near the noise floor, far below this share.
+/// the best coherence. A whole-turn train makes its integer harmonics nearly equal.
 const HARMONIC_SHARE: f64 = 0.80;
+/// How far from an exact multiple two peaks may sit, as a share of a coherence lobe.
+const HARMONIC_LOBE_SHARE: f64 = 0.25;
 
 fn resultant(ts: &[f64], f_per_ns: f64) -> (f64, f64) {
     if ts.is_empty() {
@@ -184,8 +185,10 @@ pub fn refine_period(ts: &[f64], prior_ns: f64, window: f64) -> PeriodFit {
 }
 
 /// Period with no prior. All integer multiples of the rotation frequency are coherent
-/// for whole-turn reads, so the lowest peak that keeps most of the best coherence wins;
-/// ambiguous ties can still come from evenly spaced subharmonics, as timestamp data
+/// for whole-turn reads, so the lowest peak that keeps most of the best coherence wins,
+/// provided the best one is a multiple of it. Reads that take nearly the same number of
+/// turns each time also raise peaks at unrelated frequencies, and those are not turns.
+/// Ambiguous ties can still come from evenly spaced subharmonics, as timestamp data
 /// alone cannot distinguish those.
 pub fn estimate_period(ts: &[f64], rpm_lo: f64, rpm_hi: f64) -> PeriodFit {
     let lo = rpm_lo / 60e9;
@@ -226,16 +229,28 @@ pub fn estimate_period(ts: &[f64], rpm_lo: f64, rpm_hi: f64) -> PeriodFit {
         return low_confidence(fallback, ts);
     }
     let cut = best * HARMONIC_SHARE;
-    let first = scan.iter().position(|&c| c >= cut).unwrap_or(best_i);
-    let mut end = first;
-    while end + 1 < scan.len() && scan[end + 1] >= cut {
-        end += 1;
+    let best_f = fine_peak(ts, lo + best_i as f64 * step, step, lo, hi);
+    let mut f = best_f;
+    let mut i = 0;
+    while i < best_i {
+        if scan[i] < cut {
+            i += 1;
+            continue;
+        }
+        let mut top = i;
+        while i < scan.len() && scan[i] >= cut {
+            if scan[i] > scan[top] {
+                top = i;
+            }
+            i += 1;
+        }
+        let candidate = fine_peak(ts, lo + top as f64 * step, step, lo, hi);
+        let multiple = (best_f / candidate).round();
+        if (best_f - multiple * candidate).abs() <= multiple * HARMONIC_LOBE_SHARE / span {
+            f = candidate;
+            break;
+        }
     }
-    let peak_i = (first..=end)
-        .max_by(|&a, &b| scan[a].total_cmp(&scan[b]))
-        .unwrap_or(first);
-    let coarse = lo + peak_i as f64 * step;
-    let f = fine_peak(ts, coarse, step, lo, hi);
     fit_from_period(ts, 1.0 / f)
 }
 
@@ -388,6 +403,25 @@ mod tests {
         let fit = estimate_period(&ts, 1200.0, 12_000.0);
         assert!((fit.period_ns / period - 1.0).abs() < 1e-4, "{}", fit.period_ns);
         assert!(fit.coherence > 0.98);
+    }
+
+    /// Reads that each follow a distant one take 9 to 11 turns, never 1 or 2.
+    #[test]
+    fn similar_read_lengths_do_not_pass_an_alias_off_as_the_spindle() {
+        for period in [25.474e6, 41.8846e6] {
+            for seed in 0..400 {
+                let mut g = SplitMix64(seed);
+                let mut t = 0.0;
+                let ts: Vec<f64> = (0..16)
+                    .map(|_| {
+                        t += period * (9 + (g.unit() * 3.0) as u64) as f64;
+                        t + g.gauss() * 40_000.0
+                    })
+                    .collect();
+                let fit = estimate_period(&ts, 1200.0, 12_000.0);
+                assert!((fit.period_ns / period - 1.0).abs() < 1e-3, "seed {seed}: {}", fit.period_ns);
+            }
+        }
     }
 
     #[test]
