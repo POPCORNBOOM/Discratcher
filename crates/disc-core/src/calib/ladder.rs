@@ -71,10 +71,11 @@ const FAST_COMMAND_MS: f64 = 1.5;
 const FAR_EVICT_READS: usize = 4;
 const FAR_EVICT_SPACING: u32 = 5000;
 const SINGLE_EVICT_SETTLE_ROUNDS: usize = 6;
-/// Bound the alternate startup attempt and its post-failure command comparison.
-const FALLBACK_SETTLE_BUDGET: Duration = Duration::from_secs(60);
+/// Bound the one-read fallback and the more expensive multi-read fallback separately.
+const SINGLE_EVICT_FALLBACK_BUDGET: Duration = Duration::from_secs(60);
+const MULTI_EVICT_FALLBACK_BUDGET: Duration = Duration::from_secs(90);
 const TIMING_CHECK_BUDGET: Duration = Duration::from_secs(5);
-const FALLBACK_SETTLE_TIMEOUT: &str = "远端读取逐出缓存后的稳定测量超过 60 秒上限";
+const FALLBACK_SETTLE_TIMEOUT: &str = "远端读取回退测量超过时间上限";
 /// Failed reads in a row that mean a read burst rather than a one-off error.
 const READ_FAILURE_STREAK: usize = 4;
 /// Failed reads tolerated while filling one sampling block.
@@ -419,6 +420,14 @@ impl SettleFailure {
     }
 }
 
+fn settle_probe_failure(error: String, ever_accepted: bool) -> SettleFailure {
+    if error == FALLBACK_SETTLE_TIMEOUT {
+        if ever_accepted { SettleFailure::Unstable(error) } else { SettleFailure::NoCoherence(error) }
+    } else {
+        SettleFailure::Probe(error)
+    }
+}
+
 /// One measured target: wrapped phase relative to the reference.
 pub struct Measurement {
     pub stats: CircularStats,
@@ -709,11 +718,7 @@ impl Session<'_> {
                     }
                     ev.error = Some(e.clone());
                     self.emit(ev);
-                    return if e == FALLBACK_SETTLE_TIMEOUT {
-                        Err(SettleFailure::NoCoherence(e))
-                    } else {
-                        Err(SettleFailure::Probe(e))
-                    };
+                    return Err(settle_probe_failure(e, ever_accepted));
                 }
             };
             let accepted = fit.coherence >= settle_coherence_floor();
@@ -891,14 +896,14 @@ impl Session<'_> {
                 self.eviction_reads = 1;
                 self.emit(switched);
                 on_status("cal.cacheFallback");
-                self.fallback_deadline = Some(Instant::now() + FALLBACK_SETTLE_BUDGET);
+                self.fallback_deadline = Some(Instant::now() + SINGLE_EVICT_FALLBACK_BUDGET);
                 let fallback = self.settle(lba, false);
                 match fallback {
                     Ok(()) => {
                         self.fallback_deadline = None;
                         Ok(())
                     }
-                    Err(SettleFailure::NoCoherence(one_read_error)) if one_read_error != FALLBACK_SETTLE_TIMEOUT => {
+                    Err(SettleFailure::NoCoherence(one_read_error)) => {
                         self.eviction_reads = FAR_EVICT_READS;
                         let mut escalated = CalibDiagEvent::new(CalibDiagKind::StrategySwitch);
                         escalated.lba = Some(lba);
@@ -907,6 +912,7 @@ impl Session<'_> {
                         escalated.error = Some(format!("one distant read had no accepted round; retrying with {FAR_EVICT_READS} distant reads"));
                         self.emit(escalated);
                         on_status("cal.cacheFallbackEscalate");
+                        self.fallback_deadline = Some(Instant::now() + MULTI_EVICT_FALLBACK_BUDGET);
                         let full_eviction = self.settle(lba, false);
                         self.fallback_deadline = None;
                         match full_eviction {
@@ -916,10 +922,6 @@ impl Session<'_> {
                             }
                             Err(other) => Err(other.message()),
                         }
-                    }
-                    Err(SettleFailure::NoCoherence(error)) => {
-                        self.fallback_deadline = None;
-                        self.finish_startup_failure(lba, error, Some(first_error))
                     }
                     Err(SettleFailure::Unstable(error)) => {
                         self.fallback_deadline = None;
@@ -2410,6 +2412,22 @@ mod tests {
         assert!(!host_tick_artifact(tick * 1.02));
         assert!(!host_tick_artifact(25.474e6));
         assert!(!host_tick_artifact(48.34e6));
+    }
+
+    #[test]
+    fn timeout_without_an_accepted_round_remains_eligible_for_escalation() {
+        assert!(matches!(
+            settle_probe_failure(FALLBACK_SETTLE_TIMEOUT.into(), false),
+            SettleFailure::NoCoherence(_)
+        ));
+        assert!(matches!(
+            settle_probe_failure(FALLBACK_SETTLE_TIMEOUT.into(), true),
+            SettleFailure::Unstable(_)
+        ));
+        assert!(matches!(
+            settle_probe_failure("read error".into(), false),
+            SettleFailure::Probe(_)
+        ));
     }
 
     struct TickDrive {
