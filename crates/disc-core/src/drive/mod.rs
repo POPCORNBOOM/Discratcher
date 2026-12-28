@@ -247,6 +247,11 @@ pub trait TimedDrive: Send {
     /// Read one sector and report when it finished. `fua` forces media access where the
     /// transport supports it.
     fn read_timed(&mut self, lba: u32, fua: bool) -> Result<TimedRead, String>;
+    /// Asks the drive to drop its cached copy of `lba` with a zero-length FUA read. Drives
+    /// may accept this and still answer from the cache, so callers have to time a read.
+    fn drop_cached(&mut self, _lba: u32) -> Result<(), String> {
+        Err("这个通道不支持清除光驱缓存".into())
+    }
     fn capacity(&mut self) -> Result<u32, String>;
     /// Read one sector's 2048 user bytes. Used to check a calibration disc before it is
     /// timed, never on the timing path.

@@ -8,6 +8,13 @@ use crate::rng::SplitMix64;
 use crate::spiral::{Spiral, SpiralParams};
 use std::f64::consts::TAU;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheDrop {
+    Refused,
+    Ignored,
+    Works,
+}
+
 pub struct SimDrive {
     spiral: Spiral,
     media: Media,
@@ -18,6 +25,9 @@ pub struct SimDrive {
     pub jitter_deg: f64,
     pub retry_chance: f64,
     pub fua: bool,
+    /// What a zero-length FUA read does: refused, accepted without effect, or the cached
+    /// block is dropped.
+    pub cache_drop: CacheDrop,
     now_ns: f64,
     head_lba: u32,
     cached_block: Option<u32>,
@@ -36,6 +46,7 @@ impl SimDrive {
             jitter_deg: 0.6,
             retry_chance: 0.01,
             fua: true,
+            cache_drop: CacheDrop::Refused,
             now_ns: 1e9,
             head_lba: 0,
             cached_block: None,
@@ -80,6 +91,16 @@ impl TimedDrive for SimDrive {
         self.head_lba = lba;
         self.cached_block = Some(block);
         Ok(TimedRead { t_end_ns: end, elapsed_ns: end - started_ns })
+    }
+
+    fn drop_cached(&mut self, _lba: u32) -> Result<(), String> {
+        self.now_ns += 0.5e6;
+        match self.cache_drop {
+            CacheDrop::Refused => return Err("光驱拒绝了命令".into()),
+            CacheDrop::Ignored => {}
+            CacheDrop::Works => self.cached_block = None,
+        }
+        Ok(())
     }
 
     fn capacity(&mut self) -> Result<u32, String> {

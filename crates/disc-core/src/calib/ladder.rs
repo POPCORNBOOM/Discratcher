@@ -70,12 +70,19 @@ const FAST_COMMAND_MS: f64 = 1.5;
 /// Separate eviction reads across cache segments before the timed target read.
 const FAR_EVICT_READS: usize = 4;
 const FAR_EVICT_SPACING: u32 = 5000;
-const SINGLE_EVICT_SETTLE_ROUNDS: usize = 6;
-/// Bound the one-read fallback and the more expensive multi-read fallback separately.
-const SINGLE_EVICT_FALLBACK_BUDGET: Duration = Duration::from_secs(60);
-const MULTI_EVICT_FALLBACK_BUDGET: Duration = Duration::from_secs(90);
-const TIMING_CHECK_BUDGET: Duration = Duration::from_secs(5);
-const FALLBACK_SETTLE_TIMEOUT: &str = "远端读取回退测量超过时间上限";
+/// A sector already in the drive's cache comes back within this; reading it from the disc
+/// again has to wait for it to come around. Only strategies that work around the cache
+/// use it: which phase the kept reads show does not depend on how long they took.
+const CACHE_ANSWER_MS: f64 = 3.0;
+const CACHE_DROP_TRIAL_READS: usize = 4;
+/// Rounds without one coherent result before a fallback gives way to the next.
+const FALLBACK_PATIENCE: usize = 6;
+/// All fallbacks together, on top of the limit each one has. A command already sent to
+/// the drive can still overrun it.
+const FALLBACK_TOTAL_BUDGET: Duration = Duration::from_secs(240);
+const TIMING_CHECK_LIMITS_S: [u64; 4] = [1, 2, 3, 6];
+const FALLBACK_SETTLE_TIMEOUT: &str = "备用读取方式测量超过时间上限";
+const CACHED_READS: &str = "光驱返回数据过快，有效计时样本不足";
 /// Failed reads in a row that mean a read burst rather than a one-off error.
 const READ_FAILURE_STREAK: usize = 4;
 /// Failed reads tolerated while filling one sampling block.
@@ -96,6 +103,29 @@ const MISFIT_FACTOR: f64 = 2.5;
 /// half a minute, and a drive that could not measure once spent 40 minutes skipping
 /// every rung before saying so (issue #100).
 const GIVE_UP_AFTER_FAILURES: usize = 8;
+
+/// One way of getting timed reads from the disc itself, and how long to try it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SettleAttempt {
+    strategy: ReadStrategy,
+    eviction_reads: usize,
+    patience: usize,
+    budget_s: u64,
+}
+
+const FUA_ATTEMPTS: [SettleAttempt; 4] = [
+    SettleAttempt { strategy: ReadStrategy::Fua, eviction_reads: 0, patience: SETTLE_ROUNDS, budget_s: 60 },
+    SettleAttempt { strategy: ReadStrategy::CacheDrop, eviction_reads: 0, patience: FALLBACK_PATIENCE, budget_s: 30 },
+    SettleAttempt { strategy: ReadStrategy::EvictAfterWait, eviction_reads: 1, patience: FALLBACK_PATIENCE, budget_s: 60 },
+    SettleAttempt { strategy: ReadStrategy::EvictAfterWait, eviction_reads: FAR_EVICT_READS, patience: SETTLE_ROUNDS, budget_s: 90 },
+];
+const NO_FUA_ATTEMPTS: [SettleAttempt; 1] =
+    [SettleAttempt { strategy: ReadStrategy::EvictBeforeWait, eviction_reads: 1, patience: SETTLE_ROUNDS, budget_s: 60 }];
+
+/// When an attempt starting `now` has to stop, or None once the shared budget is used up.
+fn attempt_deadline(now: Instant, total_end: Instant, budget: Duration) -> Option<Instant> {
+    (now < total_end).then(|| total_end.min(now + budget))
+}
 
 fn host_tick_artifact(period_ns: f64) -> bool {
     if !(period_ns > 0.0) {
@@ -181,6 +211,7 @@ fn classify_speed_profile(
 struct ReadFailures {
     streak: usize,
     total: usize,
+    cached: usize,
 }
 
 impl ReadFailures {
@@ -195,6 +226,13 @@ impl ReadFailures {
             return Err(format!("{context}时读取失败（连续 {} 次，累计 {} 次）：{why}", self.streak, self.total));
         }
         Ok(())
+    }
+
+    /// A read the cache answered. As many of them as the block wants samples means the
+    /// strategy does not get past the cache.
+    fn cached(&mut self, wanted: usize) -> Result<(), String> {
+        self.cached += 1;
+        if self.cached >= wanted { Err(CACHED_READS.into()) } else { Ok(()) }
     }
 }
 
@@ -232,6 +270,7 @@ pub enum CalibDiagKind {
     WakeCavAttempt,
     WakeCavResult,
     StrategySwitch,
+    StrategyCheck,
     StrategySummary,
     TimingCheck,
     Done,
@@ -242,6 +281,7 @@ pub enum CalibDiagKind {
 #[serde(rename_all = "camelCase")]
 pub enum ReadStrategy {
     Fua,
+    CacheDrop,
     EvictBeforeWait,
     EvictAfterWait,
 }
@@ -396,6 +436,7 @@ struct Session<'a> {
     eviction_reads: usize,
     last_probe_elapsed_ns: Vec<f64>,
     fallback_deadline: Option<Instant>,
+    fallback_used: bool,
     read_speed_set: Option<bool>,
 }
 
@@ -408,6 +449,8 @@ struct SampledRead {
 #[derive(Debug)]
 enum SettleFailure {
     Probe(String),
+    /// The reads were answered from the cache, so this strategy cannot work here.
+    Cached(String),
     NoCoherence(String),
     Unstable(String),
 }
@@ -415,7 +458,7 @@ enum SettleFailure {
 impl SettleFailure {
     fn message(self) -> String {
         match self {
-            Self::Probe(message) | Self::NoCoherence(message) | Self::Unstable(message) => message,
+            Self::Probe(message) | Self::Cached(message) | Self::NoCoherence(message) | Self::Unstable(message) => message,
         }
     }
 }
@@ -423,6 +466,8 @@ impl SettleFailure {
 fn settle_probe_failure(error: String, ever_accepted: bool) -> SettleFailure {
     if error == FALLBACK_SETTLE_TIMEOUT {
         if ever_accepted { SettleFailure::Unstable(error) } else { SettleFailure::NoCoherence(error) }
+    } else if error == CACHED_READS {
+        SettleFailure::Cached(error)
     } else {
         SettleFailure::Probe(error)
     }
@@ -447,6 +492,15 @@ impl Session<'_> {
         (self.diag)(&event);
     }
 
+    /// An event that says how the drive was being read at the time.
+    fn strategy_event(&self, kind: CalibDiagKind) -> CalibDiagEvent {
+        CalibDiagEvent {
+            strategy: Some(self.strategy),
+            eviction_reads: (self.eviction_reads > 0).then_some(self.eviction_reads),
+            ..CalibDiagEvent::new(kind)
+        }
+    }
+
     fn far_lbas(&self, target: u32) -> [u32; FAR_EVICT_READS] {
         let base = if target > self.total / 2 { self.far_lba / 4 } else { self.far_lba };
         std::array::from_fn(|index| {
@@ -466,6 +520,10 @@ impl Session<'_> {
         let far = if lba > self.total / 2 { self.far_lba / 4 } else { self.far_lba };
         match self.strategy {
             ReadStrategy::Fua => self.drive.host_wait(wait),
+            ReadStrategy::CacheDrop => {
+                self.drive.host_wait(wait);
+                self.drive.drop_cached(lba)?;
+            }
             ReadStrategy::EvictBeforeWait => {
                 self.drive.host_wait(wait);
                 self.drive.read_timed(far, false)?;
@@ -491,12 +549,19 @@ impl Session<'_> {
     /// counted and dropped, cancellation is returned at once, and only a sustained
     /// burst ends the block with a readable error. A successful read does not clear
     /// the streak until the caller counts it as a useful sample.
-    fn sampled_read(&mut self, lba: u32, failures: &mut ReadFailures, context: &str) -> Result<Option<SampledRead>, String> {
+    /// `wanted` is how many samples the block collects.
+    fn sampled_read(&mut self, lba: u32, wanted: usize, failures: &mut ReadFailures, context: &str) -> Result<Option<SampledRead>, String> {
         self.check()?;
         if self.fallback_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(FALLBACK_SETTLE_TIMEOUT.into());
         }
         match self.read(lba) {
+            Ok(t) if matches!(self.strategy, ReadStrategy::CacheDrop | ReadStrategy::EvictAfterWait)
+                && t.elapsed_ns < CACHE_ANSWER_MS * 1e6 =>
+            {
+                failures.cached(wanted)?;
+                Ok(None)
+            }
             Ok(t) => Ok(Some(t)),
             Err(e) if e == "已取消" => Err(e),
             Err(e) => {
@@ -520,7 +585,7 @@ impl Session<'_> {
             let mut failures = ReadFailures::default();
             let mut read_error = None;
             while refs.len() < reps {
-                let r = match self.sampled_read(reference, &mut failures, "测量参考位置") {
+                let r = match self.sampled_read(reference, 2 * reps, &mut failures, "测量参考位置") {
                     Ok(Some(t)) => t,
                     Ok(None) => continue,
                     Err(e) => {
@@ -528,7 +593,7 @@ impl Session<'_> {
                         break;
                     }
                 };
-                let t = match self.sampled_read(target, &mut failures, "测量目标位置") {
+                let t = match self.sampled_read(target, 2 * reps, &mut failures, "测量目标位置") {
                     Ok(Some(t)) => t,
                     Ok(None) => continue,
                     Err(e) => {
@@ -562,7 +627,7 @@ impl Session<'_> {
             last_total_reads = Some(refs.len());
             if let Some(issue) = block_issue(&fit, ref_period_ns, &stats, MIN_BLOCK_SAMPLES.min(reps)) {
                 if attempt < MEASURE_ATTEMPTS {
-                    self.settle(reference, false).map_err(SettleFailure::message)?;
+                    self.settle(reference, None).map_err(SettleFailure::message)?;
                 }
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::MeasureRetry);
                 ev.lba = Some(target);
@@ -603,7 +668,7 @@ impl Session<'_> {
         self.last_probe_elapsed_ns.reserve(SETTLE_READS);
         let mut failures = ReadFailures::default();
         while ts.len() < SETTLE_READS {
-            if let Some(t) = self.sampled_read(lba, &mut failures, "探测转速")? {
+            if let Some(t) = self.sampled_read(lba, SETTLE_READS, &mut failures, "探测转速")? {
                 ts.push(t.t_end_ns);
                 self.last_probe_elapsed_ns.push(t.elapsed_ns);
                 failures.succeeded();
@@ -685,13 +750,15 @@ impl Session<'_> {
         ev.woke = Some(woke);
         self.emit(ev);
         on_status("等待光驱转速稳定");
-        self.settle(reference, false).map_err(SettleFailure::message)?;
+        self.settle(reference, None).map_err(SettleFailure::message)?;
         Ok(woke)
     }
 
     /// Waits for the spindle by reading, never by idling: the GUD1N slows down after
     /// 30–60 s without a read, so a quiet wait ends with the speed it was meant to avoid.
-    fn settle(&mut self, lba: u32, allow_early_fua_fallback: bool) -> Result<(), SettleFailure> {
+    /// At startup, `patience` is how many rounds may pass without a coherent one; a settle
+    /// during the run has nothing to fall back to and gets every round.
+    fn settle(&mut self, lba: u32, patience: Option<usize>) -> Result<(), SettleFailure> {
         // The period already known (the slowest plausible one at startup, then the
         // last measured speed) keeps host waits and future probes anchored.
         let mut previous: Option<f64> = None;
@@ -705,7 +772,7 @@ impl Session<'_> {
             let fit = match self.probe_period(lba) {
                 Ok(fit) => fit,
                 Err(e) => {
-                    let mut ev = CalibDiagEvent::new(CalibDiagKind::SettleFailed);
+                    let mut ev = self.strategy_event(CalibDiagKind::SettleFailed);
                     ev.lba = Some(lba);
                     ev.rounds = Some(round - 1);
                     if last_period_ns > 0.0 {
@@ -728,7 +795,7 @@ impl Session<'_> {
             let drift_ns = drift_ref.map(|p| (fit.period_ns - p).abs());
             let drift_pct = drift_ref.map(|p| (fit.period_ns / p - 1.0) * 100.0);
             let stable = accepted && previous.is_some_and(|p| (fit.period_ns / p - 1.0).abs() <= PERIOD_AGREE_FRACTION);
-            let mut ev = CalibDiagEvent::new(CalibDiagKind::SettleRound);
+            let mut ev = self.strategy_event(CalibDiagKind::SettleRound);
             ev.lba = Some(lba);
             ev.round = Some(round);
             ev.coherence = Some(fit.coherence);
@@ -739,10 +806,6 @@ impl Session<'_> {
             ev.total_reads = Some(SETTLE_READS);
             ev.accepted = Some(accepted);
             ev.stable = Some(stable);
-            ev.strategy = Some(self.strategy);
-            if self.strategy != ReadStrategy::Fua {
-                ev.eviction_reads = Some(if self.strategy == ReadStrategy::EvictBeforeWait { 1 } else { self.eviction_reads });
-            }
             let command_median_ms = if !self.last_probe_elapsed_ns.is_empty() {
                 let mut elapsed = self.last_probe_elapsed_ns.clone();
                 elapsed.sort_by(f64::total_cmp);
@@ -764,7 +827,7 @@ impl Session<'_> {
             last_used_reads = fit.used_reads;
             if !accepted {
                 previous = None;
-                if allow_early_fua_fallback
+                if patience.is_some()
                     && self.strategy == ReadStrategy::Fua
                     && command_median_ms.is_some_and(|duration| duration < FAST_COMMAND_MS)
                 {
@@ -774,9 +837,9 @@ impl Session<'_> {
                 }
                 if fast_incoherent_rounds >= EARLY_FUA_CACHE_ROUNDS {
                     let error = format!(
-                        "FUA 读取命令持续快于 {FAST_COMMAND_MS:.1} ms 且没有稳定周期，相位未从完成时间中测出；改用远端读取逐出缓存。"
+                        "FUA 读取命令持续快于 {FAST_COMMAND_MS:.1} ms 且没有稳定周期，相位未从完成时间中测出；改用其他读取方式。"
                     );
-                    let mut failed = CalibDiagEvent::new(CalibDiagKind::SettleFailed);
+                    let mut failed = self.strategy_event(CalibDiagKind::SettleFailed);
                     failed.lba = Some(lba);
                     failed.rounds = Some(round);
                     failed.coherence = Some(last_coherence);
@@ -785,16 +848,11 @@ impl Session<'_> {
                     failed.drift_pct = last_drift_pct;
                     failed.used_reads = Some(last_used_reads);
                     failed.total_reads = Some(SETTLE_READS);
-                    failed.strategy = Some(self.strategy);
                     failed.error = Some(error.clone());
                     self.emit(failed);
-                    return Err(SettleFailure::NoCoherence(error));
+                    return Err(SettleFailure::Cached(error));
                 }
-                if self.strategy == ReadStrategy::EvictAfterWait
-                    && self.eviction_reads == 1
-                    && round >= SINGLE_EVICT_SETTLE_ROUNDS
-                    && !ever_accepted
-                {
+                if !ever_accepted && patience.is_some_and(|limit| round >= limit) {
                     break;
                 }
                 continue;
@@ -802,20 +860,16 @@ impl Session<'_> {
             ever_accepted = true;
             if stable {
                 self.period_ns = fit.period_ns;
-                let mut ev = CalibDiagEvent::new(CalibDiagKind::SettleDone);
+                let mut ev = self.strategy_event(CalibDiagKind::SettleDone);
                 ev.lba = Some(lba);
                 ev.rounds = Some(round);
                 ev.period_ms = Some(fit.period_ns / 1e6);
-                ev.strategy = Some(self.strategy);
-                if self.strategy != ReadStrategy::Fua {
-                    ev.eviction_reads = Some(if self.strategy == ReadStrategy::EvictBeforeWait { 1 } else { self.eviction_reads });
-                }
                 self.emit(ev);
                 return Ok(());
             }
             previous = Some(fit.period_ns);
         }
-        let mut ev = CalibDiagEvent::new(CalibDiagKind::SettleFailed);
+        let mut ev = self.strategy_event(CalibDiagKind::SettleFailed);
         ev.lba = Some(lba);
         ev.rounds = Some(rounds_done);
         ev.coherence = Some(last_coherence);
@@ -824,10 +878,6 @@ impl Session<'_> {
         ev.drift_pct = last_drift_pct;
         ev.used_reads = Some(last_used_reads);
         ev.total_reads = Some(SETTLE_READS);
-        ev.strategy = Some(self.strategy);
-        if self.strategy != ReadStrategy::Fua {
-            ev.eviction_reads = Some(if self.strategy == ReadStrategy::EvictBeforeWait { 1 } else { self.eviction_reads });
-        }
         self.emit(ev);
         let error = format!(
             "光驱转速无法稳定（{rounds_done} 轮，最后相干度 {last_coherence:.3}，周期 {:.2} ms），标定中止。可重试，或更换光驱。",
@@ -852,24 +902,32 @@ impl Session<'_> {
             }
         }
         let far_lbas = self.far_lbas(lba);
-        let deadline = Instant::now() + TIMING_CHECK_BUDGET;
+        let started = Instant::now();
         let mut results = Vec::new();
-        for (label, fua, evict) in [("fua", true, false), ("plain", false, false), ("afterFar", false, true)] {
+        // Each comparison has its own limit, so a slow one cannot use up the time of the next.
+        for ((label, fua, strategy), limit_s) in [
+            ("fua", true, ReadStrategy::Fua),
+            ("plain", false, ReadStrategy::Fua),
+            ("afterDrop", false, ReadStrategy::CacheDrop),
+            ("afterFar", false, ReadStrategy::EvictAfterWait),
+        ].into_iter().zip(TIMING_CHECK_LIMITS_S) {
+            let deadline = started + Duration::from_secs(limit_s);
             let mut samples = Vec::with_capacity(FINAL_TIMING_CHECK_READS);
-            for _ in 0..FINAL_TIMING_CHECK_READS {
-                if Instant::now() >= deadline { break; }
+            'samples: for _ in 0..FINAL_TIMING_CHECK_READS {
                 self.check()?;
-                if evict {
-                    let mut evicted = true;
-                    for far in far_lbas {
-                        if Instant::now() >= deadline { evicted = false; break; }
-                        match self.drive.read_timed(far, false) {
-                            Ok(_) => {}
-                            Err(e) if e == "已取消" => return Err(e),
-                            Err(_) => { evicted = false; break; }
+                match strategy {
+                    ReadStrategy::CacheDrop if self.drive.drop_cached(lba).is_err() => break,
+                    ReadStrategy::EvictAfterWait => {
+                        for far in far_lbas {
+                            if Instant::now() >= deadline { break 'samples; }
+                            match self.drive.read_timed(far, false) {
+                                Ok(_) => {}
+                                Err(e) if e == "已取消" => return Err(e),
+                                Err(_) => continue 'samples,
+                            }
                         }
                     }
-                    if !evicted { continue; }
+                    _ => {}
                 }
                 if Instant::now() >= deadline { break; }
                 match self.drive.read_timed(lba, fua) {
@@ -883,73 +941,87 @@ impl Session<'_> {
         Ok(results.join(";"))
     }
 
-    fn startup_settle(&mut self, lba: u32, on_status: &mut dyn FnMut(&str)) -> Result<(), String> {
-        match self.settle(lba, true) {
-            Ok(()) => Ok(()),
-            Err(SettleFailure::NoCoherence(first_error)) if self.strategy == ReadStrategy::Fua => {
-                let mut switched = CalibDiagEvent::new(CalibDiagKind::StrategySwitch);
-                switched.lba = Some(lba);
-                switched.strategy = Some(ReadStrategy::EvictAfterWait);
-                switched.eviction_reads = Some(1);
-                switched.error = Some("FUA settle had no coherent period; trying one distant read before each timed read".into());
-                self.strategy = ReadStrategy::EvictAfterWait;
-                self.eviction_reads = 1;
-                self.emit(switched);
-                on_status("cal.cacheFallback");
-                self.fallback_deadline = Some(Instant::now() + SINGLE_EVICT_FALLBACK_BUDGET);
-                let fallback = self.settle(lba, false);
-                match fallback {
-                    Ok(()) => {
-                        self.fallback_deadline = None;
-                        Ok(())
-                    }
-                    Err(SettleFailure::NoCoherence(one_read_error)) => {
-                        self.eviction_reads = FAR_EVICT_READS;
-                        let mut escalated = CalibDiagEvent::new(CalibDiagKind::StrategySwitch);
-                        escalated.lba = Some(lba);
-                        escalated.strategy = Some(ReadStrategy::EvictAfterWait);
-                        escalated.eviction_reads = Some(FAR_EVICT_READS);
-                        escalated.error = Some(format!("one distant read had no accepted round; retrying with {FAR_EVICT_READS} distant reads"));
-                        self.emit(escalated);
-                        on_status("cal.cacheFallbackEscalate");
-                        self.fallback_deadline = Some(Instant::now() + MULTI_EVICT_FALLBACK_BUDGET);
-                        let full_eviction = self.settle(lba, false);
-                        self.fallback_deadline = None;
-                        match full_eviction {
-                            Ok(()) => Ok(()),
-                            Err(SettleFailure::NoCoherence(error) | SettleFailure::Unstable(error)) => {
-                                self.finish_startup_failure(lba, error, Some(format!("{first_error}; {one_read_error}")))
-                            }
-                            Err(other) => Err(other.message()),
-                        }
-                    }
-                    Err(SettleFailure::Unstable(error)) => {
-                        self.fallback_deadline = None;
-                        self.finish_startup_failure(lba, error, Some(first_error))
-                    }
-                    Err(other) => {
-                        self.fallback_deadline = None;
-                        Err(other.message())
-                    }
+    /// Whether a zero-length FUA read makes the next read come from the disc.
+    fn cache_drop_works(&mut self, lba: u32) -> Result<bool, String> {
+        let mut elapsed = Vec::with_capacity(CACHE_DROP_TRIAL_READS);
+        let mut error = None;
+        for _ in 0..CACHE_DROP_TRIAL_READS {
+            self.check()?;
+            match self.drive.drop_cached(lba).and_then(|()| self.drive.read_timed(lba, false)) {
+                Ok(read) => elapsed.push(read.elapsed_ns / 1e6),
+                Err(e) => {
+                    error = Some(e);
+                    break;
                 }
             }
-            Err(SettleFailure::NoCoherence(error) | SettleFailure::Unstable(error)) => self.finish_startup_failure(lba, error, None),
-            Err(SettleFailure::Probe(error)) => Err(error),
         }
+        self.check()?;
+        elapsed.sort_by(f64::total_cmp);
+        // The faster of the two middle reads: half of them being cached is already too many.
+        let typical = elapsed.get(CACHE_DROP_TRIAL_READS / 2 - 1).copied();
+        let works = error.is_none() && typical.is_some_and(|ms| ms >= CACHE_ANSWER_MS);
+        let mut ev = CalibDiagEvent::new(CalibDiagKind::StrategyCheck);
+        ev.lba = Some(lba);
+        ev.strategy = Some(ReadStrategy::CacheDrop);
+        ev.ok = Some(works);
+        ev.min_command_ms = elapsed.first().copied();
+        ev.median_command_ms = typical;
+        ev.error = error;
+        self.emit(ev);
+        Ok(works)
     }
 
-    fn finish_startup_failure(&mut self, lba: u32, last_error: String, first_error: Option<String>) -> Result<(), String> {
-        let timing_check = self.timing_check(lba)?;
-        let mut ev = CalibDiagEvent::new(CalibDiagKind::TimingCheck);
-        ev.lba = Some(lba);
-        ev.strategy = Some(self.strategy);
-        if self.strategy != ReadStrategy::Fua {
-            ev.eviction_reads = Some(if self.strategy == ReadStrategy::EvictBeforeWait { 1 } else { self.eviction_reads });
+    /// Settles the spindle, moving on to other ways of reading when the completion times
+    /// show no rotation. The one that settles is kept for the whole run.
+    fn startup_settle(&mut self, lba: u32, on_status: &mut dyn FnMut(&str)) -> Result<(), String> {
+        let attempts: &[SettleAttempt] = if self.strategy == ReadStrategy::Fua { &FUA_ATTEMPTS } else { &NO_FUA_ATTEMPTS };
+        let mut errors: Vec<String> = Vec::new();
+        let mut total_end = None;
+        for (index, attempt) in attempts.iter().enumerate() {
+            self.check()?;
+            if index > 0 {
+                let now = Instant::now();
+                let end = *total_end.get_or_insert(now + FALLBACK_TOTAL_BUDGET);
+                let Some(deadline) = attempt_deadline(now, end, Duration::from_secs(attempt.budget_s)) else { break };
+                if attempt.strategy == ReadStrategy::CacheDrop && !self.cache_drop_works(lba)? {
+                    continue;
+                }
+                self.strategy = attempt.strategy;
+                self.eviction_reads = attempt.eviction_reads;
+                self.fallback_used = true;
+                self.fallback_deadline = Some(deadline);
+                let mut switched = self.strategy_event(CalibDiagKind::StrategySwitch);
+                switched.lba = Some(lba);
+                switched.error = errors.last().cloned();
+                self.emit(switched);
+                on_status(if attempt.eviction_reads > 1 { "cal.cacheFallbackEscalate" } else { "cal.cacheFallback" });
+            }
+            let settled = self.settle(lba, Some(attempt.patience));
+            self.fallback_deadline = None;
+            match settled {
+                Ok(()) => return Ok(()),
+                Err(SettleFailure::Cached(e) | SettleFailure::NoCoherence(e)) => errors.push(e),
+                // The drive took the command in the trial, so losing it here says nothing
+                // about the disc: a disc that cannot be read fails the next attempt too.
+                Err(SettleFailure::Probe(e)) if attempt.strategy == ReadStrategy::CacheDrop && e != "已取消" => errors.push(e),
+                Err(SettleFailure::Probe(e)) => return Err(e),
+                Err(SettleFailure::Unstable(e)) => {
+                    errors.push(e);
+                    break;
+                }
+            }
         }
-        ev.fallback_used = Some(first_error.is_some());
+        self.finish_startup_failure(lba, &errors)
+    }
+
+    fn finish_startup_failure(&mut self, lba: u32, errors: &[String]) -> Result<(), String> {
+        let timing_check = self.timing_check(lba)?;
+        let mut ev = self.strategy_event(CalibDiagKind::TimingCheck);
+        ev.lba = Some(lba);
+        ev.fallback_used = Some(self.fallback_used);
         ev.timing_check = Some(timing_check.clone());
         ev.read_speed_set = self.read_speed_set;
-        ev.error = Some(first_error.map_or(last_error.clone(), |first| format!("initial FUA failure: {first}; final failure: {last_error}")));
+        ev.error = Some(errors.join("; "));
         self.emit(ev);
         Err(format!("无法从光盘读取完成时间中测得稳定的转动相位；计时对照：{timing_check}。请尝试其他光驱，或提交诊断报告。"))
     }
@@ -1085,6 +1157,7 @@ fn run_ladder_inner(
         eviction_reads: if strategy == ReadStrategy::EvictBeforeWait { 1 } else { 0 },
         last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
         fallback_deadline: None,
+        fallback_used: false,
         read_speed_set: Some(read_speed_set),
     };
     let mut warmup_failures = ReadFailures::default();
@@ -1316,11 +1389,9 @@ fn run_ladder_inner(
         angle_correction: correction.map(|f| f.knots).unwrap_or_default(),
     };
     let suspect = is_suspect(cubic.rms_deg, noise);
-    let mut strategy = CalibDiagEvent::new(CalibDiagKind::StrategySummary);
+    let mut strategy = s.strategy_event(CalibDiagKind::StrategySummary);
     strategy.lba = Some(reference);
-    strategy.strategy = Some(s.strategy);
-    strategy.eviction_reads = if s.strategy == ReadStrategy::Fua { None } else { Some(s.eviction_reads) };
-    strategy.fallback_used = Some(s.strategy == ReadStrategy::EvictAfterWait);
+    strategy.fallback_used = Some(s.fallback_used);
     s.emit(strategy);
     Ok(CalibrationResult {
         suspect,
@@ -1472,7 +1543,7 @@ fn pick_next(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::sim::SimDrive;
+    use crate::drive::sim::{CacheDrop, SimDrive};
     use crate::preset::reference_preset;
     use crate::spiral::SpiralParams;
 
@@ -1874,9 +1945,9 @@ mod tests {
         assert!(failed.period_ms.is_some());
         assert_eq!(failed.total_reads, Some(SETTLE_READS));
         assert!(failed.used_reads.is_some());
-        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound).count(), SETTLE_ROUNDS * 2 + SINGLE_EVICT_SETTLE_ROUNDS);
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound).count(), SETTLE_ROUNDS * 2 + FALLBACK_PATIENCE);
         assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::Fua)).count(), SETTLE_ROUNDS);
-        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(1)).count(), SINGLE_EVICT_SETTLE_ROUNDS);
+        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(1)).count(), FALLBACK_PATIENCE);
         assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(FAR_EVICT_READS)).count(), SETTLE_ROUNDS);
         assert!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait)).all(|e| e.stable == Some(false)));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::StrategySwitch));
@@ -1984,7 +2055,7 @@ mod tests {
             strategy: ReadStrategy::EvictBeforeWait,
             eviction_reads: 1,
             last_probe_elapsed_ns: Vec::new(),
-            fallback_deadline: None,
+            fallback_deadline: None, fallback_used: false,
             read_speed_set: Some(true),
         };
         session.read(target).unwrap();
@@ -2048,13 +2119,14 @@ mod tests {
         assert_eq!(switches.len(), 2);
         assert_eq!(switches[0].eviction_reads, Some(1));
         assert_eq!(switches[1].eviction_reads, Some(FAR_EVICT_READS));
-        assert_eq!(diag.iter().filter(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(1)).count(), SINGLE_EVICT_SETTLE_ROUNDS);
+        // Every read after one distant read is still a cached one, so that attempt ends in its first round.
+        assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleFailed && e.eviction_reads == Some(1) && e.rounds == Some(0) && e.error.as_deref() == Some(CACHED_READS)));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(FAR_EVICT_READS) && e.accepted == Some(true)));
         assert_eq!(diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap().eviction_reads, Some(FAR_EVICT_READS));
         assert!(statuses.contains(&"cal.cacheFallback".to_string()));
         assert!(statuses.contains(&"cal.cacheFallbackEscalate".to_string()));
         let initial = 4 + EARLY_FUA_CACHE_ROUNDS * SETTLE_READS;
-        let one_read_pass = SINGLE_EVICT_SETTLE_ROUNDS * SETTLE_READS * 2;
+        let one_read_pass = SETTLE_READS * 2;
         let fallback_start = initial + one_read_pass;
         let fallback_reads = &drive.calls_log[fallback_start..fallback_start + FAR_EVICT_READS + 1];
         assert!(fallback_reads[..FAR_EVICT_READS].iter().all(|(_, fua)| !fua));
@@ -2086,6 +2158,111 @@ mod tests {
         ).unwrap_err();
         assert!(switched);
         assert_eq!(error, "已取消");
+    }
+
+    /// A drive that answers FUA reads from its cache, like the HP GUD0N in disc-probe's
+    /// issue 1, and records what it was asked to do.
+    struct CachingDrive {
+        inner: SimDrive,
+        drops: usize,
+        log: Vec<(char, u32)>,
+    }
+
+    impl CachingDrive {
+        fn new(cache_drop: CacheDrop) -> Self {
+            let mut inner = SimDrive::new(reference_preset().spiral_params(), 29);
+            inner.fua = false;
+            inner.cache_drop = cache_drop;
+            Self { inner, drops: 0, log: Vec::new() }
+        }
+    }
+
+    impl TimedDrive for CachingDrive {
+        fn read_timed(&mut self, lba: u32, fua: bool) -> Result<crate::drive::TimedRead, String> {
+            self.log.push((if fua { 'f' } else { 'r' }, lba));
+            self.inner.read_timed(lba, fua)
+        }
+        fn drop_cached(&mut self, lba: u32) -> Result<(), String> {
+            self.drops += 1;
+            self.log.push(('d', lba));
+            self.inner.drop_cached(lba)
+        }
+        fn capacity(&mut self) -> Result<u32, String> { self.inner.capacity() }
+        fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> { self.inner.read_sector(lba, buf) }
+        fn supports_fua(&self) -> bool { true }
+        fn set_read_speed(&mut self, kbps: u16) -> Result<(), String> { self.inner.set_read_speed(kbps) }
+        fn host_wait(&mut self, ns: u64) { self.inner.host_wait(ns) }
+    }
+
+    fn run_with_diag(drive: &mut dyn TimedDrive, cfg: &LadderConfig) -> (Result<CalibrationResult, String>, Vec<CalibDiagEvent>) {
+        let mut diag = Vec::new();
+        let result = run_ladder_with_diag(drive, cfg, &AtomicBool::new(false), &mut |_| {}, &mut |_| {}, &mut |e| diag.push(e.clone()));
+        (result, diag)
+    }
+
+    #[test]
+    fn dropping_the_cached_sector_recovers_a_drive_that_ignores_fua() {
+        let mut drive = CachingDrive::new(CacheDrop::Works);
+        let (result, diag) = run_with_diag(&mut drive, &LadderConfig::default());
+        let truth = Spiral::new(reference_preset().spiral_params()).unwrap();
+        assert!(worst_error(&truth, &result.unwrap().preset.spiral().unwrap()) < 1.0);
+        let switches: Vec<_> = diag.iter().filter(|e| e.kind == CalibDiagKind::StrategySwitch).collect();
+        assert_eq!(switches.len(), 1);
+        assert_eq!((switches[0].strategy, switches[0].eviction_reads), (Some(ReadStrategy::CacheDrop), None));
+        let summary = diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap();
+        assert_eq!((summary.strategy, summary.fallback_used), (Some(ReadStrategy::CacheDrop), Some(true)));
+        // Every timed read of the run follows a drop of that same sector.
+        let start = drive.log.iter().position(|(what, _)| *what == 'd').unwrap();
+        for pair in drive.log[start..].chunks(2) {
+            assert_eq!((pair[0].0, pair[1].0, pair[0].1), ('d', 'r', pair[1].1));
+        }
+    }
+
+    #[test]
+    fn a_refused_or_ineffective_cache_drop_gives_way_to_a_distant_read() {
+        for (cache_drop, drops) in [(CacheDrop::Refused, 1), (CacheDrop::Ignored, CACHE_DROP_TRIAL_READS)] {
+            let mut drive = CachingDrive::new(cache_drop);
+            let (result, diag) = run_with_diag(&mut drive, &LadderConfig::default());
+            assert!(result.is_ok(), "{cache_drop:?}: {:?}", result.err());
+            assert_eq!(drive.drops, drops, "{cache_drop:?}");
+            let check = diag.iter().find(|e| e.kind == CalibDiagKind::StrategyCheck).unwrap();
+            assert_eq!((check.ok, check.error.is_some()), (Some(false), cache_drop == CacheDrop::Refused));
+            let summary = diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap();
+            assert_eq!((summary.strategy, summary.eviction_reads), (Some(ReadStrategy::EvictAfterWait), Some(1)));
+        }
+    }
+
+    #[test]
+    fn cancelling_the_cache_drop_trial_ends_the_run() {
+        struct CancelOnDrop<'a>(CachingDrive, &'a AtomicBool);
+        impl TimedDrive for CancelOnDrop<'_> {
+            fn read_timed(&mut self, lba: u32, fua: bool) -> Result<crate::drive::TimedRead, String> { self.0.read_timed(lba, fua) }
+            fn drop_cached(&mut self, lba: u32) -> Result<(), String> {
+                self.1.store(true, Ordering::Relaxed);
+                self.0.drop_cached(lba)
+            }
+            fn capacity(&mut self) -> Result<u32, String> { self.0.capacity() }
+            fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> { self.0.read_sector(lba, buf) }
+            fn supports_fua(&self) -> bool { true }
+            fn set_read_speed(&mut self, kbps: u16) -> Result<(), String> { self.0.set_read_speed(kbps) }
+            fn host_wait(&mut self, ns: u64) { self.0.host_wait(ns) }
+        }
+        for cache_drop in [CacheDrop::Refused, CacheDrop::Works] {
+            let cancel = AtomicBool::new(false);
+            let mut drive = CancelOnDrop(CachingDrive::new(cache_drop), &cancel);
+            let error = run_ladder(&mut drive, &LadderConfig::default(), &cancel, &mut |_| {}, &mut |_| {}).unwrap_err();
+            assert_eq!(error, "已取消");
+            assert_eq!(drive.0.drops, 1);
+        }
+    }
+
+    #[test]
+    fn fallbacks_share_one_time_limit() {
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        assert_eq!(attempt_deadline(now, now + 100 * second, 30 * second), Some(now + 30 * second));
+        assert_eq!(attempt_deadline(now, now + 10 * second, 30 * second), Some(now + 10 * second));
+        assert_eq!(attempt_deadline(now + 10 * second, now + 10 * second, 30 * second), None);
     }
 
     struct FlakyDrive {
@@ -2219,7 +2396,7 @@ mod tests {
                 strategy: ReadStrategy::Fua,
                 eviction_reads: 0,
                 last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
-                fallback_deadline: None,
+                fallback_deadline: None, fallback_used: false,
                 read_speed_set: None,
             };
             err = match s.measure(reference, target, 16) {
@@ -2295,7 +2472,7 @@ mod tests {
             strategy: ReadStrategy::Fua,
             eviction_reads: 0,
             last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
-            fallback_deadline: None,
+            fallback_deadline: None, fallback_used: false,
             read_speed_set: Some(true),
         };
         let error = match session.measure(reference, target, 16) {
@@ -2595,16 +2772,16 @@ mod tests {
             strategy: ReadStrategy::Fua,
             eviction_reads: 0,
             last_probe_elapsed_ns: Vec::with_capacity(SETTLE_READS),
-            fallback_deadline: None,
+            fallback_deadline: None, fallback_used: false,
             read_speed_set: None,
         };
-        s.settle(reference, false).unwrap();
+        s.settle(reference, None).unwrap();
         let measured = s.period_ns;
         assert!((measured - 25.474e6).abs() < 1e5, "{measured}");
         assert!(measured < slowest);
         max_wait.store(0, Ordering::Relaxed);
         // The second call must draw waits from the measured turn, not the old slowest one.
-        s.settle(reference, false).unwrap();
+        s.settle(reference, None).unwrap();
         let second_max = max_wait.load(Ordering::Relaxed);
         assert!(second_max > 0);
         assert!(second_max <= (measured * 1.001) as u64, "{second_max} vs {measured}");
