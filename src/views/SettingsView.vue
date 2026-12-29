@@ -124,37 +124,25 @@
           </header>
           <div class="card-body">
             <div class="setting-row">
-              <div class="setting-label">{{ t('carve.servoSafe') }}</div>
-              <div class="setting-control">
-                <UiSwitch v-model="c.servoSafeDither" :aria-label="t('carve.servoSafe')" />
-              </div>
-            </div>
-
-            <div class="setting-row">
               <div class="setting-label">{{ t('carve.maxDuty') }}</div>
               <div class="setting-control">
-                <span class="mono muted" :class="{ disabled: !c.servoSafeDither }">{{ Math.round(c.maxDarkDutyCycle * 100) }}%</span>
+                <span class="mono muted">{{ Math.round(c.maxDarkDutyCycle * 100) }}%</span>
                 <UiSlider
                   v-model="c.maxDarkDutyCycle"
                   class="control-wide"
                   hide-label
                   :label="t('carve.maxDuty')"
                   :min="0.5"
-                  :max="0.85"
+                  :max="1"
                   :step="0.01"
-                  :disabled="!c.servoSafeDither"
                   :ends="[t('carve.maxDutyLow'), t('carve.maxDutyHigh')]"
                 />
               </div>
             </div>
 
-            <div v-if="c.servoSafeDither && c.maxDarkDutyCycle > MAX_SECTOR_DARK" class="notice danger">
+            <div v-if="c.maxDarkDutyCycle > MAX_SECTOR_DARK" class="notice danger">
               <UiIcon :path="mdiAlertOctagonOutline" />
               <div>{{ t('carve.dutyWarn') }}</div>
-            </div>
-            <div v-if="!c.servoSafeDither" class="notice danger">
-              <UiIcon :path="mdiAlertOctagonOutline" />
-              <div>{{ t('carve.servoWarn') }}</div>
             </div>
           </div>
         </section>

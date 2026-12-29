@@ -102,8 +102,6 @@
   "carve.repeatStagger": "Row offset",
   "carve.reset": "Reset",
   "carve.rotate": "Rotation",
-  "carve.servoSafe": "Track-skip protection",
-  "carve.servoWarn": "With protection off, thick black lines may spoil the disc.",
   "carve.stretchX": "Stretch across",
   "carve.stretchY": "Stretch along",
   "carve.size": "Size",

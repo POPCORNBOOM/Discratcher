@@ -1,4 +1,4 @@
-//! Carving grey into the data layer: sampling along the spiral, servo-safe dithering, where a
+//! Carving grey into the data layer: sampling along the spiral, dithering, where a
 //! CD's bytes land, and writing the image file.
 
 use crate::ecma130;
@@ -15,15 +15,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const SAMPLE_EVERY_BYTES: usize = 4;
 #[derive(Clone, Copy, Debug)]
 pub struct Tone {
-    pub servo_safe: bool,
-    /// Luma floor in 0..=255, only used when `servo_safe` is set.
+    /// Luma floor in 0..=255, so the drive's servo does not lose the track on large black areas.
     pub min_luma: f32,
 }
 
 impl Tone {
-    pub fn from_duty(servo_safe: bool, duty: f64) -> Self {
-        let duty = duty.clamp(0.50, 0.85);
-        Self { servo_safe, min_luma: (255.0 * (1.0 - duty)).round() as f32 }
+    pub fn from_duty(duty: f64) -> Self {
+        let duty = duty.clamp(0.50, 1.0);
+        Self { min_luma: (255.0 * (1.0 - duty)).round() as f32 }
     }
 }
 
@@ -63,18 +62,14 @@ pub(crate) fn for_each_sample(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize
 /// `acc` carries the error diffusion along the track.
 #[inline]
 pub(crate) fn tone_run(tone: Tone, grey: f32, acc: &mut f32, run: &mut [u8]) {
-    if tone.servo_safe {
-        let p = grey.max(tone.min_luma) / 255.0;
-        for b in run {
-            *acc += p;
-            let white = *acc >= 0.5;
-            if white {
-                *acc -= 1.0;
-            }
-            *b = if white { LIGHT_BYTE } else { DARK_BYTE };
+    let p = grey.max(tone.min_luma) / 255.0;
+    for b in run {
+        *acc += p;
+        let white = *acc >= 0.5;
+        if white {
+            *acc -= 1.0;
         }
-    } else {
-        run.fill(if grey >= 128.0 { LIGHT_BYTE } else { DARK_BYTE });
+        *b = if white { LIGHT_BYTE } else { DARK_BYTE };
     }
 }
 
@@ -248,7 +243,7 @@ pub(crate) fn track_threshold(frame: u64, slot: u8) -> f32 {
 /// The byte recorded for `grey` (0 ..= 255) at a symbol of a CD.
 #[inline]
 pub(crate) fn cd_tone(tone: Tone, grey: f32, frame: u64, slot: u8) -> u8 {
-    let white = if tone.servo_safe { track_threshold(frame, slot) < grey.max(tone.min_luma) / 255.0 } else { grey >= 128.0 };
+    let white = track_threshold(frame, slot) < grey.max(tone.min_luma) / 255.0;
     if white { ecma130::LIGHT_BYTE } else { ecma130::DARK_BYTE }
 }
 
@@ -268,7 +263,7 @@ mod tests {
     }
 
     fn safe() -> Tone {
-        Tone::from_duty(true, 0.65)
+        Tone::from_duty(0.65)
     }
 
     /// The recorded bytes of a DVD's ECC block with `art` carved over all of it.
@@ -298,8 +293,27 @@ mod tests {
 
     #[test]
     fn duty_floor_is_rounded_as_documented() {
-        assert_eq!(Tone::from_duty(true, 0.65).min_luma, 89.0);
-        assert_eq!(Tone::from_duty(true, 0.10).min_luma, 128.0, "clamped to 0.50");
+        assert_eq!(Tone::from_duty(0.65).min_luma, 89.0);
+        assert_eq!(Tone::from_duty(0.10).min_luma, 128.0, "clamped to 0.50");
+        assert_eq!(Tone::from_duty(1.0).min_luma, 0.0);
+        assert_eq!(Tone::from_duty(2.0).min_luma, 0.0, "clamped to 1.0");
+    }
+
+    /// At full duty nothing is held back from black, and greys are still dithered.
+    #[test]
+    fn full_duty_keeps_greys_down_to_black() {
+        let tone = Tone::from_duty(1.0);
+        let dvd_share = |grey| dark_in(&carved_block(&dvd(), &flat(grey), tone, 90_000)) as f64 / ECC_BLOCK_BYTES as f64;
+        assert_eq!(dvd_share(0), 1.0);
+        assert!((dvd_share(128) - 0.5).abs() < 0.01, "{}", dvd_share(128));
+
+        let preset = crate::preset::cd_test_preset();
+        let spiral = Spiral::new(preset.spiral_params()).unwrap();
+        let track = CdTrack::new(&spiral, 0, preset.along_track_bits());
+        let mut out = vec![0u8; SECTOR_BYTES];
+        let mut cd_share = |grey| carve_cd_sector(&track, &flat(grey), tone, 150_000, &mut out) as f64 / SECTOR_BYTES as f64;
+        assert_eq!(cd_share(0), 1.0);
+        assert!((cd_share(128) - 0.5).abs() < 0.05, "{}", cd_share(128));
     }
 
     /// The failure this layer exists for: a pure black sector must stay under what a drive's
@@ -315,11 +329,6 @@ mod tests {
             let longest = bytes.split(|b| *b == LIGHT_BYTE).map(<[u8]>::len).max().unwrap();
             assert!(longest <= 3, "{longest}");
         }
-    }
-
-    #[test]
-    fn without_guard_black_reaches_full_duty() {
-        assert_eq!(dark_in(&carved_block(&dvd(), &flat(0), Tone::from_duty(false, 0.65), 100_000)), ECC_BLOCK_BYTES);
     }
 
     #[test]
@@ -342,7 +351,7 @@ mod tests {
         let mut sectors = vec![0u8; count * SECTOR_BYTES];
         let mut dark = 0;
         for (i, s) in sectors.chunks_exact_mut(SECTOR_BYTES).enumerate() {
-            dark += carve_cd_sector(&track, &art, Tone::from_duty(false, 0.65), first + i as u32, s);
+            dark += carve_cd_sector(&track, &art, Tone::from_duty(1.0), first + i as u32, s);
         }
         assert!(dark > 1000 && (dark as usize) < count * SECTOR_BYTES - 1000, "both tones present: {dark}");
         let (mut seen, mut wrong, mut mixed) = (0, 0, 0);
@@ -360,10 +369,14 @@ mod tests {
                 let recorded = sectors[(lba as usize - first as usize) * SECTOR_BYTES + i] ^ track.mask[i];
                 assert!(recorded == ecma130::DARK_BYTE || recorded == ecma130::LIGHT_BYTE);
                 let (r, th) = spiral.locate(ecma130::symbol_bit(frame as f64, place.slot) - preset.along_track_bits());
-                let want_light = art.sample(r * th.cos() / ro2, r * th.sin() / ro2) >= 128.0;
-                seen += 1;
-                wrong += (want_light != (recorded == ecma130::LIGHT_BYTE)) as usize;
+                let grey = art.sample(r * th.cos() / ro2, r * th.sin() / ro2);
                 sources.insert(lba);
+                // The blurred edge between the halves is dithered, so it has no one right tone.
+                if grey > 0.0 && grey < 255.0 {
+                    continue;
+                }
+                seen += 1;
+                wrong += ((grey == 255.0) != (recorded == ecma130::LIGHT_BYTE)) as usize;
             }
             mixed += (sources.len() > 1) as usize;
         }
@@ -410,7 +423,7 @@ mod tests {
             let block = k * 571 % 143_444;
             f.seek(SeekFrom::Start(block as u64 * ECC_BLOCK_BYTES as u64)).unwrap();
             f.read_exact(&mut b).unwrap();
-            mine.push(dark_in(&carved_block(&spiral, &art, Tone::from_duty(false, 0.65), block)) as f64);
+            mine.push(dark_in(&carved_block(&spiral, &art, Tone::from_duty(1.0), block)) as f64);
             let mut d = 0.0;
             for (i, v) in b.iter().enumerate() {
                 d += ((v ^ lut[seed_index(block * 16)][i % 2048]) == DARK_BYTE) as u32 as f64;

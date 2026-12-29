@@ -102,8 +102,6 @@
   "carve.repeatStagger": "错行",
   "carve.reset": "重置",
   "carve.rotate": "旋转",
-  "carve.servoSafe": "防跳轨保护",
-  "carve.servoWarn": "关闭保护后，粗黑线条可能写坏光盘。",
   "carve.stretchX": "横向拉伸",
   "carve.stretchY": "纵向拉伸",
   "carve.size": "大小",

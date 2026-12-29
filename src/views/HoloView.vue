@@ -745,11 +745,6 @@ function onCropTransform(p: { id: string; x: number; y: number; size: number; st
   syncPickedCrops()
 }
 
-/** How flat pictures are dithered: the burn safety settings. */
-function carveTone() {
-  return { servoSafeDither: s.config.servoSafeDither, maxDarkDutyCycle: s.config.maxDarkDutyCycle }
-}
-
 // ---- Pictures ----
 /** The place among its frames of the one picked; null when the whole animation, or a still picture, is selected. */
 const selectedFrame = computed(() => {
@@ -1786,7 +1781,7 @@ async function solveScene() {
       const began = performance.now()
       for (const stride of LOOK_STRIDES) {
         const options = { ...request.options, stride }
-        const solved = await call<ArrayBuffer>('holo_scene_weights', { ...request, options, tone: carveTone() })
+        const solved = await call<ArrayBuffer>('holo_scene_weights', { ...request, options, maxDarkDutyCycle: s.config.maxDarkDutyCycle })
         if (version !== sceneVersion) break
         if (stride === 1) {
           show(solved)
@@ -1819,7 +1814,7 @@ function discImage() {
   const sceneSnapshot = cloneScene(scene.value)
   const sceneOpts = sceneOptions()
   // Flat pictures show in any light; a disc of nothing else needs no viewing guide.
-  const tone = carveTone()
+  const maxDarkDutyCycle = s.config.maxDarkDutyCycle
   const guidePos = positionModels.value.some((o) => o.visible)
     ? position.value
     : sceneSnapshot.positions.find((q) => q.items.some((o) => isModel(o) && o.visible)) ?? null
@@ -1830,7 +1825,7 @@ function discImage() {
   const note = () => (models ? t('holo.burnNoteModels', { n: models }) : t('holo.burnNoteImages', { n: pictures }))
   const build = async (path: string, ctx: StepContext) => {
     ctx.report(5, () => t('holo.previewSolve'))
-    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, tone, outputIsoPath: path, discImage: sectors })
+    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, maxDarkDutyCycle, outputIsoPath: path, discImage: sectors })
   }
   return { guidePos, note, build }
 }
@@ -2040,7 +2035,7 @@ watch(scene, sceneChanged, { deep: true })
 
 watch(() => s.preset, sceneChanged, { deep: true })
 // Flat pictures are previewed with the burn safety they will be burned with.
-watch(() => [s.config.servoSafeDither, s.config.maxDarkDutyCycle], () => {
+watch(() => s.config.maxDarkDutyCycle, () => {
   if (scenePictures.value.length) sceneChanged()
 })
 

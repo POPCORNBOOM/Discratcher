@@ -644,7 +644,7 @@ async fn holo_scene_weights(
     scene: disc_core::holo::model3d::Scene,
     options: disc_core::holo::turntable::Options,
     preset: DiscGeometryPreset,
-    tone: FlatTone,
+    max_dark_duty_cycle: f64,
 ) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
         let s = solved_scene(&scene, &options, &preset)?;
@@ -652,7 +652,7 @@ async fn holo_scene_weights(
         let flat = if s.flat.pictures.is_empty() {
             vec![]
         } else {
-            let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
+            let tone = disc_core::carver::Tone::from_duty(max_dark_duty_cycle);
             disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, Some(1024))?.preview_layer(tone)
         };
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::weight_layers(&s.solved, &flat)))
@@ -684,14 +684,6 @@ async fn holo_response_tables(preset: DiscGeometryPreset, dead_zone_carriers: Op
     .await
 }
 
-/// How flat pictures are dithered.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FlatTone {
-    servo_safe_dither: bool,
-    max_dark_duty_cycle: f64,
-}
-
 #[tauri::command]
 async fn holo_build_scene_iso(
     app: AppHandle,
@@ -699,7 +691,7 @@ async fn holo_build_scene_iso(
     scene: disc_core::holo::model3d::Scene,
     options: disc_core::holo::turntable::Options,
     preset: DiscGeometryPreset,
-    tone: FlatTone,
+    max_dark_duty_cycle: f64,
     output_iso_path: String,
     disc_image: Option<u32>,
 ) -> Result<disc_core::holo::design::DesignSummary, String> {
@@ -710,7 +702,7 @@ async fn holo_build_scene_iso(
         let shared = disc_core::holo::design::codebook_for(&scene, &preset);
         // Flat pictures at full size.
         let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
-        let tone = disc_core::carver::Tone::from_duty(tone.servo_safe_dither, tone.max_dark_duty_cycle);
+        let tone = disc_core::carver::Tone::from_duty(max_dark_duty_cycle);
         let data = disc_core::holo::data_area::plan_scene(&scene, &preset, image_sectors)?;
         disc_core::holo::design::build_iso(&preset, image_sectors, &shared.0, &s.solved, flat.as_ref().map(|f| (f, tone)), data.as_ref(), &output_iso_path, &cancel, &|p| {
             let _ = app.emit("compose://progress", p);

@@ -317,7 +317,7 @@ impl Flat {
             let x = ((c % n) as f64 + 0.5) / n as f64 - 0.5;
             let y = ((c / n) as f64 + 0.5) / n as f64 - 0.5;
             if let Some(g) = self.sample(x, y) {
-                let light = if tone.servo_safe { g.max(tone.min_luma) } else if g >= 128.0 { 255.0 } else { 0.0 };
+                let light = g.max(tone.min_luma);
                 px[0] = light.round().clamp(0.0, 255.0) as u8;
                 px[1] = 255;
             }
@@ -440,7 +440,7 @@ mod tests {
         let shared = shared_codebook(0.1333);
         let s = turntable::solve(&scene, &Options::default(), &shared.0, &shared.1, &preset).unwrap();
         let f = Flat::load(s.flat.clone(), &scene, None).unwrap();
-        let tone = crate::carver::Tone::from_duty(true, 0.65);
+        let tone = crate::carver::Tone::from_duty(0.65);
         let iso = d.join("f.iso");
         design::build_iso(&preset, total, &shared.0, &s.solved, Some((&f, tone)), None, iso.to_str().unwrap(), &AtomicBool::new(false), &|_| {}).unwrap();
         let bytes = std::fs::read(&iso).unwrap();

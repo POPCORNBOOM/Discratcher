@@ -19,18 +19,15 @@ const DESIGN_LOCATION_KEY = 'discratcher.holo.designLocation'
 const DRIVE_KEY = 'discratcher.drive'
 
 function loadBurnSafety() {
-  const defaults = { servoSafeDither: true, maxDarkDutyCycle: 0.65 }
+  const defaults = { maxDarkDutyCycle: 0.65 }
   try {
     const raw = localStorage.getItem(BURN_SAFETY_KEY)
     if (!raw) return defaults
     const parsed = JSON.parse(raw) as Partial<typeof defaults>
     const duty = typeof parsed.maxDarkDutyCycle === 'number' && Number.isFinite(parsed.maxDarkDutyCycle)
-      ? Math.min(0.85, Math.max(0.5, Math.round(parsed.maxDarkDutyCycle * 100) / 100))
+      ? Math.min(1, Math.max(0.5, Math.round(parsed.maxDarkDutyCycle * 100) / 100))
       : defaults.maxDarkDutyCycle
-    return {
-      servoSafeDither: typeof parsed.servoSafeDither === 'boolean' ? parsed.servoSafeDither : defaults.servoSafeDither,
-      maxDarkDutyCycle: duty,
-    }
+    return { maxDarkDutyCycle: duty }
   } catch {
     return defaults
   }
