@@ -56,6 +56,9 @@
           <UiIcon :path="mdiAlertOctagonOutline" />
           <div class="selectable">{{ p.failure }}</div>
         </div>
+        <div v-if="p.status === 'failed' && imapiError" class="actions-inline">
+          <UiButton variant="ghost" external :data-tooltip="IMAPI_CODES_URL" @click="openImapiCodes">{{ t('burn.errorCodes') }}</UiButton>
+        </div>
         <div v-if="p.redo" class="notice warn">
           <UiIcon :path="mdiRestart" />
           <div class="selectable">{{ say(p.redo.note) }}</div>
@@ -161,6 +164,17 @@ const sharing = ref(false)
 async function rate(score: number) {
   try {
     await openInBrowser(ratingUrl(rating.value!, score))
+  } catch (e) {
+    notifyError(String(e))
+  }
+}
+
+/** Windows' burning interface puts its own code behind a failed burn or erase. */
+const IMAPI_CODES_URL = 'https://learn.microsoft.com/en-us/windows/win32/imapi/imapi-return-values'
+const imapiError = computed(() => /0x[8C]0AA[0-9A-F]{4}/.test(p.failure))
+async function openImapiCodes() {
+  try {
+    await openInBrowser(IMAPI_CODES_URL)
   } catch (e) {
     notifyError(String(e))
   }

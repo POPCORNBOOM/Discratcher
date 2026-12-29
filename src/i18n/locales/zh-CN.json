@@ -2,6 +2,7 @@
   "_name": "简体中文",
   "burn.confirmStop": "确认终止",
   "burn.continue": "继续刻录",
+  "burn.errorCodes": "错误码说明",
   "burn.estimate": "预计约 {n} 分钟。写入后无法恢复，中途终止这张光盘也会作废。",
   "burn.estimateRw": "预计约 {n} 分钟。这是可擦写光盘，刻坏了或中途终止，擦掉重刻即可。",
   "burn.fastest": " (最高)",

@@ -2,6 +2,7 @@
   "_name": "English",
   "burn.confirmStop": "Stop burning",
   "burn.continue": "Keep burning",
+  "burn.errorCodes": "Error code reference",
   "burn.estimate": "About {n} min. Writing cannot be undone, and stopping midway ruins the disc.",
   "burn.estimateRw": "About {n} min. This is a rewritable disc: a bad or stopped burn is fixed by erasing it and burning again.",
   "burn.fastest": " (fastest)",
