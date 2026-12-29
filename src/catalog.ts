@@ -7,11 +7,14 @@ export const REPOSITORY_URL = `https://github.com/${REPOSITORY}`
 const RATING_TEMPLATE = 'rating.yml'
 const TEMPLATE = 'calibration.yml'
 const BUG_TEMPLATE = '1-bug.yml'
-const PUBLISHED_URL = `https://raw.githubusercontent.com/${REPOSITORY}/catalog`
+/** Where the workflow publishes the library: GitHub itself, then jsDelivr for where GitHub's raw
+ *  host does not answer, as in mainland China. jsDelivr keeps a branch for up to about 12 hours,
+ *  so a calibration just added may show there later. */
+const PUBLISHED = [`https://raw.githubusercontent.com/${REPOSITORY}/catalog`, `https://cdn.jsdelivr.net/gh/${REPOSITORY}@catalog`]
 /** What a search reads: printed fields and ratings, without the geometry. */
-const INDEX_URL = `${PUBLISHED_URL}/index.json`
+const INDEX_PATH = 'index.json'
 /** One folder per calibration; the geometry inside is fetched only to use that one. */
-const LIBRARY_URL = `${PUBLISHED_URL}/library`
+const libraryPath = (id: string) => `library/${encodeURIComponent(id)}/data.json`
 const TIMEOUT_MS = 8000
 /** Long enough to answer every keystroke locally, short enough that a new calibration shows up. */
 const INDEX_TTL_MS = 10 * 60 * 1000
@@ -40,12 +43,31 @@ export interface CatalogEntry extends PresetLook {
   createdAt: string
 }
 
-async function get<T>(url: string): Promise<T> {
+async function getFrom<T>(url: string): Promise<T> {
   // Older WebKit has no AbortSignal.timeout; the fetch then simply runs without the deadline.
   const signal = typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(TIMEOUT_MS) : undefined
   const r = await fetch(url, { signal })
   if (!r.ok) throw new Error(`HTTP ${r.status}`)
   return r.json() as Promise<T>
+}
+
+/** The mirror that answered last, tried first next time. */
+let preferred = 0
+
+/** `path` of the published library, from the mirror that answered last, then the other. */
+async function get<T>(path: string): Promise<T> {
+  let last: unknown
+  for (let k = 0; k < PUBLISHED.length; k++) {
+    const i = (preferred + k) % PUBLISHED.length
+    try {
+      const got = await getFrom<T>(`${PUBLISHED[i]}/${path}`)
+      preferred = i
+      return got
+    } catch (e) {
+      last = e
+    }
+  }
+  throw last
 }
 
 let index: { at: number; entries: CatalogEntry[] } | null = null
@@ -59,7 +81,7 @@ export function cachedIndex(): CatalogEntry[] {
 /** Fetched once per session, refreshed when stale; a failed refresh keeps the copy already held. */
 export function fetchIndex(): Promise<CatalogEntry[]> {
   if (index && Date.now() - index.at < INDEX_TTL_MS) return Promise.resolve(index.entries)
-  pulling ??= get<CatalogEntry[]>(INDEX_URL)
+  pulling ??= get<CatalogEntry[]>(INDEX_PATH)
     .then((entries) => (index = { at: Date.now(), entries }).entries)
     .finally(() => (pulling = null))
   return pulling
@@ -71,7 +93,7 @@ const presets = new Map<string, Promise<DiscGeometryPreset>>()
 export function fetchPreset(id: string): Promise<DiscGeometryPreset> {
   const held = presets.get(id)
   if (held) return held
-  const pull = get<DiscGeometryPreset>(`${LIBRARY_URL}/${encodeURIComponent(id)}/data.json`).catch((e) => {
+  const pull = get<DiscGeometryPreset>(libraryPath(id)).catch((e) => {
     presets.delete(id)
     throw e
   })
