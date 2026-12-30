@@ -155,7 +155,9 @@ export async function takeFrames(v: OpenVideo, clip: VideoClip, going: (done: nu
   canvas.height = Math.max(1, Math.round(h * k))
   const g = canvas.getContext('2d')!
   g.imageSmoothingQuality = 'high'
-  park(v.el)
+  v.el.pause()
+  // One still on its way would be taken for the first.
+  if (v.el.seeking) await heard(v.el, 'seeked', SEEK_WAIT_MS)
   const out: VideoFrame[] = []
   for (let i = 0; i < n; i++) {
     // The middle of each frame's share, so the last one stops short of the end, where some files have nothing.

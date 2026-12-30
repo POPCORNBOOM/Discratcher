@@ -167,7 +167,7 @@
     </Transition>
 
     <AddImagesDialog v-if="imagesAsk" :count="imagesAsk.count" @close="imagesAsk.answer(null)" @pick="imagesAsk.answer" />
-    <AddVideoDialog v-if="videoAsk" :key="videoAsk.path" :path="videoAsk.path" :was="videoAsk.was" @close="videoAsk = null" @add="takeVideo" @other="otherVideo" />
+    <AddVideoDialog v-if="videoAsk" :key="videoAsk.path" :path="videoAsk.path" :was="videoAsk.was" :take="takeVideo" @close="videoAsk = null" @other="otherVideo" />
     <DepthModelDialog v-if="depthFor" @close="depthFor = ''" @install="installForDepth" />
     <RenderDialog v-if="renderOpen" :preview="renderPreview" :tilt-deg="sweep ?? DEFAULT_SWEEP_DEG" :busy="renderBusy" :waiting="solvingText" @close="renderOpen = false" @save="saveRender" />
     <NewDesignDialog v-if="wizardOpen" :create="startDesign" :loading="loading" :pick="wizardPick" @close="wizardOpen = false; wizardPick = undefined" />
@@ -871,41 +871,26 @@ async function otherVideo() {
   const path = await pickVideo()
   if (path && videoAsk.value) videoAsk.value = { ...videoAsk.value, path }
 }
-/** Take the frames, on the page every long job runs on, then add them where the user was, or give them to the item they are for. */
-function takeVideo(video: OpenVideo, clip: VideoClip) {
+/** Takes the frames, then adds them where the user was, or gives them to the item they are for. */
+async function takeVideo(video: OpenVideo, clip: VideoClip, going: (done: number) => void) {
   const { path, id } = videoAsk.value!
-  videoAsk.value = null
   const into = position.value.id
-  p.open({
-    title: () => t(id ? 'video.repick' : 'video.title'),
-    note: video.name,
-    writes: false,
-    steps: [{
-      label: () => t('video.taking'),
-      estimate: () => clip.frames * 0.25,
-      run: async (ctx) => {
-        const frames = await takeFrames(video, clip, (done, of) => {
-          if (p.stopping) throw CANCELLED
-          ctx.report((100 * done) / of)
-        })
-        const read = await readPictures(frames.map((f) => f.path))
-        const made: VideoMade = { kind: 'video', path, startS: clip.startS, endS: clip.endS }
-        const img = scenePictures.value.find((i) => i.id === id)
-        if (img) {
-          // Placed and toned as it is.
-          pushHistory()
-          const [lead] = frameRows(img)
-          setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
-          img.made = made
-          return
-        }
-        const q = scene.value.positions.find((x) => x.id === into && !x.spin) ?? position.value
-        addAnimation(q, video.name, frames, read[0], made)
-      },
-    }],
-    cleanup: async () => video.close(),
-    onDone: () => p.close(),
-  })
+  const frames = await takeFrames(video, clip, going)
+  const read = await readPictures(frames.map((f) => f.path))
+  // Given up meanwhile, nothing is added.
+  going(frames.length)
+  videoAsk.value = null
+  const made: VideoMade = { kind: 'video', path, startS: clip.startS, endS: clip.endS }
+  const img = scenePictures.value.find((i) => i.id === id)
+  if (img) {
+    // Placed and toned as it is.
+    pushHistory()
+    const [lead] = frameRows(img)
+    setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
+    img.made = made
+    return
+  }
+  addAnimation(scene.value.positions.find((x) => x.id === into && !x.spin) ?? position.value, video.name, frames, read[0], made)
 }
 
 // ---- Depth: a still picture that turns as the disc tilts ----

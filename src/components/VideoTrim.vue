@@ -39,13 +39,13 @@
 // The part of a video to take, picked on a strip of its pictures: each end is dragged, or all of
 // it at once. The video plays that part over and over, and shows the moment an end is dragged to.
 import { mdiPause, mdiPlay } from '@mdi/js'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { MIN_CLIP_S, park, seek, type OpenVideo } from '../holo/video'
 import { t } from '../i18n'
 import UiButton from './UiButton.vue'
 
-/** `clip` is changed itself. */
-const props = defineProps<{ video: OpenVideo; clip: { startS: number; endS: number } }>()
+/** `clip` is changed itself. While `still`, the video is someone else's to move. */
+const props = defineProps<{ video: OpenVideo; clip: { startS: number; endS: number }; still?: boolean }>()
 const start = computed({ get: () => props.clip.startS, set: (s) => (props.clip.startS = s) })
 const end = computed({ get: () => props.clip.endS, set: (s) => (props.clip.endS = s) })
 
@@ -131,7 +131,7 @@ async function look(s: number) {
   seeking = true
   el.pause()
   try {
-    for (let shown = -1; !gone && wanted !== null && shown !== wanted; ) {
+    for (let shown = -1; !gone && !props.still && wanted !== null && shown !== wanted; ) {
       shown = wanted
       // At the very end some files have nothing.
       await seek(el, Math.max(0, Math.min(shown, props.video.durationS - 0.01)))
@@ -150,7 +150,7 @@ function settle() {
   if (!seeking) run()
 }
 function run() {
-  if (gone || !playing.value) return
+  if (gone || props.still || !playing.value) return
   el.currentTime = now.value = start.value
   // Taken hold of again before it began is no refusal.
   el.play().catch((e) => {
@@ -167,9 +167,18 @@ function toggle() {
     el.pause()
   }
 }
+watch(() => props.still, (still) => {
+  if (still) return el.pause()
+  if (playing.value) wanted = null
+  if (!seeking) run()
+}, { flush: 'sync' })
 let frame = 0
 function tick() {
   frame = requestAnimationFrame(tick)
+  if (props.still) {
+    now.value = Math.min(end.value, Math.max(start.value, el.currentTime))
+    return
+  }
   if (wanted !== null || seeking || !playing.value || el.seeking) return
   if (el.ended || el.currentTime >= end.value || el.currentTime < start.value - 0.1) run()
   else now.value = Math.max(start.value, el.currentTime)
