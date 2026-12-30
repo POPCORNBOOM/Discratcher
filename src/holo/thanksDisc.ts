@@ -1,25 +1,27 @@
 // The contributor disc: a present for whoever has shared a calibration. Their name and a line of
 // thanks lie over a lotus pond at the top and the bottom, where a lamp from the right lets depth
-// show; a wreath rings the hub, and everyone else who has shared one runs round the sides.
+// show; a wreath rings the hub, and others who have shared one, as many as can be read, run round
+// the sides. All the words are texts like any other, to be changed in the designer.
 // Everything left to chance is drawn from the contributor's name, so their disc is their own and
 // comes out the same every time.
 import { Euler, Quaternion, Vector3 } from 'three'
 import { call } from '../api'
 import { DEFAULT_DISTANCE_MM, LAMP_HELD_MM, type Vec3 } from './constants'
-import { defaultMotion } from './motion'
-import { DEFAULT_PARALLAX, defaultInkStyle, emptyScene, makeObjectId, round1, type HoloImage, type HoloScene, type HoloSceneObject } from './scene'
+import { MAX_TEXT_LENGTH, newText, textWide, type DiscText, type TextPlace } from './discText'
+import { defaultModelMotion } from './motion'
+import { defaultInkStyle, emptyScene, makeObjectId, round1, type HoloImage, type HoloScene, type HoloSceneObject } from './scene'
 
 export interface ThanksDiscInput {
   /** The contributor, as their GitHub account. */
   login: string
   /** Everyone else who has shared a calibration. */
   others: string[]
-  /** The data band, mm. */
-  innerMm: number
+  /** The data band's outer edge, mm. */
   outerMm: number
   /** The line under the pond at the bottom, in the user's language. */
   thanks: string
-  /** What the models are called in the design. */
+  /** What the wreath and the models are called in the design. */
+  wreathName: string
   lotusName: string
   leafName: string
 }
@@ -43,7 +45,6 @@ const FLOWER_LEAN_DEG: [number, number] = [25, 40]
 const FLOWER_STRAY_DEG = 40
 const LEAF_LEAN_DEG: [number, number] = [15, 35]
 const LEAF_STRAY_DEG = 60
-const GREAT_PARALLAX = 4
 /** The mock-up's pixels per mm, in which the wreath's leaf shape was drawn. */
 const LEAF_UNIT = 5.16
 
@@ -88,74 +89,30 @@ function sheet(outerMm: number) {
 }
 type Sheet = ReturnType<typeof sheet>
 
-/**
- * `text` along the circle of radius `rMm`, centred on `centreDeg`. Tops out reads clockwise, as at
- * the top; tops in reads anticlockwise, the right way up at the bottom. `fill`, in degrees, spreads
- * the letters to span that much, shrinking them first if they would not fit.
- */
-function arcText(s: Sheet, text: string, rMm: number, centreDeg: number, opts: { sizeMm: number; weight?: number; family?: string; spacingMm?: number; topsIn?: boolean; fillDeg?: number }) {
-  const { g, px, at } = s
-  let size = opts.sizeMm * px
-  const font = () => `${opts.weight ?? 400} ${size}px ${opts.family ?? 'system-ui, sans-serif'}`
-  g.font = font()
-  const chars = [...text]
-  let widths = chars.map((c) => g.measureText(c).width)
-  const rPx = rMm * px
-  let spacing = (opts.spacingMm ?? 0) * px
-  const natural = () => widths.reduce((a, b) => a + b, 0) + spacing * Math.max(0, chars.length - 1)
-  if (opts.fillDeg) {
-    const room = rad(opts.fillDeg) * rPx
-    if (natural() > room) {
-      size *= room / natural()
-      g.font = font()
-      widths = chars.map((c) => g.measureText(c).width)
-      spacing = 0
-    }
-    spacing = chars.length > 1 ? (room - widths.reduce((a, b) => a + b, 0)) / (chars.length - 1) : 0
-  }
-  const span = natural() / rPx
-  const way = opts.topsIn ? -1 : 1
-  let travelled = 0
-  g.textAlign = 'center'
-  g.textBaseline = 'middle'
-  chars.forEach((c, i) => {
-    const mid = travelled + widths[i] / 2
-    const deg = centreDeg + (way * ((mid / rPx - span / 2) * 180)) / Math.PI
-    const [x, y] = at(rMm, deg)
-    g.save()
-    g.translate(x, y)
-    g.rotate(rad(opts.topsIn ? deg + 180 : deg))
-    g.fillText(c, 0, 0)
-    g.restore()
-    travelled += widths[i] + spacing
-  })
-}
+/** A run of names round a side: along the circle of radius `r`, mm, `spanDeg` of it about `deg`. */
+interface Run { r: number; deg: number; spanDeg: number }
+const NAME_MM = 3
+const BETWEEN = '  ✦  '
+const nameText = (names: string[]): DiscText => ({ text: names.join(BETWEEN), font: 'mono', outline: 0 })
 
-/** Everyone else round the sides, on rings left and right of the ponds, spread to fill each arc. */
-function nameRings(s: Sheet, names: string[], outerMm: number) {
-  const radii = [outerMm - 1.9, outerMm - 6.4, outerMm - 11.4, outerMm - 16.4]
-  const gap = POND_HALF_DEG + 3
-  const arcs = radii.flatMap((r) => [
-    { r, from: gap, to: 180 - gap },
-    { r, from: 180 + gap, to: 360 - gap },
-  ])
-  // Shared out by length, so that each arc holds about as much as it has room for.
-  const room = arcs.map((a) => (a.to - a.from) * a.r)
-  const total = room.reduce((a, b) => a + b, 0)
-  const need = names.reduce((a, n) => a + n.length + 3, 0)
-  const lines: string[][] = arcs.map(() => [])
-  let arc = 0
-  let used = 0
-  let limit = (room[0] / total) * need
-  for (const n of names) {
-    while (used > limit && arc < arcs.length - 1) limit += (room[++arc] / total) * need
-    lines[arc].push(n)
-    used += n.length + 3
+/**
+ * Of `names`, in their order, as many as the sides have room for, on rings left and right of the
+ * ponds: each to the emptiest ring that still takes it.
+ */
+function nameRuns(names: string[], outerMm: number): (Run & { text: DiscText })[] {
+  const spanDeg = 180 - 2 * (POND_HALF_DEG + 3)
+  const runs = [2.4, 7.1, 11.8, 16.5].flatMap((in_) => [90, 270].map((deg) => ({ r: outerMm - in_, deg, spanDeg, names: [] as string[], full: 0 })))
+  for (const name of names) {
+    for (const run of [...runs].sort((a, b) => a.full - b.full)) {
+      const text = nameText([...run.names, name])
+      const full = (textWide(text) * NAME_MM) / (rad(run.spanDeg) * run.r)
+      if (full > 1 || [...text.text].length > MAX_TEXT_LENGTH) continue
+      run.names.push(name)
+      run.full = full
+      break
+    }
   }
-  arcs.forEach((a, i) => {
-    if (!lines[i].length) return
-    arcText(s, lines[i].join('  ✦  '), a.r, (a.from + a.to) / 2, { sizeMm: 1.85, family: 'ui-monospace, Menlo, Consolas, monospace', fillDeg: (a.to - a.from) * 0.98 })
-  })
+  return runs.filter((run) => run.names.length).map((run) => ({ ...run, text: nameText(run.names) }))
 }
 
 /** Discratcher's D (components/BrandMark.vue): a bar and half a disc, in a 466 by 600 box. */
@@ -165,31 +122,27 @@ const MARK_DISC = 'M160 14A14 14 0 0 1 174 0.33A300 300 0 0 1 174 599.67A14 14 0
 const SIGN_MM = 27.3
 const SIGN_DEG = 180
 
-/** The D and the app's name, small, along the circle inside the wreath, right side up at the bottom. */
-function signature(s: Sheet) {
+/** The D at the head of the app's name, small, along the circle inside the wreath, right side up at the bottom; and where the name goes. */
+function signature(s: Sheet, name: DiscText): TextPlace {
   const { g, px, at } = s
-  const height = 1.9 * px
-  g.font = `600 ${height}px system-ui, sans-serif`
-  const name = 'Discratcher'
-  const markW = (height * 466) / 600
-  const gap = height * 0.35
-  const rPx = SIGN_MM * px
-  const nameW = g.measureText(name).width
-  const total = markW + gap + nameW
+  const sizeMm = 1.9
+  const markMm = (sizeMm * 466) / 600
+  const gapMm = sizeMm * 0.2
+  const nameMm = textWide(name) * sizeMm
+  const onDeg = (mm: number) => ((mm / SIGN_MM) * 180) / Math.PI
   // Anticlockwise from the start, the right way up at the bottom: the D first, on the left.
-  const start = SIGN_DEG + ((total / 2 / rPx) * 180) / Math.PI
-  const markDeg = start - ((markW / 2 / rPx) * 180) / Math.PI
+  const start = SIGN_DEG + onDeg((markMm + gapMm + nameMm) / 2)
+  const markDeg = start - onDeg(markMm / 2)
   const [x, y] = at(SIGN_MM, markDeg)
   g.save()
   g.translate(x, y)
   g.rotate(rad(markDeg + 180))
-  g.scale(height / 600, height / 600)
+  g.scale((sizeMm * px) / 600, (sizeMm * px) / 600)
   g.translate(-233, -300)
   g.fill(new Path2D(MARK_BAR))
   g.fill(new Path2D(MARK_DISC))
   g.restore()
-  const textDeg = start - (((markW + gap + nameW / 2) / rPx) * 180) / Math.PI
-  arcText(s, name, SIGN_MM, textDeg, { sizeMm: 1.9, weight: 600, topsIn: true })
+  return { sizeMm, radiusMm: SIGN_MM, deg: start - onDeg(markMm + gapMm + nameMm / 2), inward: true }
 }
 
 /** The wreath round the hub: two branches meeting at top and bottom, every node with both its leaves, side shoots, tendrils and berries. */
@@ -287,10 +240,7 @@ function lying(path: string, name: string, rMm: number, deg: number, size: numbe
     rotationDeg: rotationDeg.map(round1) as Vec3,
     scaleMm: [round1(size), round1(size), round1(size)],
     style: defaultInkStyle(),
-    motion: defaultMotion(),
-    mode: 'real',
-    parallax: DEFAULT_PARALLAX,
-    tiltDeg: 0,
+    motion: defaultModelMotion(),
   }
 }
 
@@ -331,7 +281,7 @@ function ponds(rnd: Rng, input: ThanksDiscInput, lotus: string, leaf: string): H
     const rf = inner + rnd.between(0.5, 1.5)
     const af = base + rnd.between(-6, 6)
     const [fx, fy] = [rf * Math.sin(rad(af)), rf * Math.cos(rad(af))]
-    flowers.push({ ...lying(lotus, input.lotusName, rf, af, great, 0, leaning(rnd.between(...GREAT_LEAN_DEG), spin(), base)), parallax: GREAT_PARALLAX })
+    flowers.push(lying(lotus, input.lotusName, rf, af, great, 0, leaning(rnd.between(...GREAT_LEAN_DEG), spin(), base)))
 
     // Leaves bed down beneath it, towards the hub and to its sides: the big one under it.
     const taken: [number, number, number][] = []
@@ -366,24 +316,33 @@ function ponds(rnd: Rng, input: ThanksDiscInput, lotus: string, leaf: string): H
   return [...flowers, ...leaves]
 }
 
-/** The contributor disc as a new design: under a lamp to the right, one view group holding the picture of names over the ponds. */
+/** The contributor disc as a new design: under a lamp to the right, one view group holding the words and the wreath over the ponds. */
 export async function thanksScene(input: ThanksDiscInput): Promise<HoloScene> {
   const stream = (part: string) => seeded(`${input.login}/${part}`)
   const s = sheet(input.outerMm)
   const pondMid = input.outerMm - POND_DEPTH_MM / 2
-  nameRings(s, stream('names').shuffle([...input.others]), input.outerMm)
   wreath(s, stream('wreath'))
-  signature(s)
-  // Over the ponds, centred across the band: the name at the top, the thanks at the bottom.
-  arcText(s, input.login, pondMid, 0, { sizeMm: 5.6, weight: 800, spacingMm: 0.2 })
-  arcText(s, input.thanks, pondMid, 180, { sizeMm: 4.8, weight: 700, spacingMm: 1.1, topsIn: true })
+  const across = 2 * input.outerMm
+  const sign: DiscText = { text: 'Discratcher', font: 'sans', outline: 0 }
+  const signed = signature(s, sign)
+  /** Over a pond, centred across the band, and no wider than the pond. */
+  const overPond = (text: string, sizeMm: number, deg: number) => {
+    const t: DiscText = { text, font: 'sans', outline: 0.1 }
+    return newText(t, { sizeMm: Math.min(sizeMm, (rad(2 * POND_HALF_DEG) * pondMid) / textWide(t)), radiusMm: pondMid, deg, inward: deg === 180 }, across)
+  }
+  const words = await Promise.all([
+    overPond(input.login, 5.6, 0),
+    overPond(input.thanks, 4.8, 180),
+    ...nameRuns(stream('names').shuffle([...input.others]), input.outerMm).map((run) => newText(run.text, { sizeMm: NAME_MM, radiusMm: run.r, deg: run.deg, inward: false }, across)),
+    newText(sign, signed, across),
+  ])
   const kit = await call<{ picture: string; lotus: string; leaf: string }>('thanks_kit', { png: s.canvas.toDataURL('image/png') })
   const picture: HoloImage = {
     kind: 'picture',
     colour: false,
     id: crypto.randomUUID(),
     path: kit.picture,
-    name: input.thanks,
+    name: input.wreathName,
     width: PICTURE_PX,
     height: PICTURE_PX,
     x: 0,
@@ -408,6 +367,6 @@ export async function thanksScene(input: ThanksDiscInput): Promise<HoloScene> {
   // The least neutral colour: the models keep all the colour they can.
   scene.positions[0].neutral = 0
   // The words on top, so they lie over the ponds.
-  scene.positions[0].items = [picture, ...ponds(stream('pond'), input, kit.lotus, kit.leaf)]
+  scene.positions[0].items = [...words, picture, ...ponds(stream('pond'), input, kit.lotus, kit.leaf)]
   return scene
 }

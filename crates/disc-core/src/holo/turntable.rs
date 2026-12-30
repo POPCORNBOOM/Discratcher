@@ -21,21 +21,18 @@ use crate::say;
 use crate::words::internal;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Solved eye positions across the sweep (real parallax mode).
-pub const VIEWS: usize = 24;
-/// Solved disc-tilt poses across the sweep (transform animation mode).
-pub const TRANSFORM_VIEWS: usize = 40;
+/// The tilts a moving view group is solved at, evenly across its sweep: its views.
+pub const VIEWS: usize = 40;
 /// The widest tilt either way allowed, degrees.
 pub const MAX_TILT_DEG: f64 = 30.0;
 /// Tilt either way used when the position does not choose one, degrees.
-pub const DEFAULT_TRANSFORM_TILT_DEG: f64 = 3.5;
-/// Fixed target exposure for transform animation (Winner A).
-pub const TRANSFORM_EXPOSURE: f64 = 0.6;
-/// Half the width of the head's sweep, mm.
-pub const HEAD_HALF_SPAN_MM: f64 = 40.0;
+pub const DEFAULT_TILT_DEG: f64 = 3.5;
+/// How bright a moving thing's white is asked to be: what every view can reach.
+const MOVING_EXPOSURE: f64 = 0.6;
 /// Half of standard adult interpupillary distance (64 mm, Dodgson 2004), mm.
 pub(crate) const EYE_HALF_MM: f64 = 32.0;
 /// Symmetric tilt spread (degrees) for the robust colour-cell pose set.
@@ -74,8 +71,6 @@ const COLOUR_GN_QP_TOL2: f64 = 1e-10;
 pub const DEFAULT_PICTURE_EXPOSURE: f64 = 1.0;
 /// The lamp, in the viewer's frame: right, up, towards the viewer.
 pub const LAMP_MM: [f64; 3] = [150.0, 0.0, 400.0];
-/// Heads outside the window that are asked for evenness only, mm.
-const WIDE_MM: [f64; 4] = [60.0, 85.0, 120.0, 170.0];
 /// A cell is an object's when some view asks for this much light of it.
 const LIT: f32 = 0.004;
 /// Depth kept either side of an object's own, mm.
@@ -89,19 +84,18 @@ type V3 = [f64; 3];
 #[serde(rename_all = "camelCase", default)]
 pub struct Options {
     pub distance_mm: f64,
-    pub chroma_weight: f64,
-    pub exposure: f64,
     pub grid: usize,
     /// Every `stride`th cell of `grid` each way, for a quick look first: a grid `stride` times as
     /// coarse, whose colour cells are those of the full grid, so finer looks reuse them.
     pub stride: usize,
-    /// Weight of keeping a subject even from outside the window, against the window itself.
-    pub wide: f64,
+    /// The darkest a picture is carved (`carver::Tone::from_duty`), for where one shows under what
+    /// moves.
+    pub max_dark_duty_cycle: f64,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { distance_mm: design::DEFAULT_DISTANCE_MM, chroma_weight: 1.0, exposure: 0.6, grid: 512, stride: 1, wide: 0.3 }
+        Options { distance_mm: design::DEFAULT_DISTANCE_MM, grid: 512, stride: 1, max_dark_duty_cycle: 1.0 }
     }
 }
 
@@ -125,65 +119,37 @@ pub fn tilted_eye_and_lamp(opts: &Options, lamp_mm: V3, tilt: f64, angle: f64) -
     (turn(roll([0.0, 0.0, opts.distance_mm]), angle), turn(roll(model3d::scene_to_disc(lamp_mm)), angle))
 }
 
-/// Number of solver views for a position's calculation mode.
-pub fn views_for_mode(mode: model3d::Mode) -> usize {
-    match mode {
-        model3d::Mode::Real => VIEWS,
-        model3d::Mode::Transform => TRANSFORM_VIEWS,
-    }
-}
-
-/// The disc's tilt, degrees, at animation parameter `t` in `[0, 1]`: from `-tilt_deg` to `+tilt_deg`.
-pub fn transform_tilt_at(tilt_deg: f64, t: f64) -> f64 {
+/// The disc's tilt, degrees, at `t` in `[0, 1]` of a sweep `tilt_deg` either way.
+pub fn tilt_at(tilt_deg: f64, t: f64) -> f64 {
     tilt_deg * (2.0 * t - 1.0)
 }
 
-/// Eye and lamp in the disc frame for a transform-mode position at animation parameter `t`.
-pub fn transform_pose(opts: &Options, lamp_mm: V3, tilt_deg: f64, t: f64, angle: f64) -> (V3, V3) {
-    tilted_eye_and_lamp(opts, lamp_mm, transform_tilt_at(tilt_deg, t).to_radians(), angle)
+/// Eye and lamp in the disc frame at `t` in `[0, 1]` of the sweep.
+pub fn pose_at(opts: &Options, lamp_mm: V3, tilt_deg: f64, t: f64, angle: f64) -> (V3, V3) {
+    tilted_eye_and_lamp(opts, lamp_mm, tilt_at(tilt_deg, t).to_radians(), angle)
 }
 
-fn transform_poses(opts: &Options, lamp_mm: V3, tilt_deg: f64, angle: f64) -> Vec<(V3, V3)> {
-    let denom = (TRANSFORM_VIEWS - 1).max(1) as f64;
-    (0..TRANSFORM_VIEWS).map(|i| transform_pose(opts, lamp_mm, tilt_deg, i as f64 / denom, angle)).collect()
+/// Where in the sweep view `v` is, 0 to 1.
+fn time_of(v: usize) -> f64 {
+    v as f64 / (VIEWS - 1) as f64
 }
 
-/// A model's tilt either way in transform mode, degrees: its own, or the default.
-pub fn tilt_of(o: &SceneObject) -> f64 {
-    tilt_or_default(o.tilt_deg)
+fn poses_across(opts: &Options, lamp_mm: V3, tilt_deg: f64, angle: f64) -> Vec<(V3, V3)> {
+    (0..VIEWS).map(|v| pose_at(opts, lamp_mm, tilt_deg, time_of(v), angle)).collect()
 }
 
-/// A tilt either way as an item asks for it, degrees: its own when set, else the default.
-fn tilt_or_default(deg: f64) -> f64 {
-    if deg > 0.0 {
-        deg.min(MAX_TILT_DEG)
+/// How far a position's disc tilts either way for what moves on it, degrees: its own, or the default.
+pub fn tilt_of(pos: &Position) -> f64 {
+    if pos.tilt_deg > 0.0 {
+        pos.tilt_deg.min(MAX_TILT_DEG)
     } else {
-        DEFAULT_TRANSFORM_TILT_DEG
-    }
-}
-
-/// How hard a mode holds views white when the position does not say: real parallax as the
-/// scene's options ask, transform animation not at all.
-pub fn default_neutral(mode: model3d::Mode, opts: &Options) -> f64 {
-    match mode {
-        model3d::Mode::Real => opts.chroma_weight,
-        model3d::Mode::Transform => 0.0,
-    }
-}
-
-/// The options a position's models of `mode` are solved with: its own neutral colour, and for
-/// transform animation no evenness outside the sweep and a fixed exposure.
-fn position_options(pos: &Position, mode: model3d::Mode, opts: &Options) -> Options {
-    let chroma_weight = pos.neutral.unwrap_or_else(|| default_neutral(mode, opts)).max(0.0);
-    match mode {
-        model3d::Mode::Real => Options { chroma_weight, ..opts.clone() },
-        model3d::Mode::Transform => Options { chroma_weight, wide: 0.0, exposure: TRANSFORM_EXPOSURE, ..opts.clone() },
+        DEFAULT_TILT_DEG
     }
 }
 
 /// Pick the codebook option (or plain data last) with the lowest peak rendered luminance over
 /// `poses` across `crop`'s kept region on the written ring.
-fn transform_background(crop: &flat::PositionCrop<'_>, poses: &[(V3, V3)], resp: &Responses, preset: &DiscGeometryPreset) -> (usize, f64) {
+fn darkest_background(crop: &flat::PositionCrop<'_>, poses: &[(V3, V3)], resp: &Responses, preset: &DiscGeometryPreset) -> (usize, f64) {
     let k = resp.options;
     let plain = k - 1;
     let luma = |p: [f32; 3]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
@@ -257,7 +223,7 @@ fn place_normalized_with(norm: &Mesh, obj: &SceneObject, transform: Option<&[f64
 }
 
 /// An object's mesh in the disc frame, with an optional scene-space transform `T` applied about
-/// the object's position before thickness easing (`settle`).
+/// the disc's surface below or above the object before thickness easing (`settle`).
 pub fn place_with(mesh: &Mesh, obj: &SceneObject, transform: Option<&[f64; 16]>, angle: f64, thickness_mm: f64) -> Result<Mesh, String> {
     let norm = model3d::normalize_mesh(mesh)?;
     Ok(place_normalized_with(&norm, obj, transform, angle, thickness_mm))
@@ -304,51 +270,7 @@ pub(crate) fn positions(scene: &Scene) -> Vec<Position> {
     if !scene.positions.is_empty() {
         return scene.positions.clone();
     }
-    vec![Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, lamp_mm: None, distance_mm: None, items: vec![] }]
-}
-
-/// The parameter that sets a model's sweep: its parallax boost, or its tilt.
-fn shape_of(o: &SceneObject) -> f64 {
-    match o.mode {
-        model3d::Mode::Real => o.parallax,
-        model3d::Mode::Transform => tilt_of(o),
-    }
-}
-
-/// A position's visible models that are solved together: one mode, one parallax or tilt. Within
-/// it the list order decides, view by view, which is in front.
-struct Group<'a> {
-    at: usize,
-    mode: model3d::Mode,
-    shape: f64,
-    /// Top first.
-    objects: Vec<&'a SceneObject>,
-    /// Its top member's place in the position's list.
-    rank: usize,
-}
-
-fn groups(positions: &[Position]) -> Vec<Group<'_>> {
-    let mut out: Vec<Group> = vec![];
-    for at in 0..positions.len() {
-        for (rank, it) in positions[at].items.iter().enumerate() {
-            let model3d::Item::Model(o) = it else { continue };
-            if !o.visible || positions[at].spin {
-                continue;
-            }
-            let shape = shape_of(o);
-            match out.iter_mut().find(|g| g.at == at && g.mode == o.mode && g.shape == shape) {
-                Some(g) => g.objects.push(o),
-                None => out.push(Group { at, mode: o.mode, shape, objects: vec![o], rank }),
-            }
-        }
-    }
-    out
-}
-
-/// One position's share of the disc: the cells it lights in any view, and their weights.
-pub struct Patch {
-    cells: Vec<u32>,
-    weights: Vec<f32>,
+    vec![Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] }]
 }
 
 #[derive(Clone)]
@@ -358,94 +280,240 @@ pub struct Solution {
     pub flat: Arc<flat::FlatOwners>,
 }
 
-/// What each view of `objects` (top first) should show: in `mode`, with `shape` its parallax boost.
-#[allow(clippy::too_many_arguments)]
-fn position_targets(pos: &Position, mode: model3d::Mode, shape: f64, objects: &[&SceneObject], lamp_mm: V3, opts: &Options, preset: &DiscGeometryPreset) -> Result<Vec<Vec<f32>>, String> {
-    position_targets_n(pos, mode, shape, objects, lamp_mm, opts, preset, views_for_mode(mode))
+/// Where cell `c` of `opts.grid` stands on the disc, as a share of its diameter from the centre:
+/// where its first cell of the full grid does.
+fn cell_at(c: usize, opts: &Options) -> (f64, f64) {
+    let (n, stride) = (opts.grid, opts.stride);
+    let fine = (n * stride) as f64;
+    (((c % n * stride) as f64 + 0.5) / fine - 0.5, ((c / n * stride) as f64 + 0.5) / fine - 0.5)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn position_targets_n(pos: &Position, mode: model3d::Mode, shape: f64, objects: &[&SceneObject], lamp_mm: V3, opts: &Options, preset: &DiscGeometryPreset, views: usize) -> Result<Vec<Vec<f32>>, String> {
-    let angle = pos.phi_deg.to_radians();
-    let n = opts.grid;
-    let denom = (views - 1).max(1) as f64;
-    // Load and normalize each mesh once, even in transform mode where placement varies per view.
-    let normalized: Vec<Mesh> = objects
-        .iter()
-        .map(|o| model3d::normalize_mesh(&*model3d::load_mesh_or_builtin(&o.path)?))
-        .collect::<Result<Vec<_>, String>>()?;
-    // Higher in the list draws over lower in every view; depth decides only between equals.
-    let ranks: Vec<u32> = (0..objects.len()).map(|i| (objects.len() - i) as u32).collect();
-    match mode {
-        model3d::Mode::Real => {
-            let mesh: Vec<(Mesh, ink::Style)> = objects
-                .iter()
-                .zip(&normalized)
-                .map(|(o, norm)| (place_normalized_with(norm, o, None, angle, THICKNESS_MM), o.style))
-                .collect();
-            let drawn: Vec<V3> = (0..views)
-                .map(|i| eye_and_lamp(opts, lamp_mm, shape * HEAD_HALF_SPAN_MM * (2.0 * i as f64 / denom - 1.0), angle).0)
-                .collect();
-            Ok(drawn
-                .par_iter()
-                .map(|e| ink::draw(&mesh, &ranks, *e, angle, n, preset.inner_radius_mm, preset.outer_radius_mm))
-                .collect())
-        }
-        model3d::Mode::Transform => Ok((0..views)
-            .into_par_iter()
-            .map(|i| {
-                let t = i as f64 / denom;
-                let mesh: Vec<(Mesh, ink::Style)> = objects
+/// Everything a position shows that the tilt moves: its models that stand together in the list,
+/// drawn as one, and its animations.
+enum Moving<'a> {
+    /// Top first, each with its mesh.
+    Models(Vec<(&'a SceneObject, Mesh)>),
+    /// What each frame shows of the solve grid.
+    Animation(Vec<Vec<[f32; 2]>>),
+}
+
+impl Moving<'_> {
+    /// The light of each cell in view `v`, and how much of it is covered.
+    fn view(&self, v: usize, pos: &Position, opts: &Options, preset: &DiscGeometryPreset) -> Cow<'_, [[f32; 2]]> {
+        match self {
+            Moving::Models(models) => {
+                let (t, angle) = (time_of(v), pos.phi_deg.to_radians());
+                let placed: Vec<(Mesh, ink::Style)> = models
                     .iter()
-                    .zip(&normalized)
-                    .map(|(o, norm)| {
-                        let m = o.motion.sample(t);
-                        (place_normalized_with(norm, o, Some(&m), angle, THICKNESS_MM), o.style)
-                    })
+                    .map(|(o, mesh)| (place_normalized_with(mesh, o, Some(&o.motion.sample(t)), angle, THICKNESS_MM), o.style))
                     .collect();
-                ink::draw_ortho(&mesh, &ranks, angle, n, preset.inner_radius_mm, preset.outer_radius_mm)
-            })
-            .collect()),
+                // Higher in the list draws over lower in every view; depth decides only between equals.
+                let ranks: Vec<u32> = (0..models.len()).map(|i| (models.len() - i) as u32).collect();
+                Cow::Owned(ink::draw(&placed, &ranks, angle, opts.grid, preset.inner_radius_mm, preset.outer_radius_mm))
+            }
+            // More frames than views would leave some unseen; the editor refuses them.
+            Moving::Animation(frames) => Cow::Borrowed(&frames[(v * frames.len() / VIEWS).min(frames.len() - 1)]),
+        }
     }
 }
 
-fn solve_patch<S: AsRef<[f32]> + Sync>(
+/// Whether the tilt moves anything on `pos`. One that spins has no tilt: its models are left out
+/// and its animations stand still, since solving each cell at its own turn would tear them apart.
+fn moves(pos: &Position) -> bool {
+    !pos.spin
+        && pos.items.iter().any(|i| match i {
+            model3d::Item::Model(o) => o.visible,
+            model3d::Item::Picture(p) => p.animated(),
+        })
+}
+
+/// What shows in a cell of the grid within one position: nothing, one of its still pictures, by
+/// its number among them, or the views as they were put together.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    Nothing,
+    Picture(usize),
+    Views,
+}
+
+/// One position put together, before its crop: what shows each cell, and the weights of the
+/// cells its views are solved for.
+struct Merged {
+    shows: Vec<Shows>,
+    views: Patch,
+}
+
+/// Solved cells, in order, and their weights.
+#[derive(Default)]
+struct Patch {
+    cells: Vec<u32>,
+    /// What each cell was asked to show, so that one asked the same again is not solved again.
+    asked: Vec<u64>,
+    weights: Vec<f32>,
+}
+
+/// Told how far a solve is, 0 to 1; from many threads at once, so not always in order.
+pub type Told<'a> = &'a (dyn Fn(f64) + Sync);
+
+/// The stretch of `told` from `from` to `to`, as a whole of its own.
+fn stretch(told: Told<'_>, from: f64, to: f64) -> impl Fn(f64) + Sync + '_ {
+    move |f| told(from + (to - from) * f)
+}
+
+/// Called as each of `of` is done, tells of every hundredth of them.
+fn counting(told: Told<'_>, of: usize) -> impl Fn() + Sync + '_ {
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    move || {
+        let i = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if i * 100 / of != (i - 1) * 100 / of {
+            told(i as f64 / of as f64);
+        }
+    }
+}
+
+/// How much of the time putting a position together takes drawing its views; the rest solves its cells.
+const DRAWN: f64 = 0.3;
+
+/// Puts everything `pos` shows together, view by view, and solves each cell for all its views at
+/// once. `pictures` are the position's still ones; `before` are cells solved under the same light.
+///
+/// A cell nothing moving ever covers is its topmost picture's, carved or in colour as it would be
+/// alone. Under what moves, a grey picture is part of every view that leaves it uncovered, as
+/// bright as it is carved beside it. A colour picture is not: its cells are its own or gone.
+#[allow(clippy::too_many_arguments)]
+fn merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &Options, resp: &Responses, preset: &DiscGeometryPreset, before: Option<&Patch>, told: Told<'_>) -> Result<Merged, String> {
+    let (n, angle) = (opts.grid, pos.phi_deg.to_radians());
+    let across = 2.0 * preset.outer_radius_mm;
+    let mut shows = vec![Shows::Nothing; n * n];
+    // The grey left bare under what moves, as the share of light bytes carved there.
+    let mut under = vec![f32::NAN; n * n];
+    let mut views: Vec<Vec<[f32; 2]>> = if moves(pos) { vec![vec![[0.0; 2]; n * n]; VIEWS] } else { vec![] };
+    let min_grey = crate::carver::Tone::from_duty(opts.max_dark_duty_cycle).min_luma;
+
+    // Top first; a picture closes the cells it covers to all that lies below.
+    let mut closed = vec![false; n * n];
+    // `ranks` are the items `moving` is of.
+    let mut add = |moving: Moving, ranks: std::ops::Range<usize>, closed: &[bool], shows: &mut [Shows]| {
+        let share = |rank: usize| DRAWN * rank as f64 / pos.items.len() as f64;
+        let told = stretch(told, share(ranks.start), share(ranks.end));
+        let drawn = counting(&told, VIEWS);
+        views.par_iter_mut().enumerate().for_each(|(v, all)| {
+            let own = moving.view(v, pos, opts, preset);
+            for (c, (all, own)) in all.iter_mut().zip(own.iter()).enumerate() {
+                if own[1] > 0.0 && !closed[c] {
+                    let left = 1.0 - all[1];
+                    *all = [all[0] + left * own[0], all[1] + left * own[1]];
+                }
+            }
+            drawn();
+        });
+        shows.par_iter_mut().enumerate().filter(|(c, _)| !closed[*c]).for_each(|(c, s)| {
+            if views.iter().any(|v| v[c][1] > 0.0) {
+                *s = Shows::Views;
+            }
+        });
+    };
+    let mut models: Vec<(&SceneObject, Mesh)> = vec![];
+    for (rank, item) in pos.items.iter().enumerate() {
+        match item {
+            model3d::Item::Model(o) if o.visible && !pos.spin => {
+                models.push((o, model3d::normalize_mesh(&*model3d::load_mesh_or_builtin(&o.path)?)?));
+            }
+            model3d::Item::Model(_) => {}
+            model3d::Item::Picture(image) => {
+                if !models.is_empty() {
+                    add(Moving::Models(std::mem::take(&mut models)), rank - 1..rank, &closed, &mut shows);
+                }
+                if let Some((i, pic)) = pictures.iter().enumerate().find(|(_, p)| p.rank == rank) {
+                    shows.par_iter_mut().zip(&mut closed).zip(&mut under).enumerate().filter(|(_, ((_, closed), _))| !**closed).for_each(|(c, ((shows, closed), under))| {
+                        let (x, y) = cell_at(c, opts);
+                        if !flat::on_ring(x * across, y * across, preset) {
+                            return;
+                        }
+                        let Some(grey) = pic.covered(x, y) else { return };
+                        *closed = true;
+                        if *shows == Shows::Nothing {
+                            *shows = Shows::Picture(i);
+                        } else if !pic.colour {
+                            *under = grey.max(min_grey) / 255.0;
+                        }
+                    });
+                } else {
+                    let frames = image.all_frames().map(|layer| flat::frame_shown(layer, angle, n, preset)).collect::<Result<_, _>>()?;
+                    add(Moving::Animation(frames), rank..rank + 1, &closed, &mut shows);
+                }
+            }
+        }
+    }
+    if !models.is_empty() {
+        add(Moving::Models(models), pos.items.len() - 1..pos.items.len(), &closed, &mut shows);
+    }
+
+    // Covered but dark in every view, a cell stays bare, and hides what lies below all the same.
+    let bare = |c: usize| under[c].is_nan() || views.iter().all(|v| v[c][1] >= 1.0);
+    shows.par_iter_mut().enumerate().for_each(|(c, s)| {
+        if *s == Shows::Views && bare(c) && views.iter().all(|v| v[c][0] <= LIT) {
+            *s = Shows::Nothing;
+        }
+    });
+    let cells: Vec<u32> = (0..n * n).filter(|&c| shows[c] == Shows::Views).map(|c| c as u32).collect();
+    let poses = if cells.is_empty() { vec![] } else { poses_across(opts, lamp_mm, tilt_of(pos), angle) };
+    let carved = if cells.iter().any(|&c| !under[c as usize].is_nan()) { Some(design::carve_looks(preset.media, preset.bit_um())) } else { None };
+    let asks = |c: u32| Asked {
+        views: views.iter().map(|v| v[c as usize]).collect(),
+        under: Some(under[c as usize]).filter(|g| !g.is_nan()),
+    };
+    let views = solve_cells(cells, asks, &poses, carved.as_deref().map(Vec::as_slice), pos.neutral.unwrap_or(0.0).max(0.0), opts, resp, preset, before, &stretch(told, DRAWN, 1.0));
+    Ok(Merged { shows, views })
+}
+
+/// What a cell is to show in each view: its light and how much of it is covered, over a grey
+/// picture carved with this share of light bytes, or over nothing.
+struct Asked {
+    views: Vec<[f32; 2]>,
+    under: Option<f32>,
+}
+
+impl Asked {
+    fn key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.views.iter().for_each(|v| v.map(f32::to_bits).hash(&mut h));
+        self.under.map(f32::to_bits).hash(&mut h);
+        h.finish()
+    }
+}
+
+/// The weights of each of `cells`, for all of `poses` at once. `carved` is what the carve page's
+/// bytes look like at even steps of their share of light bytes.
+#[allow(clippy::too_many_arguments)]
+fn solve_cells(
+    cells: Vec<u32>,
+    asks: impl Fn(u32) -> Asked + Sync,
     poses: &[(V3, V3)],
-    wide_poses: &[(V3, V3, usize)],
-    sharp: &[S],
-    blend: bool,
+    carved: Option<&[Vec<[f32; 3]>]>,
+    neutral: f64,
     opts: &Options,
     resp: &Responses,
     preset: &DiscGeometryPreset,
+    before: Option<&Patch>,
+    told: Told<'_>,
 ) -> Patch {
-    let views = poses.len();
-    assert_eq!(sharp.len(), views);
+    let done = counting(told, cells.len());
     let n = opts.grid;
     let k = resp.options;
     let plain = k - 1;
-    // The disc cannot tell neighbouring views apart: blended, a point far from its surface is
-    // one soft image rather than a row of copies.
-    const BLEND: [f32; 5] = [0.1, 0.23, 0.34, 0.23, 0.1];
-    let target = |v: usize, c: usize| -> f32 {
-        if !blend {
-            return sharp[v].as_ref()[c];
-        }
-        let (mut s, mut w) = (0.0, 0.0);
-        for (d, wd) in BLEND.iter().enumerate() {
-            let i = v as isize + d as isize - 2;
-            if i >= 0 && (i as usize) < views {
-                s += wd * sharp[i as usize].as_ref()[c];
-                w += wd;
-            }
-        }
-        s / w
-    };
-    let lit: Vec<u32> = (0..n * n).filter(|&c| sharp.iter().any(|v| v.as_ref()[c] > LIT)).map(|c| c as u32).collect();
     let luma = |p: [f32; 3]| 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
-    let colour = opts.chroma_weight.max(0.0).sqrt();
-    let weights: Vec<f32> = lit
+    let colour = neutral.sqrt();
+    let solved: Vec<(u64, Vec<f32>)> = cells
         .par_iter()
-        .flat_map_iter(|&c| {
+        .map(|&c| {
+            let asked = asks(c);
+            let key = asked.key();
+            if let Some((b, i)) = before.and_then(|b| Some((b, b.cells.binary_search(&c).ok()?))).filter(|(b, i)| b.asked[*i] == key) {
+                done();
+                return (key, b.weights[i * k..(i + 1) * k].to_vec());
+            }
             let c = c as usize;
             let x = (((c % n) as f64 + 0.5) / n as f64 - 0.5) * 2.0 * preset.outer_radius_mm;
             let y = (((c / n) as f64 + 0.5) / n as f64 - 0.5) * 2.0 * preset.outer_radius_mm;
@@ -460,10 +528,16 @@ fn solve_patch<S: AsRef<[f32]> + Sync>(
                     }
                 }
             };
-            for (v, (eye, lamp)) in poses.iter().enumerate() {
+            for ((eye, lamp), [light, cover]) in poses.iter().zip(&asked.views) {
                 let (gt, gr) = scene::g_at(&scene::Scene { light_mm: *lamp, camera_mm: *eye, ..Default::default() }, x, y);
                 let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.adapted(j, gt, gr)).collect();
-                let t = target(v, c) as f64 * opts.exposure;
+                let mut t = *light as f64 * MOVING_EXPOSURE;
+                if let (Some(grey), Some(carved)) = (asked.under, carved) {
+                    let at = grey as f64 * (carved.len() - 1) as f64;
+                    let i = (at as usize).min(carved.len() - 2);
+                    let look = |i: usize| luma(resp.adapted_look(&carved[i], gt, gr));
+                    t += (1.0 - *cover as f64) * (look(i) + (look(i + 1) - look(i)) * (at - i as f64));
+                }
                 for j in 0..k {
                     row[j] = (1.0 - resp.leak) * luma(cols[j]);
                 }
@@ -480,108 +554,18 @@ fn solve_patch<S: AsRef<[f32]> + Sync>(
                     }
                 }
             }
-            if opts.wide > 0.0 && !wide_poses.is_empty() {
-                for &(eye, lamp, ref_v) in wide_poses {
-                    let t = target(ref_v, c) as f64 * opts.exposure;
-                    let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
-                    let cols: Vec<[f32; 3]> = (0..k).map(|j| resp.adapted(j, gt, gr)).collect();
-                    // Plain data is even from everywhere: be no brighter or dimmer than it.
-                    let t = t.min(luma(cols[plain]));
-                    for j in 0..k {
-                        row[j] = opts.wide * (1.0 - resp.leak) * luma(cols[j]);
-                    }
-                    add(&row, opts.wide * (t - resp.leak * luma(cols[plain])).max(0.0));
-                    if colour > 0.0 && t > 1e-6 {
-                        for ch in 0..3 {
-                            for j in 0..k {
-                                row[j] = opts.wide * colour * (1.0 - resp.leak) * (cols[j][ch] as f64 - luma(cols[j]));
-                            }
-                            add(&row, -opts.wide * colour * resp.leak * (cols[plain][ch] as f64 - luma(cols[plain])));
-                        }
-                    }
-                }
-            }
             for p in 0..k {
                 for q in 0..p {
                     g[p * k + q] = g[q * k + p];
                 }
             }
-            design::solve_simplex_qp(&g, &h, k).into_iter().map(|w| w as f32)
+            let w = design::solve_simplex_qp(&g, &h, k).into_iter().map(|w| w as f32).collect();
+            done();
+            (key, w)
         })
         .collect();
-    Patch { cells: lit, weights }
-}
-
-/// Solve `objects` (top first) of one position together, in `mode` with `shape` its parallax
-/// boost or tilt.
-#[allow(clippy::too_many_arguments)]
-fn solve_position(pos: &Position, mode: model3d::Mode, shape: f64, objects: &[&SceneObject], lamp_mm: V3, opts: &Options, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Patch, String> {
-    let angle = pos.phi_deg.to_radians();
-    match mode {
-        model3d::Mode::Real => {
-            let poses: Vec<(V3, V3)> = (0..VIEWS)
-                .map(|i| eye_and_lamp(opts, lamp_mm, HEAD_HALF_SPAN_MM * (2.0 * i as f64 / (VIEWS - 1) as f64 - 1.0), angle))
-                .collect();
-            let wide_poses: Vec<(V3, V3, usize)> = if opts.wide > 0.0 {
-                WIDE_MM
-                    .iter()
-                    .flat_map(|&h| [(-h, 0usize), (h, VIEWS - 1)])
-                    .map(|(head, rv)| {
-                        let (eye, lamp) = eye_and_lamp(opts, lamp_mm, head, angle);
-                        (eye, lamp, rv)
-                    })
-                    .collect()
-            } else {
-                vec![]
-            };
-            let sharp = position_targets(pos, mode, shape, objects, lamp_mm, opts, preset)?;
-            Ok(solve_patch(&poses, &wide_poses, &sharp, true, opts, resp, preset))
-        }
-        model3d::Mode::Transform => {
-            let poses = transform_poses(opts, lamp_mm, shape, angle);
-            let sharp = position_targets(pos, mode, shape, objects, lamp_mm, opts, preset)?;
-            Ok(solve_patch(&poses, &[], &sharp, false, opts, resp, preset))
-        }
-    }
-}
-
-/// A picture with frames on a position that does not spin: a tilt animation (`SceneImage::frames`).
-struct Animation<'a> {
-    at: usize,
-    /// Its place in its position's list.
-    rank: usize,
-    image: &'a model3d::SceneImage,
-}
-
-/// Every animation. One on a spinning position is left out, as its models are: solving each
-/// cell at its own turn would tear a frame apart.
-fn animations(positions: &[Position]) -> Vec<Animation<'_>> {
-    let mut out = vec![];
-    for (at, pos) in positions.iter().enumerate().filter(|(_, p)| !p.spin) {
-        for (rank, it) in pos.items.iter().enumerate() {
-            if let model3d::Item::Picture(image) = it {
-                if image.animated() {
-                    out.push(Animation { at, rank, image });
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Solve an animation as a transform model is solved, with frame k as what the disc should
-/// show across the k-th share of the sweep. More frames than poses would leave some unseen;
-/// the editor refuses them, and the poses then fall on an even choice of frames.
-fn solve_animation(image: &model3d::SceneImage, pos: &Position, lamp_mm: V3, opts: &Options, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Patch, String> {
-    let angle = pos.phi_deg.to_radians();
-    let frames: Vec<Vec<f32>> = image
-        .all_frames()
-        .map(|layer| flat::frame_targets(layer, angle, opts.grid, preset))
-        .collect::<Result<_, _>>()?;
-    let m = frames.len();
-    let sharp: Vec<&[f32]> = (0..TRANSFORM_VIEWS).map(|v| frames[(v * m / TRANSFORM_VIEWS).min(m - 1)].as_slice()).collect();
-    let poses = transform_poses(opts, lamp_mm, tilt_or_default(image.tilt_deg), angle);
-    Ok(solve_patch(&poses, &[], &sharp, false, opts, resp, preset))
+    let (asked, weights): (Vec<u64>, Vec<Vec<f32>>) = solved.into_iter().unzip();
+    Patch { cells, asked, weights: weights.concat() }
 }
 
 #[inline]
@@ -830,35 +814,60 @@ pub(crate) fn solve_colour_cell(
     w.into_iter().map(|v| v as f32).collect()
 }
 
-/// The patch solved from `on`, everything it depends on but the codebook, taken from the last few
-/// when it is there. The codebook counts by its size: a design can ask for more entries than the
-/// one before (`design::codebook_for`).
-fn kept_patch(on: &impl serde::Serialize, resp: &Responses, solve: impl FnOnce() -> Result<Patch, String>) -> Result<Arc<Patch>, String> {
+/// `pos` put together (`merge`), taken from the last few when nothing it depends on but the
+/// codebook has changed; what has changed solves only the cells that now show something else. The
+/// codebook counts by its size: a design can ask for more entries than the one before
+/// (`design::codebook_for`).
+fn kept_merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &Options, resp: &Responses, preset: &DiscGeometryPreset, told: Told<'_>) -> Result<Arc<Merged>, String> {
     const KEEP: usize = 16;
-    static CACHE: Mutex<Vec<(String, Arc<Patch>)>> = Mutex::new(Vec::new());
-    let key = serde_json::to_string(&(on, resp.options)).map_err(internal)?;
-    if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key) {
-        return Ok(c.1.clone());
-    }
-    let p = Arc::new(solve()?);
+    type Kept = (String, String, Arc<Merged>);
+    static CACHE: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    // Names, ids and crops change nothing that is solved.
+    let same = Position { id: String::new(), name: String::new(), crops: vec![], ..pos.clone() };
+    let same = Position {
+        items: same
+            .items
+            .into_iter()
+            .map(|i| match i {
+                model3d::Item::Model(o) => model3d::Item::Model(SceneObject { id: String::new(), name: String::new(), ..o }),
+                model3d::Item::Picture(p) => model3d::Item::Picture(model3d::SceneImage { id: String::new(), name: String::new(), ..p }),
+            })
+            .collect(),
+        ..same
+    };
+    let modified: Vec<_> = pos.items.iter().flat_map(model3d::Item::paths).map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect();
+    let light = serde_json::to_string(&(pos.phi_deg, tilt_of(pos), pos.neutral, lamp_mm, opts.distance_mm, opts.grid, opts.stride, preset, resp.options)).map_err(internal)?;
+    let all = serde_json::to_string(&(same, modified, opts.max_dark_duty_cycle)).map_err(internal)?;
+    let before = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.iter().find(|c| c.0 == light && c.1 == all) {
+            return Ok(c.2.clone());
+        }
+        cache.iter().rev().find(|c| c.0 == light).map(|c| c.2.clone())
+    };
+    let merged = Arc::new(merge(pos, pictures, lamp_mm, opts, resp, preset, before.as_deref().map(|m| &m.views), told)?);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= KEEP {
         cache.remove(0);
     }
-    cache.push((key, p.clone()));
-    Ok(p)
+    cache.push((light, all, merged.clone()));
+    Ok(merged)
 }
 
-/// Solve every position and lay the patches out on the disc. Groups already solved, and not
-/// changed since, are taken from the last few.
+/// Solve every position and lay them out on the disc.
 ///
-/// Where two things want the same cell, the later position wins, and within a position the one
-/// higher in its list; a group of models stands where its top member does.
+/// Where two positions want the same cell, the later one wins. Within a position everything is
+/// put together first (`merge`), the higher in its list over the lower.
 pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Solution, String> {
+    solve_telling(scene, opts, cb, resp, preset, &|_| {})
+}
+
+/// `solve`, saying how far it is. What is kept from before is passed over at once.
+pub fn solve_telling(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, preset: &DiscGeometryPreset, told: Told<'_>) -> Result<Solution, String> {
     // The design says where the lamp and the eye are; the options only fill in what it leaves out.
     let fine = opts.grid.clamp(64, 1024);
     let stride = if opts.stride > 1 && fine % opts.stride == 0 && fine / opts.stride >= 32 { opts.stride } else { 1 };
-    let opts = Options { grid: fine / stride, stride: 1, ..opts.clone() };
+    let opts = Options { grid: fine / stride, stride, ..opts.clone() };
     // A position may be looked at under a lamp, and from a distance, of its own.
     let lit = |pos: &Position| {
         let distance_mm = [pos.distance_mm, scene.distance_mm].into_iter().flatten().find(|d| d.is_finite() && *d > 0.0).unwrap_or(opts.distance_mm);
@@ -869,167 +878,111 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
         .iter()
         .map(|p| flat::PositionCrop::load(p, preset.outer_radius_mm, Some(1024)))
         .collect::<Result<_, _>>()?;
-    let groups = groups(&positions);
-    let animations = animations(&positions);
     // Pictures are looked at the solve grid's size.
     let pictures = flat::pictures(&positions, Some(1024))?;
-    if groups.is_empty() && pictures.is_empty() && animations.is_empty() {
+    if pictures.is_empty() && !positions.iter().any(moves) {
         return Err(say!("holo.previewEmpty"));
     }
     let (n, k) = (opts.grid, resp.options);
     // None on a CD, where what is dark depends on the place (`darkest_at`).
     let bg = design::background_entry(cb);
-    let mut patches = Vec::with_capacity(groups.len());
-    for g in &groups {
-        let pos = &positions[g.at];
-        // Names, ids and places in other lists change nothing that is burned.
-        let same: Vec<_> = g
-            .objects
-            .iter()
-            .map(|o| {
-                let modified = std::fs::metadata(&o.path).and_then(|m| m.modified()).ok();
-                (SceneObject { id: String::new(), name: String::new(), ..(*o).clone() }, modified)
-            })
-            .collect();
-        let (lamp, seen) = lit(pos);
-        let p_opts = position_options(pos, g.mode, &seen);
-        let on = (pos.phi_deg, g.mode, g.shape, &same, lamp, &p_opts, preset);
-        patches.push(kept_patch(&on, resp, || solve_position(pos, g.mode, g.shape, &g.objects, lamp, &p_opts, resp, preset))?);
-    }
-    // An animation is solved as its position's transform models are, and kept with them.
-    let mut animation_patches = Vec::with_capacity(animations.len());
-    for a in &animations {
-        let pos = &positions[a.at];
-        let modified: Vec<_> = a.image.all_frames().map(|f| std::fs::metadata(&f.path).and_then(|m| m.modified()).ok()).collect();
-        let same = model3d::SceneImage { id: String::new(), name: String::new(), ..a.image.clone() };
-        let (lamp, seen) = lit(pos);
-        let p_opts = position_options(pos, model3d::Mode::Transform, &seen);
-        let on = ("animation", pos.phi_deg, &same, &modified, lamp, &p_opts, preset);
-        animation_patches.push(kept_patch(&on, resp, || solve_animation(a.image, pos, lamp, &p_opts, resp, preset))?);
-    }
-
     let mut weights = vec![0.0f32; n * n * k];
     if let Some(bg) = bg {
         weights.chunks_exact_mut(k).for_each(|cell| cell[bg] = 1.0);
     }
-    // A cell stands where its first cell of the full grid does.
     let fine_cell = |c: usize| (c / n * stride) * fine + c % n * stride;
+    let across = 2.0 * preset.outer_radius_mm;
     let at_mm = |c: usize| {
-        let f = fine_cell(c);
-        let x = (((f % fine) as f64 + 0.5) / fine as f64 - 0.5) * 2.0 * preset.outer_radius_mm;
-        let y = (((f / fine) as f64 + 0.5) / fine as f64 - 0.5) * 2.0 * preset.outer_radius_mm;
-        (x, y)
+        let (x, y) = cell_at(c, &opts);
+        (x * across, y * across)
     };
     let kept = |at: usize, x: f64, y: f64| pos_crops[at].kept(x, y);
-    enum Claim {
-        Group(usize),
-        Animation(usize),
-        Picture(usize),
-    }
-    let mut claims: Vec<(usize, usize, Claim)> = groups.iter().enumerate().map(|(i, g)| (g.at, g.rank, Claim::Group(i))).collect();
-    claims.extend(animations.iter().enumerate().map(|(i, a)| (a.at, a.rank, Claim::Animation(i))));
-    claims.extend(pictures.iter().enumerate().map(|(i, p)| (p.at, p.rank, Claim::Picture(i))));
-    claims.sort_by_key(|c| (std::cmp::Reverse(c.0), c.1));
-    let mut owner = vec![usize::MAX; n * n];
+    // On a CD, finding what is dark at each place comes after.
+    let solving = if bg.is_none() { 0.8 } else { 1.0 };
+    let mut taken = vec![false; n * n];
     let has_flat = pictures.iter().any(|p| !p.colour);
     let mut flat_owner = vec![0u8; if has_flat { n * n } else { 0 }];
     // The first to claim a cell keeps it: later positions cover earlier ones, by design.
-    let mut take = |at: usize, c: usize| -> bool {
-        if owner[c] == usize::MAX {
-            owner[c] = at;
-            return true;
+    for (at, pos) in positions.iter().enumerate().rev() {
+        // They are listed position by position.
+        let first = pictures.partition_point(|p| p.at < at);
+        let mine: Vec<&flat::Picture> = pictures[first..].iter().take_while(|p| p.at == at).collect();
+        if mine.is_empty() && !moves(pos) {
+            continue;
         }
-        false
-    };
-    let across = 2.0 * preset.outer_radius_mm;
-    for (_, _, claim) in &claims {
-        match *claim {
-            Claim::Group(_) | Claim::Animation(_) => {
-                let (at, p) = match *claim {
-                    Claim::Group(gi) => (groups[gi].at, &patches[gi]),
-                    Claim::Animation(ai) => (animations[ai].at, &animation_patches[ai]),
-                    Claim::Picture(_) => unreachable!(),
-                };
-                for (j, &c) in p.cells.iter().enumerate() {
-                    let c = c as usize;
-                    let (x, y) = at_mm(c);
-                    if kept(at, x, y) && take(at, c) {
-                        weights[c * k..(c + 1) * k].copy_from_slice(&p.weights[j * k..(j + 1) * k]);
-                    }
-                }
+        let (lamp, seen) = lit(pos);
+        // Each position counts alike. In it, what is in colour takes far less than what moves.
+        let (nth, all) = ((positions.len() - 1 - at) as f64, positions.len() as f64);
+        let told = stretch(told, solving * nth / all, solving * (nth + 1.0) / all);
+        let colour = mine.iter().any(|p| p.colour);
+        let put = if !colour { 1.0 } else if moves(pos) { 0.9 } else { 0.0 };
+        let merged = kept_merge(pos, &mine, lamp, &seen, resp, preset, &stretch(&told, 0.0, put))?;
+        let mut coloured: HashMap<usize, Vec<(usize, f64, f64, [f32; 3])>> = HashMap::new();
+        for (c, shows) in merged.shows.iter().enumerate() {
+            let (x, y) = at_mm(c);
+            if *shows == Shows::Nothing || taken[c] || !kept(at, x, y) {
+                continue;
             }
-            Claim::Picture(pi) => {
-                let pic = &pictures[pi];
-                if pic.colour {
-                    let mut cells: Vec<(usize, f64, f64, [f32; 3])> = Vec::new();
-                    for c in 0..n * n {
-                        let (x, y) = at_mm(c);
-                        if !flat::on_ring(x, y, preset) || !kept(pic.at, x, y) {
-                            continue;
-                        }
-                        if let Some(rgb) = pic.colour_covered(x / across, y / across) {
-                            if take(pic.at, c) {
-                                cells.push((c, x, y, rgb));
-                            }
-                        }
-                    }
-                    let pos = &positions[pic.at];
-                    let (lamp, seen) = lit(pos);
-                    let fixed_poses = colour_poses(&seen, lamp, pos.phi_deg.to_radians());
-                    let look = spin_look(lamp);
-                    let exposure = pic.exposure.unwrap_or(DEFAULT_PICTURE_EXPOSURE).max(0.0);
-                    let Some(model3d::Item::Picture(image)) = pos.items.get(pic.rank) else { return Err(internal("a picture outside its group")) };
-                    let known = colour_cells(image, pos, lamp, &seen, fine, preset, k)?;
-                    let mut held = known.lock().unwrap_or_else(|e| e.into_inner());
-                    let missing: Vec<_> = cells.iter().filter(|c| !held.contains_key(&(fine_cell(c.0) as u32))).copied().collect();
-                    drop(held);
-                    let solved_cells: Vec<(u32, Box<[(u16, f32)]>)> = missing
-                        .par_iter()
-                        .map(|&(c, x, y, rgb)| {
-                            let w = if pos.spin {
-                                let spin_poses = colour_poses(&seen, lamp, spin_angle(x, y, look));
-                                solve_colour_cell(x, y, rgb, exposure, &spin_poses, resp)
-                            } else {
-                                solve_colour_cell(x, y, rgb, exposure, &fixed_poses, resp)
-                            };
-                            (fine_cell(c) as u32, w.iter().enumerate().filter(|(_, &v)| v != 0.0).map(|(i, &v)| (i as u16, v)).collect())
-                        })
-                        .collect();
-                    held = known.lock().unwrap_or_else(|e| e.into_inner());
-                    held.extend(solved_cells);
-                    for &(c, ..) in &cells {
-                        let cell = &mut weights[c * k..(c + 1) * k];
-                        cell.fill(0.0);
-                        for &(i, v) in held[&(fine_cell(c) as u32)].iter() {
-                            cell[i as usize] = v;
-                        }
-                    }
-                } else {
-                    for c in 0..n * n {
-                        let (x, y) = at_mm(c);
-                        if flat::on_ring(x, y, preset) && kept(pic.at, x, y) && pic.covered(x / across, y / across).is_some() && take(pic.at, c) {
-                            flat_owner[c] = pi as u8 + 1;
-                        }
-                    }
+            taken[c] = true;
+            match *shows {
+                Shows::Picture(i) if mine[i].colour => {
+                    let rgb = mine[i].colour_covered(x / across, y / across).ok_or_else(|| internal("a colour picture's cell it does not cover"))?;
+                    coloured.entry(i).or_default().push((c, x, y, rgb));
+                }
+                Shows::Picture(i) => flat_owner[c] = (first + i) as u8 + 1,
+                Shows::Views => {
+                    let j = merged.views.cells.binary_search(&(c as u32)).map_err(|_| internal("a cell left unsolved"))?;
+                    weights[c * k..(c + 1) * k].copy_from_slice(&merged.views.weights[j * k..(j + 1) * k]);
+                }
+                Shows::Nothing => {}
+            }
+        }
+        let pieces = coloured.len() as f64;
+        for (piece, (i, cells)) in coloured.into_iter().enumerate() {
+            let told = stretch(&told, put + (1.0 - put) * piece as f64 / pieces, put + (1.0 - put) * (piece + 1) as f64 / pieces);
+            let pic = mine[i];
+            let fixed_poses = colour_poses(&seen, lamp, pos.phi_deg.to_radians());
+            let look = spin_look(lamp);
+            let exposure = pic.exposure.unwrap_or(DEFAULT_PICTURE_EXPOSURE).max(0.0);
+            let Some(model3d::Item::Picture(image)) = pos.items.get(pic.rank) else { return Err(internal("a picture outside its group")) };
+            let known = colour_cells(image, pos, lamp, &seen, fine, preset, k)?;
+            let mut held = known.lock().unwrap_or_else(|e| e.into_inner());
+            let missing: Vec<_> = cells.iter().filter(|c| !held.contains_key(&(fine_cell(c.0) as u32))).copied().collect();
+            drop(held);
+            let done = counting(&told, missing.len());
+            let solved_cells: Vec<(u32, Box<[(u16, f32)]>)> = missing
+                .par_iter()
+                .map(|&(c, x, y, rgb)| {
+                    let w = if pos.spin {
+                        let spin_poses = colour_poses(&seen, lamp, spin_angle(x, y, look));
+                        solve_colour_cell(x, y, rgb, exposure, &spin_poses, resp)
+                    } else {
+                        solve_colour_cell(x, y, rgb, exposure, &fixed_poses, resp)
+                    };
+                    done();
+                    (fine_cell(c) as u32, w.iter().enumerate().filter(|(_, &v)| v != 0.0).map(|(i, &v)| (i as u16, v)).collect())
+                })
+                .collect();
+            held = known.lock().unwrap_or_else(|e| e.into_inner());
+            held.extend(solved_cells);
+            for &(c, ..) in &cells {
+                let cell = &mut weights[c * k..(c + 1) * k];
+                cell.fill(0.0);
+                for &(i, v) in held[&(fine_cell(c) as u32)].iter() {
+                    cell[i as usize] = v;
                 }
             }
         }
     }
-    // How a position with animated models or pictures is seen as its top one plays.
+    // How a position with anything moving is seen as it is tilted.
     let sweep_of = |at: usize| -> Option<Vec<(V3, V3)>> {
         let pos = &positions[at];
-        let sweeps = groups
-            .iter()
-            .filter(|g| g.at == at && g.mode == model3d::Mode::Transform)
-            .map(|g| (g.rank, g.shape))
-            .chain(animations.iter().filter(|a| a.at == at).map(|a| (a.rank, tilt_or_default(a.image.tilt_deg))));
-        let (_, shape) = sweeps.min_by_key(|s| s.0)?;
         let (lamp, seen) = lit(pos);
-        Some(transform_poses(&position_options(pos, model3d::Mode::Transform, &seen), lamp, shape, pos.phi_deg.to_radians()))
+        moves(pos).then(|| poses_across(&seen, lamp, tilt_of(pos), pos.phi_deg.to_radians()))
     };
     if bg.is_none() {
         let sweeps: Vec<_> = (0..positions.len()).map(sweep_of).collect();
-        weights.par_chunks_exact_mut(k).enumerate().filter(|(c, _)| owner[*c] == usize::MAX).for_each(|(c, cell)| {
+        weights.par_chunks_exact_mut(k).enumerate().filter(|(c, _)| !taken[*c]).for_each(|(c, cell)| {
             let (x, y) = at_mm(c);
             // Dark for the positions that look at this place, or for all when none does.
             let looked_at = |at: &usize| kept(*at, x, y);
@@ -1043,18 +996,17 @@ pub fn solve(scene: &Scene, opts: &Options, cb: &Codebook, resp: &Responses, pre
             cell[darkest_at(x, y, poses, resp)] = 1.0;
         });
     }
-    // Unlit cells inside the kept sectors of a position with animated models or pictures use
-    // the darkest option over its top animation's sweep (0xA7 glows at high g_t); others keep 0xA7.
+    // Bare cells a moving position keeps take what is darkest over its sweep: 0xA7 glows at high g_t.
     for at in 0..positions.len() {
         let Some(bg) = bg else { break };
         let Some(poses) = sweep_of(at) else { continue };
-        let (t_bg, _) = transform_background(&pos_crops[at], &poses, resp, preset);
+        let (t_bg, _) = darkest_background(&pos_crops[at], &poses, resp, preset);
         if t_bg == bg {
             continue;
         }
         for c in 0..n * n {
             let (x, y) = at_mm(c);
-            if owner[c] == usize::MAX && kept(at, x, y) {
+            if !taken[c] && kept(at, x, y) {
                 let cell = &mut weights[c * k..(c + 1) * k];
                 cell.fill(0.0);
                 cell[t_bg] = 1.0;
@@ -1159,7 +1111,7 @@ mod tests {
         img.save(&fresh).unwrap();
         let across = 2.0 * preset.outer_radius_mm;
         let picture = |path: &std::path::Path| SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, text: None, frames: vec![], tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, text: None, frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         };
         let at = |path: &std::path::Path, crop_deg: f64| Scene::of(vec![pos("0", 0.0, crop_deg).holding(vec![Item::Picture(picture(path))])]);
@@ -1203,7 +1155,7 @@ mod tests {
         let first = crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, text: None, tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, text: None,
             frames: vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }],
             layer: first,
         };
@@ -1213,7 +1165,7 @@ mod tests {
         assert!(sol.flat.pictures.is_empty(), "an animation is not carved flat");
         // Left and right halves of the bar's box, at each end of the sweep.
         let halves = |t: f64| {
-            let (e, l) = transform_pose(&opts, LAMP_MM, DEFAULT_TRANSFORM_TILT_DEG, t, 0.0);
+            let (e, l) = pose_at(&opts, LAMP_MM, DEFAULT_TILT_DEG, t, 0.0);
             let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, 128, false);
             let (mut left, mut right) = (0.0, 0.0);
             for iy in 0..16 {
@@ -1250,7 +1202,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let layer = crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
         let picture = |colour: bool, frames: Vec<model3d::Frame>| {
-            Item::Picture(SceneImage { id: "p".into(), name: "p".into(), width: 16, height: 16, colour, exposure: None, text: None, tilt_deg: 0.0, frames, layer: layer.clone() })
+            Item::Picture(SceneImage { id: "p".into(), name: "p".into(), width: 16, height: 16, colour, exposure: None, text: None, frames, layer: layer.clone() })
         };
         let frame = model3d::Frame { id: "f".into(), name: "f".into(), width: 16, height: 16, layer: crate::artwork::Layer { invert: true, ..layer.clone() } };
         let off = Scene::of(vec![
@@ -1289,7 +1241,7 @@ mod tests {
         let first = crate::artwork::Layer { path: white.to_string_lossy().into(), x: -13.0 / across, y: -40.0 / across, size: 16.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { x: 13.0 / across, ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, tilt_deg: 0.0,
+            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None,
             frames: vec![model3d::Frame { id: "f".into(), name: "w".into(), width: 16, height: 16, layer: second }],
             layer: first,
         };
@@ -1298,7 +1250,7 @@ mod tests {
         let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
         // Light in the 12 mm boxes round each frame's centre.
         let boxes = |t: f64| {
-            let (e, l) = transform_pose(&opts, LAMP_MM, DEFAULT_TRANSFORM_TILT_DEG, t, 0.0);
+            let (e, l) = pose_at(&opts, LAMP_MM, DEFAULT_TILT_DEG, t, 0.0);
             let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, 128, false);
             let light = |cx: f64| {
                 let mut sum = 0.0;
@@ -1325,9 +1277,6 @@ mod tests {
             id: format!("{x},{y}"), path: model3d::BUILTIN_SAMPLE_PATH.into(), name: "s".into(), visible: true,
             position_mm: [x, y, 6.0], rotation_deg: [0.0; 3], scale_mm: [22.0; 3], style: ink::Style::default(),
             motion: model3d::Motion::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         }
     }
 
@@ -1337,7 +1286,7 @@ mod tests {
             name: String::new(),
             phi_deg,
             crops: vec![model3d::Crop::sector(crop_deg, model3d::CropSide::Both, 0.0)],
-            neutral: None, spin: false, lamp_mm: None, distance_mm: None,
+            neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None,
             items: vec![],
         }
     }
@@ -1444,22 +1393,18 @@ mod tests {
     /// A model on a CD stands out from the disc around it, though nothing there is truly dark.
     #[test]
     fn cd_model_stands_out_from_its_background() {
-        // Real parallax splits the light between more views, so it stands out less.
-        for (mode, highlights) in [(model3d::Mode::Transform, 2.5), (model3d::Mode::Real, 1.6)] {
-            let (lit, mid, back) = cd_star(mode);
-            println!("{mode:?}: lit {lit:.3}, middling {mid:.3}, background {back:.3}");
-            assert!(lit > highlights * back, "{mode:?}: lit {lit:.3}, background {back:.3}");
-            assert!(mode != model3d::Mode::Transform || mid > 1.5 * back, "middling {mid:.3}, background {back:.3}");
-        }
+        let (lit, mid, back) = cd_star();
+        println!("lit {lit:.3}, middling {mid:.3}, background {back:.3}");
+        assert!(lit > 2.5 * back, "lit {lit:.3}, background {back:.3}");
+        assert!(mid > 1.5 * back, "middling {mid:.3}, background {back:.3}");
     }
 
     /// How bright a star's highlights, its middling parts and the disc around it come out on a CD.
-    fn cd_star(mode: model3d::Mode) -> (f64, f64, f64) {
+    fn cd_star() -> (f64, f64, f64) {
         let preset = crate::preset::cd_test_preset();
         let shared = design::book(preset.media, preset.bit_um(), false);
         let opts = Options { grid: 128, ..Default::default() };
-        let model = SceneObject { mode, ..star(0.0, 41.0) };
-        let sol = solve(&scene(&[0.0], vec![model]), &opts, &shared.0, &shared.1, &preset).unwrap();
+        let sol = solve(&scene(&[0.0], vec![star(0.0, 41.0)]), &opts, &shared.0, &shared.1, &preset).unwrap();
         let pose = eye_and_lamp(&opts, LAMP_MM, 0.0, 0.0);
         let (mut star, mut around) = (vec![], vec![]);
         for (i, cell) in sol.solved.weights.chunks_exact(sol.solved.options).enumerate() {
@@ -1479,23 +1424,134 @@ mod tests {
         (share(&mut star, 0.9), share(&mut star, 0.5), share(&mut around, 0.5))
     }
 
+    /// What the models of `pos` show in each view, all drawn together.
+    fn drawn(pos: &Position, opts: &Options, preset: &DiscGeometryPreset) -> Vec<Vec<[f32; 2]>> {
+        let models = pos.items.iter().filter_map(|i| match i {
+            Item::Model(o) => Some((o, model3d::normalize_mesh(&model3d::load_mesh_or_builtin(&o.path).unwrap()).unwrap())),
+            Item::Picture(_) => None,
+        });
+        let models = Moving::Models(models.collect());
+        (0..VIEWS).map(|v| models.view(v, pos, opts, preset).into_owned()).collect()
+    }
+
+    /// A motion of `preset`, from the first of `samples` to the last.
+    fn motion(preset: &str, samples: Vec<[f64; 16]>, vars: &[(&str, f64)]) -> model3d::Motion {
+        let vars = vars.iter().map(|&(name, value)| model3d::MotionVar { name: name.into(), value }).collect();
+        model3d::Motion { preset: preset.into(), matrix: vec![], samples, vars }
+    }
+
+    /// From `mm` to the left to as much to the right.
+    fn slide(mm: f64) -> model3d::Motion {
+        let at = |x: f64| [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        motion("slideX", vec![at(-mm), at(mm)], &[])
+    }
+
+    /// Turning to and fro gives a model its depth: what floats over the disc moves one way as the
+    /// disc tilts, what is sunk in it the other, both by their height.
     #[test]
-    fn overlapping_models_of_one_mode_are_solved_together_in_list_order() {
-        let a = star(0.0, 41.0);
-        let b = SceneObject { id: "b".into(), position_mm: [4.0, 44.0, 6.0], ..star(0.0, 41.0) };
-        let sc = scene(&[0.0], vec![b.clone(), a.clone()]);
-        let ps = positions(&sc);
-        let gs = groups(&ps);
-        assert_eq!(gs.len(), 1, "one joint solve, so they still share cells view by view");
-        assert_eq!(gs[0].objects.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["b", a.id.as_str()]);
-        // A different mode, or a different parallax, is a solve of its own.
-        let anim = SceneObject { id: "c".into(), mode: model3d::Mode::Transform, position_mm: [0.0, -41.0, 6.0], ..star(0.0, -41.0) };
-        let wider = SceneObject { id: "d".into(), parallax: 4.0, ..star(30.0, -41.0) };
-        let mixed = scene(&[0.0], vec![a, b, anim, wider]);
-        assert_eq!(groups(&positions(&mixed)).len(), 3);
+    fn a_turning_model_moves_by_its_height() {
+        let preset = reference_preset();
+        let opts = Options { grid: 256, ..Default::default() };
+        let mm = 2.0 * preset.outer_radius_mm / opts.grid as f64;
+        let turned = |deg: f64| {
+            let (s, c) = deg.to_radians().sin_cos();
+            [c, 0.0, s, 0.0, 0.0, 1.0, 0.0, 0.0, -s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0]
+        };
+        for z in [8.0, -8.0, 0.0] {
+            let o = SceneObject { position_mm: [0.0, 41.0, z], scale_mm: [22.0, 22.0, 1.0], motion: motion("spinY", vec![turned(-14.0), turned(14.0)], &[]), ..star(0.0, 41.0) };
+            let views = drawn(&pos("0", 0.0, 90.0).holding(vec![Item::Model(o)]), &opts, &preset);
+            let middle = |v: &[[f32; 2]]| {
+                let (sum, at) = v.iter().enumerate().fold((0.0, 0.0), |(s, a), (c, v)| (s + v[1] as f64, a + v[1] as f64 * (c % opts.grid) as f64));
+                at / sum * mm
+            };
+            let (got, want) = (middle(&views[VIEWS - 1]) - middle(&views[0]), 2.0 * z * f64::to_radians(14.0).sin());
+            assert!((got - want).abs() < 0.4, "z {z}: {got:.2} mm, not {want:.2}");
+        }
+    }
+
+    /// A star sliding over a grey picture: where it leaves the picture bare, that shows as bright
+    /// as it is carved beside it, and the rest of the picture is carved as ever.
+    #[test]
+    fn a_picture_shows_under_what_moves_as_bright_as_it_is_carved() {
+        let dir = std::env::temp_dir().join(format!("holo-under-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.png");
+        image::GrayImage::from_pixel(16, 16, image::Luma([200])).save(&path).unwrap();
+        let preset = reference_preset();
+        let across = 2.0 * preset.outer_radius_mm;
+        let shared = design::shared_codebook(0.1333);
+        let resp = &shared.1;
+        let picture = Item::Picture(SceneImage {
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![],
+            layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
+        });
+        let star = Item::Model(SceneObject { motion: slide(12.0), position_mm: [0.0, 41.0, 0.0], ..star(0.0, 41.0) });
+        let p = pos("0", 0.0, 90.0).holding(vec![star, picture]);
+        let opts = Options { grid: 128, ..Default::default() };
+        let views = drawn(&p, &opts, &preset);
+        let sol = solve(&Scene::of(vec![p]), &opts, &shared.0, resp, &preset).unwrap();
+        let carved = design::carve_looks(preset.media, preset.bit_um());
+        let (mut seen, mut want, mut flat) = (vec![], vec![], 0);
+        for c in 0..128 * 128 {
+            let (x, y) = cell_at(c, &opts);
+            if sol.flat.at(x, y).is_some() {
+                flat += 1;
+                assert!(views.iter().all(|v| v[c][1] == 0.0), "carved only where the star never is");
+            }
+            // Under the star at one end of the sweep, bare at the other.
+            if (views[0][c][1] - 1.0).abs() > 1e-6 || views[VIEWS - 1][c][1] > 0.0 || (y * across + 41.0).abs() > 6.0 {
+                continue;
+            }
+            let (x, y) = (x * across, y * across);
+            let (eye, lamp) = pose_at(&opts, LAMP_MM, DEFAULT_TILT_DEG, 1.0, 0.0);
+            let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
+            let own = luma_of(adapted_look(&sol.solved.weights[c * resp.options..(c + 1) * resp.options], x, y, (eye, lamp), resp));
+            seen.push((1.0 - resp.leak) * own + resp.leak * lightfield::luma(resp.adapted(resp.options - 1, gt, gr)) as f64);
+            let at = 200.0 / 255.0 * (carved.len() - 1) as f64;
+            let look = |i: usize| lightfield::luma(resp.adapted_look(&carved[i], gt, gr)) as f64;
+            want.push(look(at as usize) + (look(at as usize + 1) - look(at as usize)) * at.fract());
+        }
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        assert!(seen.len() > 20 && flat > 100, "{} cells under the star, {flat} beside it", seen.len());
+        println!("under the star {:.3}, carved {:.3}", mean(&seen), mean(&want));
+        assert!((mean(&seen) / mean(&want) - 1.0).abs() < 0.35, "under the star {:.3}, carved {:.3}", mean(&seen), mean(&want));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A model hides what is below it by its outline, its black parts with the rest, and only in
+    /// its own position.
+    #[test]
+    fn what_moves_hides_by_its_outline() {
+        let dir = std::env::temp_dir().join(format!("holo-outline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (black, white) = (dir.join("b.png"), dir.join("w.png"));
+        image::GrayImage::from_pixel(16, 16, image::Luma([0])).save(&black).unwrap();
+        image::GrayImage::from_pixel(16, 16, image::Luma([255])).save(&white).unwrap();
+        let across = 2.0 * reference_preset().outer_radius_mm;
+        let layer = |path: &std::path::Path, size: f64| crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: size / across, ..crate::artwork::Layer::plain() };
+        let picture = |id: &str, layer: crate::artwork::Layer, frames| Item::Picture(SceneImage { id: id.into(), name: id.into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames, layer });
+        let frame = model3d::Frame { id: "f".into(), name: "f".into(), width: 16, height: 16, layer: layer(&black, 10.0) };
+        let film = picture("film", layer(&black, 10.0), vec![frame]);
+        let still = picture("still", layer(&white, 24.0), vec![]);
+        let middle = |sc: Scene| run(&sc, 128).flat.at(0.0, -41.0 / across);
+        assert_eq!(middle(Scene::of(vec![pos("0", 0.0, 90.0).holding(vec![film.clone(), still.clone()])])), None, "black hides the picture under it");
+        assert_eq!(middle(Scene::of(vec![pos("0", 0.0, 90.0).holding(vec![still.clone()]), pos("1", 0.0, 90.0).holding(vec![film])])), Some(0), "but not another position's");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A change solves only what now shows something else, and comes out as a fresh solve does.
+    #[test]
+    fn a_changed_position_comes_out_as_solved_afresh() {
+        let preset = reference_preset();
         let shared = design::shared_codebook(0.1333);
         let opts = Options { grid: 96, ..Default::default() };
-        solve(&mixed, &opts, &shared.0, &shared.1, &reference_preset()).unwrap();
+        let at = |x: f64| pos("0", 0.0, 90.0).holding(vec![Item::Model(SceneObject { motion: slide(3.0), ..star(x, 41.0) }), Item::Model(SceneObject { motion: slide(5.0), ..star(0.0, -41.0) })]);
+        let merged = |p: &Position, before| merge(p, &[], LAMP_MM, &opts, &shared.1, &preset, before, &|_| {}).unwrap().views;
+        let first = merged(&at(0.0), None);
+        let (again, fresh) = (merged(&at(2.0), Some(&first)), merged(&at(2.0), None));
+        assert!(again.cells == fresh.cells && again.weights == fresh.weights);
+        let same = again.cells.iter().zip(&again.asked).filter(|(c, a)| first.cells.binary_search(c).is_ok_and(|i| first.asked[i] == **a)).count();
+        assert!(same > 100 && same < again.cells.len(), "{same} of {} cells unchanged", again.cells.len());
     }
 
     #[test]
@@ -1508,7 +1564,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let model = star(0.0, 41.0);
         let picture = SceneImage {
-            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0,
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 30.0 / across, ..crate::artwork::Layer::plain() },
         };
         let shared = design::shared_codebook(0.1333);
@@ -1619,7 +1675,6 @@ mod tests {
             exposure: None,
             text: None,
             frames: vec![],
-            tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1669,7 +1724,6 @@ mod tests {
             exposure: None,
             text: None,
             frames: vec![],
-            tilt_deg: 0.0,
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
         let spinning = Position { spin: true, ..pos("0", 0.0, 90.0) };
@@ -1846,7 +1900,6 @@ mod tests {
             exposure: None,
             text: None,
             frames: vec![],
-            tilt_deg: 0.0,
             layer: crate::artwork::Layer {
                 path: path.to_string_lossy().into(),
                 x: 41.0 / across,
@@ -1911,7 +1964,6 @@ mod tests {
             exposure,
             text: None,
             frames: vec![],
-            tilt_deg: 0.0,
             layer: crate::artwork::Layer {
                 path: rgbw_path.to_string_lossy().into(),
                 x: 41.0 / across,
@@ -2074,7 +2126,7 @@ mod tests {
         let grid = 96usize;
         let opts = Options { grid, ..Default::default() };
         let k = shared.1.options;
-        let is_bg = |cell: &[f32]| cell.iter().enumerate().all(|(i, &w)| if i == bg { w == 1.0 } else { w == 0.0 });
+        let is = |bg: usize, cell: &[f32]| cell.iter().enumerate().all(|(i, &w)| if i == bg { w == 1.0 } else { w == 0.0 });
 
         for phi_deg in [0.0f64, 55.0] {
             // Centred near 33 deg off 12 o'clock so part lies inside ±30° and part outside.
@@ -2083,11 +2135,17 @@ mod tests {
             let sol30 = solve(&make(30.0), &opts, &shared.0, &shared.1, &preset).unwrap();
             let sol90 = solve(&make(90.0), &opts, &shared.0, &shared.1, &preset).unwrap();
 
-            // 90° equals the raw uncropped patch written over background.
-            let raw = solve_position(&pos("0", phi_deg, 90.0), model3d::Mode::Real, obj.parallax, &[&obj], LAMP_MM, &opts, &shared.1, &preset).unwrap();
+            // 90° equals everything solved, over what is darkest there.
+            let whole = make(90.0).positions.remove(0);
+            let raw = merge(&whole, &[], LAMP_MM, &opts, &shared.1, &preset, None, &|_| {}).unwrap().views;
+            let dark = |deg: f64| {
+                let p = pos("0", phi_deg, deg);
+                let crop = flat::PositionCrop::load(&p, preset.outer_radius_mm, None).unwrap();
+                darkest_background(&crop, &poses_across(&opts, LAMP_MM, DEFAULT_TILT_DEG, phi_deg.to_radians()), &shared.1, &preset).0
+            };
             let mut uncropped = vec![0.0f32; grid * grid * k];
             for cell in uncropped.chunks_exact_mut(k) {
-                cell[bg] = 1.0;
+                cell[dark(90.0)] = 1.0;
             }
             for (j, &c) in raw.cells.iter().enumerate() {
                 let c = c as usize;
@@ -2095,6 +2153,7 @@ mod tests {
             }
             assert_eq!(sol90.solved.weights, uncropped, "phi={phi_deg}: crop 90 must equal uncropped");
 
+            let (dark30, dark90) = (dark(30.0), dark(90.0));
             let phi_rad = phi_deg.to_radians();
             let crop_rad = 30.0f64.to_radians();
             let (mut inside_lit, mut outside_lit_in_90) = (0usize, 0usize);
@@ -2106,11 +2165,11 @@ mod tests {
                 let cell30 = &sol30.solved.weights[c * k..(c + 1) * k];
                 let cell90 = &sol90.solved.weights[c * k..(c + 1) * k];
                 if outside {
-                    assert!(is_bg(cell30), "phi={phi_deg}: outside cell {c} must stay background");
-                    if !is_bg(cell90) {
+                    assert!(is(bg, cell30), "phi={phi_deg}: outside cell {c} must stay background");
+                    if !is(dark90, cell90) {
                         outside_lit_in_90 += 1;
                     }
-                } else if !is_bg(cell30) {
+                } else if !is(dark30, cell30) {
                     inside_lit += 1;
                 }
             }
@@ -2120,39 +2179,19 @@ mod tests {
     }
 
     #[test]
-    fn transform_mode_identity_motion_gives_constant_targets_and_ignores_distance() {
+    fn a_still_model_shows_the_same_in_every_view_from_any_distance() {
         let preset = reference_preset();
         let opts = Options { grid: 96, ..Default::default() };
-        let obj = SceneObject { position_mm: [0.0, 41.0, 0.0], ..star(0.0, 41.0) };
-        let p_transform = pos("0", 0.0, 30.0);
-        let anim = model3d::Mode::Transform;
-        let t_targets = position_targets(&p_transform, anim, DEFAULT_TRANSFORM_TILT_DEG, &[&obj], LAMP_MM, &opts, &preset).unwrap();
-        assert_eq!(t_targets.len(), TRANSFORM_VIEWS);
-        for v in 0..TRANSFORM_VIEWS {
-            assert_eq!(t_targets[v], t_targets[0], "view {v} should match view 0 for identity motion");
-        }
-        // Viewing distance must not affect orthographic transform targets.
-        let near = position_targets(&p_transform, anim, DEFAULT_TRANSFORM_TILT_DEG, &[&obj], LAMP_MM, &Options { distance_mm: 180.0, ..opts.clone() }, &preset).unwrap();
-        let far = position_targets(&p_transform, anim, DEFAULT_TRANSFORM_TILT_DEG, &[&obj], LAMP_MM, &Options { distance_mm: 600.0, ..opts.clone() }, &preset).unwrap();
-        assert_eq!(near, far, "transform targets must be independent of viewing distance");
-
-        // Non-identity motion must shift targets between t=0 and t=1.
-        let mut moved = obj.clone();
-        moved.motion = model3d::Motion {
-            preset: "slideX".into(),
-            matrix: vec![],
-            samples: vec![
-                [1.0, 0.0, 0.0, -10.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-                [1.0, 0.0, 0.0, 10.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
-            ],
-            vars: vec![],
-        };
-        let anim_targets = position_targets(&p_transform, anim, DEFAULT_TRANSFORM_TILT_DEG, &[&moved], LAMP_MM, &opts, &preset).unwrap();
-        assert_ne!(anim_targets[0], anim_targets[TRANSFORM_VIEWS - 1], "sliding motion should change target across views");
+        let views = |motion: model3d::Motion, distance_mm: f64| drawn(&pos("0", 0.0, 30.0).holding(vec![Item::Model(SceneObject { motion, ..star(0.0, 41.0) })]), &Options { distance_mm, ..opts.clone() }, &preset);
+        let still = views(Default::default(), 350.0);
+        assert!(still.iter().all(|v| *v == still[0]));
+        assert_eq!(views(Default::default(), 180.0), still);
+        let moved = views(slide(10.0), 350.0);
+        assert_ne!(moved[0], moved[VIEWS - 1]);
     }
 
     #[test]
-    fn transform_mode_spinning_star_separates_start_and_end_frames() {
+    fn a_spinning_star_separates_start_and_end_frames() {
         let shared = design::shared_codebook(0.1333);
         let (cb, resp) = (&shared.0, &shared.1);
         let preset = reference_preset();
@@ -2176,18 +2215,15 @@ mod tests {
             scale_mm: [30.0; 3],
                         style: ink::Style::default(),
             motion: model3d::Motion { preset: "spinY".into(), matrix: vec![], samples, vars: vec![] },
-            mode: model3d::Mode::Transform,
-            parallax: 2.0,
-            tilt_deg: 0.0,
         };
         let p0 = pos("0", 0.0, 30.0);
         let lamp = [225.0, 0.0, 400.0];
         let sc = Scene { lamp_mm: Some(lamp), ..Scene::of(vec![p0.clone().holding(vec![Item::Model(obj.clone())])]) };
-        let opts = Options { grid, chroma_weight: 1.0, exposure: 1.0, wide: 0.3, ..Default::default() };
+        let opts = Options { grid, ..Default::default() };
         let sol = solve(&sc, &opts, cb, resp, &preset).unwrap();
-        let tilt = tilt_of(&obj);
+        let tilt = DEFAULT_TILT_DEG;
 
-        let targets = position_targets(&p0, obj.mode, tilt, &[&obj], lamp, &opts, &preset).unwrap();
+        let targets: Vec<Vec<f32>> = drawn(&sc.positions[0], &opts, &preset).iter().map(|v| v.iter().map(|c| c[0]).collect()).collect();
         let region: Vec<usize> = (0..grid * grid).filter(|&c| targets.iter().any(|t| t[c] > LIT)).collect();
         let pearson = |a: &[f64], b: &[f32]| -> f64 {
             let n = region.len() as f64;
@@ -2200,7 +2236,7 @@ mod tests {
             if d < 1e-12 { 0.0 } else { (sab - sa * sb / n) / d }
         };
         let render_at = |t: f64| -> Vec<f64> {
-            let (e, l) = transform_pose(&opts, lamp, tilt, t, 0.0);
+            let (e, l) = pose_at(&opts, lamp, tilt, t, 0.0);
             super::super::lightfield::render_float(&sol.solved, resp, &preset, e, l, grid, true)
                 .into_iter()
                 .map(super::super::lightfield::luma)
@@ -2209,16 +2245,16 @@ mod tests {
         let r0 = render_at(0.0);
         let r_mid = render_at(0.5);
         let r1 = render_at(1.0);
-        let mid_v = TRANSFORM_VIEWS / 2;
-        let (c00, c01, c0m) = (pearson(&r0, &targets[0]), pearson(&r0, &targets[TRANSFORM_VIEWS - 1]), pearson(&r0, &targets[mid_v]));
-        let (c11, c10, c1m) = (pearson(&r1, &targets[TRANSFORM_VIEWS - 1]), pearson(&r1, &targets[0]), pearson(&r1, &targets[mid_v]));
-        let (cmm, cm0, cm1) = (pearson(&r_mid, &targets[mid_v]), pearson(&r_mid, &targets[0]), pearson(&r_mid, &targets[TRANSFORM_VIEWS - 1]));
+        let mid_v = VIEWS / 2;
+        let (c00, c01, c0m) = (pearson(&r0, &targets[0]), pearson(&r0, &targets[VIEWS - 1]), pearson(&r0, &targets[mid_v]));
+        let (c11, c10, c1m) = (pearson(&r1, &targets[VIEWS - 1]), pearson(&r1, &targets[0]), pearson(&r1, &targets[mid_v]));
+        let (cmm, cm0, cm1) = (pearson(&r_mid, &targets[mid_v]), pearson(&r_mid, &targets[0]), pearson(&r_mid, &targets[VIEWS - 1]));
 
         // Unlit cell inside the kept sector uses the darkest transform background.
         let bg_default = design::background_entry(cb).unwrap();
-        let poses = transform_poses(&opts, lamp, tilt, 0.0);
+        let poses = poses_across(&opts, lamp, tilt, 0.0);
         let crop0 = flat::PositionCrop::load(&p0, preset.outer_radius_mm, None).unwrap();
-        let (t_bg, t_bg_max) = transform_background(&crop0, &poses, resp, &preset);
+        let (t_bg, t_bg_max) = darkest_background(&crop0, &poses, resp, &preset);
         let mut default_max = 0.0f64;
         let ro = preset.outer_radius_mm;
         for &(eye, lamp) in &poses {
@@ -2249,9 +2285,9 @@ mod tests {
     }
 
     #[test]
-    fn scene_json_without_mode_motion_parallax_deserializes_with_defaults() {
+    fn a_scene_without_motion_reads_with_defaults() {
         let json = r#"{
-            "version": 3,
+            "version": 4,
             "positions": [{"id": "p0", "name": "", "phiDeg": 15.0, "items": [{
                 "kind": "model",
                 "id": "o0",
@@ -2265,39 +2301,22 @@ mod tests {
         let s: Scene = serde_json::from_str(json).unwrap();
         assert_eq!(s.positions.len(), 1);
         let o = s.models().next().unwrap();
-        assert_eq!(o.mode, model3d::Mode::Real);
-        assert_eq!(o.parallax, 2.0);
         assert_eq!(o.scale_mm, [22.0; 3], "one size is the same on all three axes");
         assert!(s.positions[0].crops.is_empty(), "a position without crops keeps the whole ring");
         assert_eq!(o.motion.sample(0.5), model3d::IDENTITY_MAT4);
         assert!(o.motion.samples.is_empty());
     }
 
-    /// Three positions, the last of two models, as seen turning the disc.
     #[test]
-    #[ignore]
-    fn look_positions() {
-        let girl = |x: f64, y: f64, rot: [f64; 3], size: f64| SceneObject { path: std::env::var("MODEL").unwrap(), rotation_deg: rot, scale_mm: [size; 3], position_mm: [x, y, 0.0], ..star(x, y) };
-        let s = spread(&[0.0, 120.0, 240.0], vec![("0", girl(0.0, 41.0, [0.0; 3], 32.0)), ("1", star(0.0, 41.0)), ("2", girl(-10.0, 41.0, [0.0, 40.0, 0.0], 28.0)), ("2", star(10.0, 41.0))]);
+    fn a_solve_tells_how_far_it_is() {
         let shared = design::shared_codebook(0.1333);
-        let t0 = std::time::Instant::now();
-        let solved = run(&s, 384);
-        println!("{:?}", t0.elapsed());
-        let _ = solved;
-        let n = 300usize;
-        let mut out = image::RgbaImage::new((n * 6) as u32, n as u32);
-        for (i, (deg, head)) in [(0.0f64, -30.0), (0.0, 30.0), (60.0, 0.0), (120.0, 0.0), (240.0, -30.0), (240.0, 30.0)].into_iter().enumerate() {
-            let a = deg.to_radians();
-            let (e, l) = eye_and_lamp(&Options::default(), LAMP_MM, head, a);
-            let px = design::render(&solved.solved, &shared.1, &reference_preset(), &ViewSpec::lamp("", e, l), n, 1.0);
-            for j in 0..n * n {
-                let q = turn([(j % n) as f64 + 0.5 - n as f64 / 2.0, (j / n) as f64 + 0.5 - n as f64 / 2.0, 0.0], a);
-                let (u, v) = ((q[0] + n as f64 / 2.0) as usize, (q[1] + n as f64 / 2.0) as usize);
-                let o = (v.min(n - 1) * n + u.min(n - 1)) * 4;
-                out.put_pixel((i * n + j % n) as u32, (j / n) as u32, image::Rgba([px[o], px[o + 1], px[o + 2], px[o + 3]]));
-            }
-        }
-        out.save(std::env::var("HOLO_OUT").unwrap()).unwrap();
+        let opts = Options { grid: 128, ..Default::default() };
+        let told = Mutex::new(vec![]);
+        solve_telling(&spread(&[0.0, 90.0], vec![("0", star(0.0, 40.5)), ("1", star(0.0, 40.5))]), &opts, &shared.0, &shared.1, &reference_preset(), &|f| told.lock().unwrap().push(f)).unwrap();
+        let told = told.into_inner().unwrap();
+        let near = |share: f64| told.iter().any(|f| (f - share).abs() < 0.02);
+        assert!(told.iter().all(|f| (0.0..=1.0 + 1e-9).contains(f)));
+        assert!([0.1, 0.3, 0.5, 0.8, 1.0].into_iter().all(near), "{told:?}");
     }
 
     /// Where the time goes, for a scene of three positions.
@@ -2323,54 +2342,6 @@ mod tests {
         }
     }
 
-    /// How much of the parallax asked for a disc delivers. The shift is found by sliding the
-    /// middle picture to match, per row, so uneven colour and background do not pass for motion.
-    #[test]
-    #[ignore]
-    fn measure_parallax() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let n = 512usize;
-        let mm = 2.0 * preset.outer_radius_mm / n as f64;
-        for (chroma, gain) in [(0.3, 1.0), (0.0, 1.0), (0.3, 1.5), (0.3, 2.0), (0.1, 2.0), (0.3, 3.0)] {
-            let mut line = String::new();
-            for z in [-12.0f64, -6.0, 6.0, 12.0] {
-                let o = SceneObject { position_mm: [0.0, 41.0, z], ..star(0.0, 41.0) };
-                let opts = Options { grid: 384, chroma_weight: chroma, ..Default::default() };
-                let sc = scene(&[0.0], vec![SceneObject { parallax: gain, ..o.clone() }]);
-                let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
-                let view = |h: f64| -> Vec<f64> {
-                    let (e, l) = eye_and_lamp(&opts, LAMP_MM, h, 0.0);
-                    super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, n, false).iter().map(|p| (0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]) as f64).collect()
-                };
-                // What a window would show, drawn sharp from the same place.
-                let mesh = [place(&model3d::load_mesh_or_builtin(&o.path).unwrap(), &o, 0.0, 0.0).unwrap()];
-                let ideal = |h: f64| -> Vec<f64> {
-                    let (e, l) = eye_and_lamp(&opts, LAMP_MM, h, 0.0);
-                    model3d::render_scene_light(&mesh, &ViewSpec::lamp("", e, l), 0.0, n, preset.inner_radius_mm, preset.outer_radius_mm).iter().map(|&v| v as f64).collect()
-                };
-                // Where along x the sharp star, seen from the middle, best matches the picture.
-                let mid = ideal(0.0);
-                let find = |p: &[f64]| -> (f64, f64) {
-                    let (mut best, mut at) = (f64::NEG_INFINITY, 0.0);
-                    for d in -60i32..=60 {
-                        let (mut ab, mut a, mut b, mut aa, mut bb, mut c) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-                        for y in 20..140usize { for x in 180..332usize {
-                            let (q, m) = (p[y * n + x], mid[y * n + (x as i32 - d) as usize]);
-                            ab += q * m; a += q; b += m; aa += q * q; bb += m * m; c += 1.0;
-                        } }
-                        let r = (ab - a * b / c) / ((aa - a * a / c) * (bb - b * b / c)).sqrt().max(1e-9);
-                        if r > best { best = r; at = d as f64 * mm; }
-                    }
-                    (at, best)
-                };
-                let (lo, hi, il, ih) = (find(&view(-32.0)), find(&view(32.0)), find(&ideal(-32.0)), find(&ideal(32.0)));
-                line += &format!("  z{z:+}: {:+.2}/{:+.2} ({:.0}%) match {:.2}", hi.0 - lo.0, ih.0 - il.0, 100.0 * (hi.0 - lo.0) / (ih.0 - il.0), (lo.1 + hi.1) / 2.0);
-            }
-            println!("chroma {chroma} gain {gain}:{line}");
-        }
-    }
-
     /// Writes what the graphics card is given and what `design::render` makes of the same scene.
     #[test]
     #[ignore]
@@ -2388,129 +2359,6 @@ mod tests {
         }
     }
 
-    /// How white the subject is, by what is asked for and where it is seen from.
-    #[test]
-    #[ignore]
-    fn measure_white() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let o = star(0.0, 41.0);
-        for (parallax, chroma) in [(2.0, 0.0), (2.0, 0.1), (2.0, 0.3), (2.0, 1.0), (2.0, 3.0), (1.0, 1.0)] {
-            let opts = Options { grid: 256, chroma_weight: chroma, ..Default::default() };
-            let sc = scene(&[0.0], vec![SceneObject { parallax: parallax, ..o.clone() }]);
-            let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
-            let mut line = String::new();
-            for (name, h, lamp) in [("head -30", -30.0, LAMP_MM), ("head 0", 0.0, LAMP_MM), ("head 30", 30.0, LAMP_MM)] {
-                let (e, l) = eye_and_lamp(&opts, lamp, h, 0.0);
-                let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, 256, true);
-                let mut c = [0.0f64; 3];
-                let (mut sat, mut n) = (0.0, 0.0);
-                for (i, p) in px.iter().enumerate() {
-                    let x = ((i % 256) as f64 + 0.5 - 128.0) / 256.0 * 2.0 * preset.outer_radius_mm;
-                    let y = ((i / 256) as f64 + 0.5 - 128.0) / 256.0 * 2.0 * preset.outer_radius_mm;
-                    if x.hypot(y + 41.0) < 6.0 {
-                        for k in 0..3 { c[k] += p[k] as f64; }
-                        let m = p.iter().cloned().fold(0.0f32, f32::max);
-                        sat += ((m - p.iter().cloned().fold(9.0f32, f32::min)) / m.max(1e-6)) as f64;
-                        n += 1.0;
-                    }
-                }
-                line += &format!("  {name}: rgb {:.2} {:.2} {:.2} sat {:.2}", c[0] / n, c[1] / n, c[2] / n, sat / n);
-            }
-            println!("parallax {parallax} chroma {chroma}:{line}");
-        }
-    }
-
-    /// The drawing, and the disc it makes, against Lambert grey, from in and outside the window.
-    #[test]
-    #[ignore]
-    fn look_ink() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let out_dir = std::env::var("HOLO_OUT").unwrap();
-        let (n, crop) = (900usize, 300u32);
-        for (mi, path) in std::env::var("MODELS").unwrap().split(':').enumerate() {
-            let o = SceneObject { path: path.into(), scale_mm: [34.0; 3], position_mm: [0.0, 41.0, 0.0], ..star(0.0, 41.0) };
-            let mut sheet = image::RgbaImage::new(crop * 7, crop * 5);
-            let mut put = |px: &dyn Fn(usize) -> [u8; 3], col: u32, row: u32| {
-                for y in 0..crop { for x in 0..crop {
-                    let c = px(y as usize * n + x as usize + (n - crop as usize) / 2);
-                    sheet.put_pixel(col * crop + x, row * crop + y, image::Rgba([c[0], c[1], c[2], 255]));
-                } }
-            };
-            let enc = |v: f64| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
-            let flat = ink::Style { lines: 0.0, shading: 0.75, texture: 0.0 };
-            let _ = flat;
-            for (row, (thickness_mm, parallax)) in [(0.0, 2.0), (6.0, 2.0), (3.0, 2.0), (3.0, 3.0), (1.5, 3.0)].into_iter().enumerate() {
-                let style = ink::Style::default();
-                let mesh = [(place(&model3d::load_mesh_or_builtin(path).unwrap(), &o, 0.0, thickness_mm).unwrap(), style)];
-                let opts = Options::default();
-                let drawn = ink::draw(&mesh, &[], [0.0, 0.0, 350.0], 0.0, n, preset.inner_radius_mm, preset.outer_radius_mm);
-                put(&|i| [enc(drawn[i] as f64); 3], 0, row as u32);
-                let t = std::time::Instant::now();
-                let sc = scene(&[0.0], vec![SceneObject { parallax: parallax, ..o.clone() }]);
-                let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
-                println!("{mi} row {row}: {:?}", t.elapsed());
-                for (col, h) in [0.0, -35.0, 35.0, -90.0, 90.0].into_iter().enumerate() {
-                    let (e, l) = eye_and_lamp(&opts, LAMP_MM, h, 0.0);
-                    let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, n, true);
-                    put(&|i| px[i].map(|v| enc(v as f64 * 1.6)), col as u32 + 1, row as u32);
-                }
-                let a = 9f64.to_radians();
-                let e = [350.0 * a.sin(), 0.0, 350.0 * a.cos()];
-                let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, [e[0] + 12.0, e[1] - 8.0, e[2]], n, true);
-                put(&|i| px[i].map(|v| enc(v as f64 * 1.6)), 6, row as u32);
-            }
-            sheet.save(format!("{out_dir}/ink{mi}.png")).unwrap();
-        }
-    }
-    /// A model that turns as the disc turns: N positions round the disc, each the model turned on
-    /// by 360/N, seen across a sweep of disc angles at 1x, full disc, default lamp.
-    #[test]
-    #[ignore]
-    fn look_turntable() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let out_dir = std::env::var("HOLO_OUT").unwrap();
-        let path = std::env::var("MODEL").unwrap();
-        let n_pos: usize = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
-        let scale: f64 = std::env::var("SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(45.0);
-        let parallax: f64 = std::env::var("PARALLAX").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-        let phis: Vec<f64> = (0..n_pos).map(|k| k as f64 * 360.0 / n_pos as f64).collect();
-        let objects = phis.iter().enumerate().map(|(k, &phi)| SceneObject {
-            id: format!("m{k}"), path: path.clone(), name: "m".into(), visible: true,
-            position_mm: [0.0, 41.0, 0.0], rotation_deg: [0.0, phi, 0.0], scale_mm: [scale; 3], style: ink::Style::default(),
-            motion: model3d::Motion::default(),
-            mode: Default::default(),
-            parallax,
-            tilt_deg: 0.0,
-        }).collect::<Vec<_>>();
-        let ids: Vec<String> = (0..n_pos).map(|k| k.to_string()).collect();
-        let opts = Options { grid: 384, ..Default::default() };
-        let sc = spread(&phis, ids.iter().map(String::as_str).zip(objects).collect());
-        let t = std::time::Instant::now();
-        let sol = solve(&sc, &opts, &shared.0, &shared.1, &preset).unwrap();
-        println!("solve {:?}", t.elapsed());
-        let n = 320usize;
-        let sweep: Vec<f64> = (0..12).map(|i| i as f64 * 7.5).collect();
-        let mut sheet = image::RgbaImage::new(n as u32 * 6, n as u32 * 2);
-        let enc = |v: f64| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
-        for (i, &psi) in sweep.iter().enumerate() {
-            let (e, l) = eye_and_lamp(&opts, LAMP_MM, 0.0, psi.to_radians());
-            let px = super::super::lightfield::render_float(&sol.solved, &shared.1, &preset, e, l, n, true);
-            // Turn the picture back so the viewer's up is up.
-            let (c, s) = (psi.to_radians().cos(), psi.to_radians().sin());
-            for y in 0..n { for x in 0..n {
-                let (dx, dy) = (x as f64 + 0.5 - n as f64 / 2.0, y as f64 + 0.5 - n as f64 / 2.0);
-                let (sx, sy) = (c * dx + s * dy + n as f64 / 2.0, -s * dx + c * dy + n as f64 / 2.0);
-                let col = if sx >= 0.0 && sy >= 0.0 && (sx as usize) < n && (sy as usize) < n {
-                    px[sy as usize * n + sx as usize].map(|v| enc(v as f64))
-                } else { [0, 0, 0] };
-                sheet.put_pixel((i % 6) as u32 * n as u32 + x as u32, (i / 6) as u32 * n as u32 + y as u32, image::Rgba([col[0], col[1], col[2], 255]));
-            } }
-        }
-        sheet.save(format!("{out_dir}/turntable-{n_pos}.png")).unwrap();
-    }
     /// One model as the app would have it, for the graphics card and for `render_float`, to compare.
     #[test]
     #[ignore]
@@ -2532,1170 +2380,5 @@ mod tests {
         let px = design::render(&sol.solved, &shared.1, &preset, &ViewSpec::lamp("", e, l), n, 1.0);
         let img = image::RgbImage::from_fn(n as u32, n as u32, |x, y| { let i = (y as usize * n + x as usize) * 4; image::Rgb([px[i], px[i + 1], px[i + 2]]) });
         img.save(format!("{out}/design-render.png")).unwrap();
-    }
-    /// Frames by turn: frame k is the model turned by k * 360/F, seen with the disc turned by the
-    /// same, the whole top half of the disc. Solved jointly, then swept in finer steps.
-    #[test]
-    #[ignore]
-    fn look_frames() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let out = std::env::var("HOLO_OUT").unwrap();
-        let path = std::env::var("MODEL").unwrap();
-        let frames: usize = std::env::var("F").ok().and_then(|v| v.parse().ok()).unwrap_or(24);
-        let span: f64 = std::env::var("SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(360.0);
-        let scale: f64 = std::env::var("SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(60.0);
-        let grid = 384;
-        let opts = Options::default();
-        let lamp: V3 = std::env::var("LAMP").ok().map(|v| { let p: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect(); [p[0], p[1], p[2]] }).unwrap_or(LAMP_MM);
-        let mesh = model3d::load_mesh_or_builtin(&path).unwrap();
-        let mut views = Vec::new();
-        for k in 0..frames {
-            let psi = k as f64 * 360.0 / frames as f64;
-            let o = SceneObject { path: path.clone(), scale_mm: [scale; 3], position_mm: [0.0, 36.0, 0.0], rotation_deg: [0.0, k as f64 * span / frames as f64, 0.0], ..star(0.0, 36.0) };
-            let m = [(place(&mesh, &o, psi.to_radians(), 1.0).unwrap(), ink::Style::default())];
-            let (e, l) = eye_and_lamp(&opts, lamp, 0.0, psi.to_radians());
-            let drawn = ink::draw(&m, &[], e, psi.to_radians(), grid, preset.inner_radius_mm, preset.outer_radius_mm);
-            let img = image::GrayImage::from_fn(grid as u32, grid as u32, |x, y| image::Luma([(drawn[y as usize * grid + x as usize].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8]));
-            let f = format!("{out}/frame{k}.png");
-            img.save(&f).unwrap();
-            views.push(ViewSpec::lamp(f, e, l));
-        }
-        let t = std::time::Instant::now();
-        let solved = design::solve(&design::DesignInput { views, chroma_weight: 1.0, exposure: 0.6, grid }, &shared.1, &preset).unwrap();
-        println!("solve {:?}", t.elapsed());
-        let n = 300usize;
-        let step = 360.0 / frames as f64;
-        let sweep: Vec<f64> = (0..12).map(|i| i as f64 * step / 2.0).collect();
-        let mut sheet = image::RgbaImage::new(n as u32 * 6, n as u32 * 2);
-        let enc = |v: f64| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
-        for (i, &psi) in sweep.iter().enumerate() {
-            let (e, l) = eye_and_lamp(&opts, lamp, 0.0, psi.to_radians());
-            let px = super::super::lightfield::render_float(&solved, &shared.1, &preset, e, l, n, true);
-            let (c, s) = (psi.to_radians().cos(), psi.to_radians().sin());
-            for y in 0..n { for x in 0..n {
-                let (dx, dy) = (x as f64 + 0.5 - n as f64 / 2.0, y as f64 + 0.5 - n as f64 / 2.0);
-                let (sx, sy) = (c * dx - s * dy + n as f64 / 2.0, s * dx + c * dy + n as f64 / 2.0);
-                let col = if sx >= 0.0 && sy >= 0.0 && (sx as usize) < n && (sy as usize) < n { px[sy as usize * n + sx as usize].map(|v| enc(v as f64)) } else { [0, 0, 0] };
-                sheet.put_pixel((i % 6) as u32 * n as u32 + x as u32, (i / 6) as u32 * n as u32 + y as u32, image::Rgba([col[0], col[1], col[2], 255]));
-            } }
-        }
-        sheet.save(format!("{out}/frames-{frames}-{}.png", std::env::var("LAMP").unwrap_or_default())).unwrap();
-    }
-}
-
-#[cfg(test)]
-mod frames_study {
-    use super::*;
-    use crate::media::Media;
-    use crate::holo::{codebook, design, lightfield, model3d, scene};
-    use crate::preset::reference_preset;
-    use crate::rng::SplitMix64;
-
-    const GRID: usize = 256;
-    const OBJ_Y_SCENE: f64 = 41.0;
-    const OBJ_Y_DISC: f64 = -41.0;
-
-    fn out_dir() -> String {
-        let dir = std::env::var("HOLO_OUT").unwrap_or_else(|_| std::env::temp_dir().join("frames-study").to_string_lossy().into());
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    fn sway_poses(opts: &Options, lamp_mm: V3, views: usize, half_span_mm: f64) -> Vec<(V3, V3)> {
-        let denom = (views - 1).max(1) as f64;
-        (0..views)
-            .map(|i| eye_and_lamp(opts, lamp_mm, half_span_mm * (2.0 * i as f64 / denom - 1.0), 0.0))
-            .collect()
-    }
-
-    fn sway_wide_poses(opts: &Options, lamp_mm: V3, views: usize) -> Vec<(V3, V3, usize)> {
-        WIDE_MM
-            .iter()
-            .flat_map(|&h| [(-h, 0usize), (h, views - 1)])
-            .map(|(head, rv)| {
-                let (e, l) = eye_and_lamp(opts, lamp_mm, head, 0.0);
-                (e, l, rv)
-            })
-            .collect()
-    }
-
-    fn tilt_poses(opts: &Options, lamp_mm: V3, views: usize, start_deg: f64, end_deg: f64) -> Vec<(V3, V3)> {
-        let denom = (views - 1).max(1) as f64;
-        (0..views)
-            .map(|i| {
-                let deg = start_deg + (end_deg - start_deg) * (i as f64 / denom);
-                tilted_eye_and_lamp(opts, lamp_mm, deg.to_radians(), 0.0)
-            })
-            .collect()
-    }
-
-    fn tilt_wide_poses(opts: &Options, lamp_mm: V3, views: usize, start_deg: f64, end_deg: f64) -> Vec<(V3, V3, usize)> {
-        let step = (end_deg - start_deg).signum();
-        let mut out = Vec::new();
-        for &d in &[3.0f64, 6.0, 10.0, 15.0] {
-            let (e0, l0) = tilted_eye_and_lamp(opts, lamp_mm, (start_deg - step * d).to_radians(), 0.0);
-            let (e1, l1) = tilted_eye_and_lamp(opts, lamp_mm, (end_deg + step * d).to_radians(), 0.0);
-            if e0[2] > 5.0 && l0[2] > 5.0 {
-                out.push((e0, l0, 0));
-            }
-            if e1[2] > 5.0 && l1[2] > 5.0 {
-                out.push((e1, l1, views - 1));
-            }
-        }
-        out
-    }
-
-    fn gt_stats(poses: &[(V3, V3)], x: f64, y: f64) -> (f64, f64, bool, f64) {
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut min_lamp_z = f64::INFINITY;
-        for &(eye, lamp) in poses {
-            let (gt, _) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
-            lo = lo.min(gt);
-            hi = hi.max(gt);
-            min_lamp_z = min_lamp_z.min(lamp[2]).min(eye[2]);
-        }
-        let crosses_zero = lo < 0.0 && hi > 0.0;
-        (lo, hi, crosses_zero, min_lamp_z)
-    }
-
-    fn svd_independent_views(poses: &[(V3, V3)], resp: &Responses, x: f64, y: f64) -> (usize, usize, Vec<f64>) {
-        let rows = poses.len();
-        let k = resp.options;
-        let mut a = Vec::with_capacity(rows * k);
-        for &(eye, lamp) in poses {
-            let (gt, gr) = scene::g_at(&scene::Scene { light_mm: lamp, camera_mm: eye, ..Default::default() }, x, y);
-            let mut row: Vec<f64> = (0..k).map(|j| lightfield::luma(resp.at(j, gt, gr))).collect();
-            let mean = row.iter().sum::<f64>() / k as f64;
-            for v in &mut row {
-                *v = (*v - mean) * (1.0 - resp.leak);
-            }
-            a.extend(row);
-        }
-        let sv = lightfield::singular_values(&a, rows, k);
-        let rms: Vec<f64> = sv.iter().map(|s| s / (rows as f64).sqrt()).collect();
-        let top = rms.first().copied().unwrap_or(0.0).max(1e-12);
-        let n5 = rms.iter().filter(|&&s| s >= 0.05 * top).count();
-        let n3 = rms.iter().filter(|&&s| s >= 0.03 * top).count();
-        (n5, n3, rms)
-    }
-
-    /// Correlated target: builtin star at [0, 41, 0], scale 30 mm, spinning 180 deg around Y.
-    fn make_star_targets(views: usize, grid: usize, preset: &DiscGeometryPreset, flat_bw: bool) -> Vec<Vec<f32>> {
-        let samples: Vec<[f64; 16]> = (0..=64)
-            .map(|i| {
-                let rad = (i as f64 / 64.0 * 180.0).to_radians();
-                let (s, c) = rad.sin_cos();
-                [
-                    c, 0.0, s, 0.0,
-                    0.0, 1.0, 0.0, 0.0,
-                    -s, 0.0, c, 0.0,
-                    0.0, 0.0, 0.0, 1.0,
-                ]
-            })
-            .collect();
-        let style = if flat_bw {
-            ink::Style { lines: 0.0, shading: 0.0, texture: 0.0 }
-        } else {
-            ink::Style::default()
-        };
-        let obj = SceneObject {
-            id: "star".into(),
-            path: model3d::BUILTIN_SAMPLE_PATH.into(),
-            name: "star".into(),
-            visible: true,
-            position_mm: [0.0, OBJ_Y_SCENE, 0.0],
-            rotation_deg: [0.0, 0.0, 0.0],
-            scale_mm: [30.0; 3],
-                        style,
-            motion: model3d::Motion { preset: "spinY".into(), matrix: vec![], samples, vars: vec![] },
-            mode: model3d::Mode::Transform,
-            parallax: 2.0,
-            tilt_deg: 0.0,
-        };
-        let pos = Position {
-            id: "0".into(),
-            name: String::new(),
-            phi_deg: 0.0,
-            crops: vec![],
-            neutral: None, spin: false, lamp_mm: None, distance_mm: None,
-            items: vec![],
-        };
-        let opts = Options { grid, ..Default::default() };
-        position_targets_n(&pos, obj.mode, tilt_of(&obj), &[&obj], LAMP_MM, &opts, preset, views).unwrap()
-    }
-
-    /// Uncorrelated target A: `views` low-correlation 5x5 binary block glyphs in a 28x28 mm box at (0, -41).
-    /// Every frame lights exactly 6 of 25 tiles; any two frames share <= 2 tiles (pairwise corr <= 0.123).
-    fn make_uncorrelated_glyphs(views: usize, grid: usize, preset: &DiscGeometryPreset) -> Vec<Vec<f32>> {
-        let mut rng = SplitMix64(0x1234_5678_9ABC_DEF0);
-        let mut patterns: Vec<u32> = Vec::with_capacity(views);
-        for max_overlap in [2u32, 3, 4] {
-            let mut tries = 0usize;
-            while patterns.len() < views && tries < 200_000 {
-                tries += 1;
-                let mut mask = 0u32;
-                while mask.count_ones() < 6 {
-                    let bit = (rng.next_u64() % 25) as u32;
-                    mask |= 1u32 << bit;
-                }
-                if patterns.iter().all(|&p| (p & mask).count_ones() <= max_overlap) {
-                    patterns.push(mask);
-                }
-            }
-            if patterns.len() >= views {
-                break;
-            }
-        }
-        let ro = preset.outer_radius_mm;
-        let half = 14.0f64;
-        patterns
-            .iter()
-            .map(|&mask| {
-                let mut img = vec![0.0f32; grid * grid];
-                for cy in 0..grid {
-                    let y = ((cy as f64 + 0.5) / grid as f64 - 0.5) * 2.0 * ro;
-                    let ty = (y - (OBJ_Y_DISC - half)) / (2.0 * half);
-                    if !(0.0..1.0).contains(&ty) {
-                        continue;
-                    }
-                    let gy = (ty * 5.0).floor() as usize;
-                    for cx in 0..grid {
-                        let x = ((cx as f64 + 0.5) / grid as f64 - 0.5) * 2.0 * ro;
-                        let tx = (x + half) / (2.0 * half);
-                        if !(0.0..1.0).contains(&tx) {
-                            continue;
-                        }
-                        let gx = (tx * 5.0).floor() as usize;
-                        let bit = (gy.min(4) * 5 + gx.min(4)) as u32;
-                        if (mask >> bit) & 1 != 0 {
-                            let m = model3d::radial_mask(x, y, preset.inner_radius_mm, ro) as f32;
-                            img[cy * grid + cx] = m;
-                        }
-                    }
-                }
-                img
-            })
-            .collect()
-    }
-
-    /// 24 recognizable bold 7x7 shapes & digits/letters, ordered so neighbours are dissimilar.
-    const SHAPES_7X7: [&[&str; 7]; 24] = [
-        // 0: big '+'
-        &["..###..", "..###..", "#######", "#######", "#######", "..###..", "..###.."],
-        // 1: '0' / hollow box
-        &["#######", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#######"],
-        // 2: '1'
-        &["...##..", "..###..", ".####..", "...##..", "...##..", "...##..", ".######"],
-        // 3: 'X'
-        &["##...##", ".##.##.", "..###..", "...#...", "..###..", ".##.##.", "##...##"],
-        // 4: top-left / bottom-right blocks
-        &["####...", "####...", "####...", ".......", "...####", "...####", "...####"],
-        // 5: '2'
-        &[".#####.", "##...##", ".....##", "..####.", ".##....", "##.....", "#######"],
-        // 6: vertical bars
-        &["##...##", "##...##", "##...##", "##...##", "##...##", "##...##", "##...##"],
-        // 7: '3'
-        &[".#####.", ".....##", ".....##", "..####.", ".....##", ".....##", ".#####."],
-        // 8: up triangle
-        &["...#...", "..###..", "..###..", ".#####.", ".#####.", "#######", "#######"],
-        // 9: '4'
-        &["##...##", "##...##", "##...##", "#######", ".....##", ".....##", ".....##"],
-        // 10: horizontal bars
-        &["#######", "#######", ".......", ".......", ".......", "#######", "#######"],
-        // 11: '7'
-        &["#######", ".....##", "....##.", "...##..", "..##...", "..##...", "..##..."],
-        // 12: diamond
-        &["...#...", "..###..", ".#####.", "#######", ".#####.", "..###..", "...#..."],
-        // 13: 'L'
-        &["##.....", "##.....", "##.....", "##.....", "##.....", "#######", "#######"],
-        // 14: bottom-left / top-right blocks
-        &["...####", "...####", "...####", ".......", "####...", "####...", "####..."],
-        // 15: 'T'
-        &["#######", "#######", "..###..", "..###..", "..###..", "..###..", "..###.."],
-        // 16: down triangle
-        &["#######", "#######", ".#####.", ".#####.", "..###..", "..###..", "...#..."],
-        // 17: 'A'
-        &["..###..", ".##.##.", "##...##", "#######", "##...##", "##...##", "##...##"],
-        // 18: 4 corners
-        &["##...##", "##...##", ".......", ".......", ".......", "##...##", "##...##"],
-        // 19: 'Z'
-        &["#######", "....##.", "...##..", "..##...", ".##....", "##.....", "#######"],
-        // 20: center square
-        &[".......", ".#####.", ".#####.", ".#####.", ".#####.", ".#####.", "......."],
-        // 21: 'U'
-        &["##...##", "##...##", "##...##", "##...##", "##...##", "##...##", ".#####."],
-        // 22: diagonal slash
-        &[".....##", "....###", "...###.", "..###..", ".###...", "###....", "##....."],
-        // 23: 'H'
-        &["##...##", "##...##", "##...##", "#######", "##...##", "##...##", "##...##"],
-    ];
-
-    fn make_shapes_digits(views: usize, grid: usize, preset: &DiscGeometryPreset) -> Vec<Vec<f32>> {
-        let ro = preset.outer_radius_mm;
-        let half = 14.0f64;
-        (0..views)
-            .map(|k| {
-                let pat = SHAPES_7X7[k % SHAPES_7X7.len()];
-                let mut img = vec![0.0f32; grid * grid];
-                for cy in 0..grid {
-                    let y = ((cy as f64 + 0.5) / grid as f64 - 0.5) * 2.0 * ro;
-                    let ty = (y - (OBJ_Y_DISC - half)) / (2.0 * half);
-                    if !(0.0..1.0).contains(&ty) {
-                        continue;
-                    }
-                    let gy = ((ty * 7.0).floor() as usize).min(6);
-                    let row = pat[gy].as_bytes();
-                    for cx in 0..grid {
-                        let x = ((cx as f64 + 0.5) / grid as f64 - 0.5) * 2.0 * ro;
-                        let tx = (x + half) / (2.0 * half);
-                        if !(0.0..1.0).contains(&tx) {
-                            continue;
-                        }
-                        let gx = ((tx * 7.0).floor() as usize).min(6);
-                        if row[gx] == b'#' {
-                            let m = model3d::radial_mask(x, y, preset.inner_radius_mm, ro) as f32;
-                            img[cy * grid + cx] = m;
-                        }
-                    }
-                }
-                img
-            })
-            .collect()
-    }
-
-    fn make_flipbook(keyframes: &[Vec<f32>], views: usize) -> Vec<Vec<f32>> {
-        let m = keyframes.len();
-        (0..views).map(|v| keyframes[(v * m) / views].clone()).collect()
-    }
-
-    fn patch_to_solved(patch: &Patch, grid: usize, cb: &Codebook, resp: &Responses, bg_override: Option<usize>) -> Solved {
-        let k = resp.options;
-        let plain = k - 1;
-        let bg = bg_override
-            .or_else(|| design::background_entry(cb))
-            .unwrap_or_else(|| {
-                (0..plain)
-                    .min_by(|&a, &b| {
-                        let ea: f64 = resp.rgb[a].iter().map(|&p| lightfield::luma(p).powi(2)).sum();
-                        let eb: f64 = resp.rgb[b].iter().map(|&p| lightfield::luma(p).powi(2)).sum();
-                        ea.total_cmp(&eb)
-                    })
-                    .unwrap_or(0)
-            });
-        let mut weights = vec![0.0f32; grid * grid * k];
-        for cell in weights.chunks_exact_mut(k) {
-            cell[bg] = 1.0;
-        }
-        for (j, &c) in patch.cells.iter().enumerate() {
-            let c = c as usize;
-            weights[c * k..(c + 1) * k].copy_from_slice(&patch.weights[j * k..(j + 1) * k]);
-        }
-        Solved { grid, options: k, weights, error: 0.0 }
-    }
-
-    fn pearson(a: &[f64], b: &[f32], region: &[usize]) -> f64 {
-        let n = region.len() as f64;
-        if n < 2.0 {
-            return 0.0;
-        }
-        let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        for &c in region {
-            let (x, y) = (a[c], b[c] as f64);
-            sa += x;
-            sb += y;
-            saa += x * x;
-            sbb += y * y;
-            sab += x * y;
-        }
-        let va = (saa - sa * sa / n).max(0.0);
-        let vb = (sbb - sb * sb / n).max(0.0);
-        let denom = (va * vb).sqrt();
-        if denom < 1e-12 {
-            0.0
-        } else {
-            (sab - sa * sb / n) / denom
-        }
-    }
-
-    #[derive(Clone, Debug)]
-    struct Metrics {
-        mean_own: f64,
-        mean_ghost: f64,
-        mean_contrast: f64,
-        distinct: usize,
-        total: usize,
-        gt_lo: f64,
-        gt_hi: f64,
-        crosses_zero: bool,
-        max_bg_luma: f64,
-    }
-
-    fn eval_and_save(
-        name: &str,
-        solved: &Solved,
-        resp: &Responses,
-        preset: &DiscGeometryPreset,
-        poses: &[(V3, V3)],
-        targets: &[Vec<f32>],
-        save_png: Option<&str>,
-    ) -> Metrics {
-        let views = poses.len();
-        let grid = solved.grid;
-        let region: Vec<usize> = (0..grid * grid).filter(|&c| targets.iter().any(|t| t[c] > LIT)).collect();
-        let (gt_lo, gt_hi, crosses_zero, _) = gt_stats(poses, 0.0, OBJ_Y_DISC);
-
-        // Background cell sample just outside the object at (18, -41) mm (never lit).
-        let ro = preset.outer_radius_mm;
-        let bg_cx = (((18.0 / (2.0 * ro) + 0.5) * grid as f64) as usize).min(grid - 1);
-        let bg_cy = (((OBJ_Y_DISC / (2.0 * ro) + 0.5) * grid as f64) as usize).min(grid - 1);
-        let bg_idx = bg_cy * grid + bg_cx;
-
-        let renders: Vec<Vec<[f32; 3]>> = poses
-            .iter()
-            .map(|&(eye, lamp)| lightfield::render_float(solved, resp, preset, eye, lamp, grid, true))
-            .collect();
-
-        let mut own_sum = 0.0;
-        let mut ghost_sum = 0.0;
-        let mut contrast_sum = 0.0;
-        let mut contrast_cnt = 0usize;
-        let mut distinct = 0usize;
-        let mut max_bg_luma = 0.0f64;
-
-        for k in 0..views {
-            let lum: Vec<f64> = renders[k].iter().map(|&p| lightfield::luma(p)).collect();
-            max_bg_luma = max_bg_luma.max(lum[bg_idx]);
-            let own = pearson(&lum, &targets[k], &region);
-            let mut ghost = f64::NEG_INFINITY;
-            for j in 0..views {
-                if j.abs_diff(k) >= 3 {
-                    ghost = ghost.max(pearson(&lum, &targets[j], &region));
-                }
-            }
-            if !ghost.is_finite() {
-                ghost = 0.0;
-            }
-            own_sum += own;
-            ghost_sum += ghost;
-            if own >= ghost + 0.1 {
-                distinct += 1;
-            }
-
-            let (mut lit_s, mut lit_n, mut dark_s, mut dark_n) = (0.0, 0usize, 0.0, 0usize);
-            for &c in &region {
-                if targets[k][c] > 0.1 {
-                    lit_s += lum[c];
-                    lit_n += 1;
-                } else {
-                    dark_s += lum[c];
-                    dark_n += 1;
-                }
-            }
-            if lit_n > 0 && dark_n > 0 {
-                let c_ratio = (lit_s / lit_n as f64) / (dark_s / dark_n as f64).max(1e-6);
-                contrast_sum += c_ratio;
-                contrast_cnt += 1;
-            }
-        }
-
-        if let Some(filename) = save_png {
-            let n_samp = views.min(10);
-            let crop = 96usize;
-            let cx0 = (grid / 2).saturating_sub(crop / 2);
-            let cy_center = ((OBJ_Y_DISC / (2.0 * ro) + 0.5) * grid as f64).round() as usize;
-            let cy0 = cy_center.saturating_sub(crop / 2).min(grid - crop);
-            let gap = 4usize;
-            let mut img = image::RgbImage::from_pixel((n_samp * crop) as u32, (crop * 2 + gap) as u32, image::Rgb([40, 40, 40]));
-            let enc = |v: f64| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
-            for s in 0..n_samp {
-                let k = if n_samp <= 1 { 0 } else { (s * (views - 1) + (n_samp - 1) / 2) / (n_samp - 1) };
-                for y in 0..crop {
-                    for x in 0..crop {
-                        let idx = (cy0 + y) * grid + (cx0 + x);
-                        let tv = enc(targets[k][idx] as f64);
-                        img.put_pixel((s * crop + x) as u32, y as u32, image::Rgb([tv, tv, tv]));
-                        let rv = renders[k][idx];
-                        // Fixed gain 1.5 so brightness & contrast stay comparable across configs.
-                        let rgb = [enc(rv[0] as f64 * 1.5), enc(rv[1] as f64 * 1.5), enc(rv[2] as f64 * 1.5)];
-                        img.put_pixel((s * crop + x) as u32, (crop + gap + y) as u32, image::Rgb(rgb));
-                    }
-                }
-            }
-            let path = format!("{}/{filename}", out_dir());
-            img.save(&path).unwrap();
-            eprintln!("  saved contact sheet: {path}");
-        }
-
-        let m = Metrics {
-            mean_own: own_sum / views as f64,
-            mean_ghost: ghost_sum / views as f64,
-            mean_contrast: if contrast_cnt > 0 { contrast_sum / contrast_cnt as f64 } else { 0.0 },
-            distinct,
-            total: views,
-            gt_lo,
-            gt_hi,
-            crosses_zero,
-            max_bg_luma,
-        };
-        println!(
-            "{name:<48} | gt [{:+.2},{:+.2}]{} | own {:+.3} | ghost {:+.3} | ctr {:5.2}x | distinct {:2}/{:2} | bg_max {:.3}",
-            m.gt_lo,
-            m.gt_hi,
-            if m.crosses_zero { "X" } else { " " },
-            m.mean_own,
-            m.mean_ghost,
-            m.mean_contrast,
-            m.distinct,
-            m.total,
-            m.max_bg_luma,
-        );
-        m
-    }
-
-    fn ideal_metrics(name: &str, targets: &[Vec<f32>]) {
-        let views = targets.len();
-        let grid = (targets[0].len() as f64).sqrt() as usize;
-        let region: Vec<usize> = (0..grid * grid).filter(|&c| targets.iter().any(|t| t[c] > LIT)).collect();
-        let (mut ghost_sum, mut distinct) = (0.0, 0usize);
-        for k in 0..views {
-            let lum: Vec<f64> = targets[k].iter().map(|&v| v as f64).collect();
-            let own = pearson(&lum, &targets[k], &region);
-            let mut ghost = f64::NEG_INFINITY;
-            for j in 0..views {
-                if j.abs_diff(k) >= 3 {
-                    ghost = ghost.max(pearson(&lum, &targets[j], &region));
-                }
-            }
-            ghost_sum += ghost;
-            if own >= ghost + 0.1 {
-                distinct += 1;
-            }
-        }
-        println!("IDEAL TARGET {name:<35} | region {:5} cells | own +1.000 | tgt_ghost {:+.3} | ideal_distinct {:2}/{:2}", region.len(), ghost_sum / views as f64, distinct, views);
-    }
-
-    /// Diagnostic: inspect codebook spectral coverage, g_t sweeps, SVD independent views, and ideal target bounds.
-    #[test]
-    #[ignore]
-    fn exp0_physics_probe() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        println!("=== Codebook entries ({} + 1 plain = {}) ===", cb.entries.len(), resp.options);
-        for (j, e) in cb.entries.iter().enumerate() {
-            let (mut pk_y, mut pk_gt) = (0.0f64, 0.0f64);
-            let mut ys = Vec::new();
-            for it in 0..200 {
-                let gt = it as f64 / 199.0 * 1.5;
-                let y = lightfield::luma(resp.at(j, gt, 0.0));
-                ys.push((gt, y));
-                if y > pk_y {
-                    pk_y = y;
-                    pk_gt = gt;
-                }
-            }
-            let half = 0.5 * pk_y;
-            let lo = ys.iter().find(|&&(_, y)| y >= half).map(|&(g, _)| g).unwrap_or(0.0);
-            let hi = ys.iter().rev().find(|&&(_, y)| y >= half).map(|&(g, _)| g).unwrap_or(0.0);
-            println!("  opt {:2} | f0={:.3} pur={:.2} | pk_gt={:.3} pk_Y={:.2} | FWHM [{:.3}..{:.3}] (w={:.3})", j, e.f0, e.purity, pk_gt, pk_y, lo, hi, hi - lo);
-        }
-        let plain = resp.options - 1;
-        let pl_025 = lightfield::luma(resp.at(plain, 0.25, 0.0));
-        let pl_050 = lightfield::luma(resp.at(plain, 0.50, 0.0));
-        let pl_075 = lightfield::luma(resp.at(plain, 0.75, 0.0));
-        let pl_100 = lightfield::luma(resp.at(plain, 1.00, 0.0));
-        println!("  plain  | Y(0.25)={pl_025:.3} Y(0.50)={pl_050:.3} Y(0.75)={pl_075:.3} Y(1.00)={pl_100:.3}");
-
-        println!("\n=== Sweep g_t ranges & SVD independent views at (0,-41) [12 o'clock] and (0,+41) [6 o'clock] ===");
-        let opts = Options { grid: GRID, ..Default::default() };
-        let configs: Vec<(&str, Vec<(V3, V3)>)> = vec![
-            ("sway +-40mm lamp [150,0,400]", sway_poses(&opts, LAMP_MM, 40, 40.0)),
-            ("tilt +-5  lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -5.0, 5.0)),
-            ("tilt +-10 lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -10.0, 10.0)),
-            ("tilt +-20 lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -20.0, 20.0)),
-            ("tilt +-30 lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -30.0, 30.0)),
-            ("tilt +-10 lamp [220,0,400]", tilt_poses(&opts, [220.0, 0.0, 400.0], 40, -10.0, 10.0)),
-            ("tilt +-10 lamp [250,0,400]", tilt_poses(&opts, [250.0, 0.0, 400.0], 40, -10.0, 10.0)),
-            ("tilt +-15 lamp [320,0,400]", tilt_poses(&opts, [320.0, 0.0, 400.0], 40, -15.0, 15.0)),
-            ("tilt +-20 lamp [380,0,380]", tilt_poses(&opts, [380.0, 0.0, 380.0], 40, -20.0, 20.0)),
-            ("tilt +-20 lamp [420,0,350]", tilt_poses(&opts, [420.0, 0.0, 350.0], 40, -20.0, 20.0)),
-            ("tilt +-30 lamp [550,0,350]", tilt_poses(&opts, [550.0, 0.0, 350.0], 40, -30.0, 30.0)),
-            ("tilt 0->30  lamp [0,0,400]", tilt_poses(&opts, [0.0, 0.0, 400.0], 40, 0.0, 30.0)),
-            ("tilt 5->30  lamp [0,0,400]", tilt_poses(&opts, [0.0, 0.0, 400.0], 40, 5.0, 30.0)),
-            ("tilt 6->24  lamp [0,0,400]", tilt_poses(&opts, [0.0, 0.0, 400.0], 40, 6.0, 24.0)),
-            ("tilt 6->35  lamp [0,0,400]", tilt_poses(&opts, [0.0, 0.0, 400.0], 40, 6.0, 35.0)),
-            ("tilt -25->+5 lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -25.0, 5.0)),
-            ("tilt -30->0  lamp [150,0,400]", tilt_poses(&opts, LAMP_MM, 40, -30.0, 0.0)),
-        ];
-        for (label, poses) in &configs {
-            let (lo12, hi12, x12, minz) = gt_stats(poses, 0.0, -41.0);
-            let (lo6, hi6, x6, _) = gt_stats(poses, 0.0, 41.0);
-            let (n5, n3, _) = svd_independent_views(poses, resp, 0.0, -41.0);
-            println!(
-                "  {label:<32} | 12h [{lo12:+.2},{hi12:+.2}]{} | 6h [{lo6:+.2},{hi6:+.2}]{} | minZ={minz:5.0} | SVD n5={n5:2} n3={n3:2}",
-                if x12 { "X" } else { " " },
-                if x6 { "X" } else { " " },
-            );
-        }
-
-        println!("\n=== Ideal target self-similarity ===");
-        ideal_metrics("star-ink 24v", &make_star_targets(24, GRID, &preset, false));
-        ideal_metrics("star-flat 24v", &make_star_targets(24, GRID, &preset, true));
-        ideal_metrics("star-ink 40v", &make_star_targets(40, GRID, &preset, false));
-        ideal_metrics("star-ink 60v", &make_star_targets(60, GRID, &preset, false));
-        ideal_metrics("glyphs 24v", &make_uncorrelated_glyphs(24, GRID, &preset));
-        ideal_metrics("glyphs 40v", &make_uncorrelated_glyphs(40, GRID, &preset));
-        ideal_metrics("glyphs 60v", &make_uncorrelated_glyphs(60, GRID, &preset));
-        ideal_metrics("shapes/digits 24v", &make_shapes_digits(24, GRID, &preset));
-    }
-
-    /// Experiments 1, 2, 3 (and wide=0 on sway): baseline vs BLEND off vs chroma 0 vs combined on sway.
-    #[test]
-    #[ignore]
-    fn exp1_to_3_ablation() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        let base_opts = Options { grid: GRID, chroma_weight: 1.0, exposure: 0.6, wide: 0.3, ..Default::default() };
-        let poses = sway_poses(&base_opts, LAMP_MM, 24, HEAD_HALF_SPAN_MM);
-        let wide_p = sway_wide_poses(&base_opts, LAMP_MM, 24);
-
-        let datasets: Vec<(&str, Vec<Vec<f32>>)> = vec![
-            ("star", make_star_targets(24, GRID, &preset, false)),
-            ("glyphs", make_uncorrelated_glyphs(24, GRID, &preset)),
-            ("shapes", make_shapes_digits(24, GRID, &preset)),
-        ];
-
-        println!("=== Experiments 1-3: Single-factor ablation on baseline sway (+-40mm, 24v) ===");
-        for (dname, targets) in &datasets {
-            println!("\n--- Dataset: {dname} ---");
-            let runs: Vec<(&str, bool, f64, f64, Option<String>)> = vec![
-                ("1. baseline (BLEND=on, chr=1, wide=0.3)", true, 1.0, 0.3, Some(format!("exp1_baseline_{dname}.png"))),
-                ("2. BLEND=off (chr=1, wide=0.3)", false, 1.0, 0.3, Some(format!("exp2_noblend_{dname}.png"))),
-                ("3a. chr=0 (BLEND=on, wide=0.3)", true, 0.0, 0.3, None),
-                ("3b. BLEND=off + chr=0 (wide=0.3)", false, 0.0, 0.3, Some(format!("exp3_noblend_chr0_{dname}.png"))),
-                ("3c. BLEND=off + chr=0 + wide=0", false, 0.0, 0.0, None),
-            ];
-            for (label, blend, chroma, wide, png) in runs {
-                let opts = Options { chroma_weight: chroma, wide, ..base_opts.clone() };
-                let wp = if wide > 0.0 { &wide_p[..] } else { &[] };
-                let patch = solve_patch(&poses, wp, targets, blend, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                eval_and_save(label, &solved, resp, &preset, &poses, targets, png.as_deref());
-            }
-        }
-    }
-
-    /// Experiment 4: Viewing motion = disc tilt (symmetric & one-sided) across lamp positions.
-    #[test]
-    #[ignore]
-    fn exp4_tilt_and_lamp() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        let opts_clean = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-        let opts_base = Options { grid: GRID, chroma_weight: 1.0, exposure: 0.6, wide: 0.3, ..Default::default() };
-
-        let datasets: Vec<(&str, Vec<Vec<f32>>)> = vec![
-            ("star", make_star_targets(24, GRID, &preset, false)),
-            ("glyphs", make_uncorrelated_glyphs(24, GRID, &preset)),
-            ("shapes", make_shapes_digits(24, GRID, &preset)),
-        ];
-
-        // (label, start_deg, end_deg, lamp, blend, opts, png_tag)
-        let configs: Vec<(&str, f64, f64, V3, bool, &Options, Option<&str>)> = vec![
-            // Isolated tilt with baseline settings (BLEND=on, chr=1, wide=0.3)
-            ("4a. tilt +-10 base-opts lamp[150,0,400]", -10.0, 10.0, LAMP_MM, true, &opts_base, None),
-            ("4b. tilt +-20 base-opts lamp[420,0,350]", -20.0, 20.0, [420.0, 0.0, 350.0], true, &opts_base, None),
-            // Symmetric tilt with default lamp [150,0,400] (clean: BLEND=off, chr=0, wide=0)
-            ("4c. tilt +-5  lamp[150,0,400]", -5.0, 5.0, LAMP_MM, false, &opts_clean, None),
-            ("4d. tilt +-10 lamp[150,0,400]", -10.0, 10.0, LAMP_MM, false, &opts_clean, Some("exp4_tilt10_lamp150")),
-            ("4e. tilt +-20 lamp[150,0,400] (crosses 0)", -20.0, 20.0, LAMP_MM, false, &opts_clean, Some("exp4_tilt20_lamp150_cross0")),
-            ("4f. tilt +-30 lamp[150,0,400] (crosses 0)", -30.0, 30.0, LAMP_MM, false, &opts_clean, None),
-            // Symmetric tilt with offset lamps keeping g_t > 0
-            ("4g. tilt +-10 lamp[220,0,400]", -10.0, 10.0, [220.0, 0.0, 400.0], false, &opts_clean, Some("exp4_tilt10_lamp220")),
-            ("4h. tilt +-10 lamp[250,0,400]", -10.0, 10.0, [250.0, 0.0, 400.0], false, &opts_clean, None),
-            ("4i. tilt +-15 lamp[320,0,400]", -15.0, 15.0, [320.0, 0.0, 400.0], false, &opts_clean, Some("exp4_tilt15_lamp320")),
-            ("4j. tilt +-20 lamp[380,0,380]", -20.0, 20.0, [380.0, 0.0, 380.0], false, &opts_clean, None),
-            ("4k. tilt +-20 lamp[420,0,350]", -20.0, 20.0, [420.0, 0.0, 350.0], false, &opts_clean, Some("exp4_tilt20_lamp420")),
-            ("4l. tilt +-30 lamp[550,0,350]", -30.0, 30.0, [550.0, 0.0, 350.0], false, &opts_clean, Some("exp4_tilt30_lamp550")),
-            // One-sided sweeps
-            ("4m. tilt 0->30  lamp[0,0,400]", 0.0, 30.0, [0.0, 0.0, 400.0], false, &opts_clean, Some("exp4_tilt0_30_lamp0")),
-            ("4n. tilt 5->30  lamp[0,0,400]", 5.0, 30.0, [0.0, 0.0, 400.0], false, &opts_clean, Some("exp4_tilt5_30_lamp0")),
-            ("4o. tilt 6->24  lamp[0,0,400]", 6.0, 24.0, [0.0, 0.0, 400.0], false, &opts_clean, Some("exp4_tilt6_24_lamp0")),
-            ("4p. tilt 6->35  lamp[0,0,400]", 6.0, 35.0, [0.0, 0.0, 400.0], false, &opts_clean, None),
-            ("4q. tilt -25->+5 lamp[150,0,400]", -25.0, 5.0, LAMP_MM, false, &opts_clean, None),
-            ("4r. tilt -30->0  lamp[150,0,400]", -30.0, 0.0, LAMP_MM, false, &opts_clean, None),
-        ];
-
-        println!("=== Experiment 4: Disc tilt + lamp positions (24 views, grid 256) ===");
-        for (dname, targets) in &datasets {
-            println!("\n--- Dataset: {dname} ---");
-            for &(label, s_deg, e_deg, lamp, blend, opts, png_tag) in &configs {
-                let poses = tilt_poses(opts, lamp, 24, s_deg, e_deg);
-                let wp = if opts.wide > 0.0 { sway_wide_poses(opts, lamp, 24) } else { vec![] };
-                let patch = solve_patch(&poses, &wp, targets, blend, opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                let png = png_tag.map(|t| format!("{t}_{dname}.png"));
-                eval_and_save(label, &solved, resp, &preset, &poses, targets, png.as_deref());
-            }
-        }
-    }
-
-    /// Experiment 5: Number of views 24 vs 40 vs 60 (continuous star, N-distinct glyphs, and M-keyframe flipbook).
-    #[test]
-    #[ignore]
-    fn exp5_views() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        let opts = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-
-        // Test on two top one-sided & symmetric tilt motions covering the full usable g_t band:
-        // (A) 6°->24° overhead lamp [0,0,400] (g_t ~ [0.21, 0.81])
-        // (B) ±15° lamp [320,0,400] (g_t ~ [0.14, 1.04])
-        // (C) ±20° lamp [420,0,350] (g_t ~ [0.18, 1.24])
-        let motions: Vec<(&str, f64, f64, V3)> = vec![
-            ("tilt6_24_lamp0", 6.0, 24.0, [0.0, 0.0, 400.0]),
-            ("tilt15_lamp320", -15.0, 15.0, [320.0, 0.0, 400.0]),
-            ("tilt20_lamp420", -20.0, 20.0, [420.0, 0.0, 350.0]),
-        ];
-
-        println!("=== Experiment 5: View count 24 vs 40 vs 60 ===");
-        for (mname, s_deg, e_deg, lamp) in &motions {
-            println!("\n--- Motion: {mname} ({s_deg}..{e_deg} deg, lamp {lamp:?}) ---");
-            for &views in &[24usize, 40, 60] {
-                let poses = tilt_poses(&opts, *lamp, views, *s_deg, *e_deg);
-                let star_t = make_star_targets(views, GRID, &preset, false);
-                let patch = solve_patch(&poses, &[], &star_t, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                let png = if *mname == "tilt15_lamp320" { Some(format!("exp5_{mname}_{views}v_star.png")) } else { None };
-                eval_and_save(&format!("star   {views:2}v ({mname})"), &solved, resp, &preset, &poses, &star_t, png.as_deref());
-
-                let glyphs_t = make_uncorrelated_glyphs(views, GRID, &preset);
-                let patch = solve_patch(&poses, &[], &glyphs_t, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                let png = if *mname == "tilt15_lamp320" { Some(format!("exp5_{mname}_{views}v_glyphs.png")) } else { None };
-                eval_and_save(&format!("glyphs {views:2}v ({mname})"), &solved, resp, &preset, &poses, &glyphs_t, png.as_deref());
-            }
-        }
-
-        // Flipbook capacity test: M distinct bold shapes/glyphs mapped onto views = 24, 40, 60
-        // Evaluate at the M keyframe centers (one pose per keyframe) to see how many discrete frames are cleanly separable!
-        println!("\n--- Flipbook capacity: M discrete keyframes (glyphs) on tilt 6->30 lamp [0,0,400] ---");
-        let keyframes_all = make_uncorrelated_glyphs(24, GRID, &preset);
-        for &m in &[6usize, 8, 10, 12, 16, 20, 24] {
-            let kf = &keyframes_all[..m];
-            for &views in &[m, 40, 60] {
-                if views < m {
-                    continue;
-                }
-                let poses = tilt_poses(&opts, [0.0, 0.0, 400.0], views, 6.0, 30.0);
-                let targets = make_flipbook(kf, views);
-                let patch = solve_patch(&poses, &[], &targets, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                // Evaluate at the M keyframe centre poses, with |j-k| >= 1 (adjacent frames must be distinct!).
-                let kf_poses: Vec<(V3, V3)> = (0..m)
-                    .map(|k| {
-                        let deg = 6.0 + (30.0 - 6.0) * ((k as f64 + 0.5) / m as f64);
-                        tilted_eye_and_lamp(&opts, [0.0, 0.0, 400.0], deg.to_radians(), 0.0)
-                    })
-                    .collect();
-                let region: Vec<usize> = (0..GRID * GRID).filter(|&c| kf.iter().any(|t| t[c] > LIT)).collect();
-                let (mut own_s, mut gh_adj_s, mut gh_3_s, mut ctr_s, mut dist_adj, mut dist_3) = (0.0, 0.0, 0.0, 0.0, 0usize, 0usize);
-                for k in 0..m {
-                    let px = lightfield::render_float(&solved, resp, &preset, kf_poses[k].0, kf_poses[k].1, GRID, true);
-                    let lum: Vec<f64> = px.iter().map(|&p| lightfield::luma(p)).collect();
-                    let own = pearson(&lum, &kf[k], &region);
-                    let gh_adj = (0..m).filter(|&j| j != k).map(|j| pearson(&lum, &kf[j], &region)).fold(f64::NEG_INFINITY, f64::max);
-                    let gh_3 = (0..m).filter(|&j| j.abs_diff(k) >= 3).map(|j| pearson(&lum, &kf[j], &region)).fold(f64::NEG_INFINITY, f64::max);
-                    own_s += own;
-                    gh_adj_s += gh_adj;
-                    if gh_3.is_finite() { gh_3_s += gh_3; }
-                    if own >= gh_adj + 0.1 { dist_adj += 1; }
-                    if !gh_3.is_finite() || own >= gh_3 + 0.1 { dist_3 += 1; }
-                    let (mut ls, mut ln, mut ds, mut dn) = (0.0, 0, 0.0, 0);
-                    for &c in &region {
-                        if kf[k][c] > 0.1 { ls += lum[c]; ln += 1; } else { ds += lum[c]; dn += 1; }
-                    }
-                    ctr_s += (ls / ln as f64) / (ds / dn as f64).max(1e-6);
-                }
-                println!(
-                    "  flipbook M={m:2} solved@{views:2}v | own {:+.3} | max_other(j!=k) {:+.3} (dist {:2}/{:2}) | ghost(|j-k|>=3) {:+.3} (dist {:2}/{:2}) | ctr {:4.2}x",
-                    own_s / m as f64,
-                    gh_adj_s / m as f64,
-                    dist_adj,
-                    m,
-                    gh_3_s / m as f64,
-                    dist_3,
-                    m,
-                    ctr_s / m as f64,
-                );
-            }
-        }
-    }
-
-    /// Build a custom codebook and compute its Responses normalized to the EXACT same physical
-    /// luminance peak as `shared_codebook(bit_um)` (by prepending the swatch codebook as reference
-    /// entries, then slicing them off when `keep_swatch` is false).
-    fn build_range_codebook(
-        n: usize,
-        f_low: f64,
-        f_high: f64,
-        bit_um: f64,
-        iters: usize,
-        seed: u64,
-        keep_swatch: bool,
-        with_periodic: bool,
-    ) -> (Codebook, Responses) {
-        let swatch = design::swatch_codebook(bit_um);
-        let n_swatch = swatch.entries.len();
-        let centres: Vec<f64> = (0..n)
-            .map(|k| f_low * (f_high / f_low).powf(k as f64 / (n - 1).max(1) as f64))
-            .collect();
-        let sa_entries: Vec<codebook::Entry> = centres
-            .into_par_iter()
-            .enumerate()
-            .map(|(k, f0)| codebook::search(f0, bit_um, iters, seed ^ (k as u64).wrapping_mul(0x9E37_79B9)))
-            .collect();
-        let mut all_entries = swatch.entries.clone();
-        all_entries.extend(sa_entries);
-        if with_periodic {
-            all_entries.extend(codebook::periodic_entries(bit_um));
-        }
-        let full_cb = Codebook { media: Media::Dvd, bit_um, entries: all_entries };
-        let full_resp = design::responses_with_ref_peak(&full_cb, n_swatch, bit_um, design::DEFAULT_SOURCE_BLUR, design::DEFAULT_SIGMA_R);
-        if keep_swatch {
-            return (full_cb, full_resp);
-        }
-        // Strip the reference swatch entries while keeping identical luminance normalization + plain last.
-        let entries = full_cb.entries[n_swatch..].to_vec();
-        let rgb = full_resp.rgb[n_swatch..].to_vec();
-        let options = rgb.len();
-        (
-            Codebook { media: Media::Dvd, bit_um, entries },
-            Responses { options, gt_bins: full_resp.gt_bins, gr_bins: full_resp.gr_bins, leak: full_resp.leak, white: full_resp.white.clone(), rgb },
-        )
-    }
-
-    /// Experiment 6: Codebook size & frequency range (all normalized to the identical swatch luminance scale).
-    #[test]
-    #[ignore]
-    fn exp6_codebook() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let opts = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-        let poses = tilt_poses(&opts, [0.0, 0.0, 400.0], 24, 6.5, 22.5);
-        let poses_sym = tilt_poses(&opts, [225.0, 0.0, 400.0], 24, -8.5, 8.5);
-
-        let t0 = std::time::Instant::now();
-        let per_only = build_range_codebook(0, 0.42, 1.25, 0.1333, 0, 0, false, true);
-        let sa24 = build_range_codebook(24, 0.42, 1.25, 0.1333, 15_000, 0x5EED_0024, false, false);
-        let sa24_ext = build_range_codebook(24, 0.42, 1.25, 0.1333, 15_000, 0x5EED_0024, false, true);
-        let sa36 = build_range_codebook(36, 0.42, 1.25, 0.1333, 15_000, 0x5EED_0036, false, false);
-        let sa36_ext = build_range_codebook(36, 0.42, 1.25, 0.1333, 15_000, 0x5EED_0036, false, true);
-        let wide36_ext = build_range_codebook(36, 0.25, 1.60, 0.1333, 15_000, 0x5EED_0099, false, true);
-        println!("Built custom codebooks (15k SA iters, matched scale) in {:?}", t0.elapsed());
-
-        let books: Vec<(&str, &Codebook, &Responses)> = vec![
-            ("shared (12 SA 0.42..1.12 + 15 per = 28)", &shared.0, &shared.1),
-            ("periodic-only (15 per = 16)", &per_only.0, &per_only.1),
-            ("SA-24 (0.42..1.25 = 25)", &sa24.0, &sa24.1),
-            ("SA-24 + 15 per (40)", &sa24_ext.0, &sa24_ext.1),
-            ("SA-36 (0.42..1.25 = 37)", &sa36.0, &sa36.1),
-            ("SA-36 + 15 per (52)", &sa36_ext.0, &sa36_ext.1),
-            ("SA-36 wide (0.25..1.60) + 15 per (52)", &wide36_ext.0, &wide36_ext.1),
-        ];
-
-        for (bname, cb, resp) in &books {
-            let avg_pur = cb.entries.iter().map(|e| e.purity).sum::<f64>() / cb.entries.len() as f64;
-            let (n5, n3, _) = svd_independent_views(&poses, resp, 0.0, OBJ_Y_DISC);
-            println!("  codebook {bname:<42} | avg_purity={avg_pur:.3} | SVD n5={n5:2} n3={n3:2}");
-        }
-
-        let datasets: Vec<(&str, Vec<Vec<f32>>)> = vec![
-            ("star", make_star_targets(24, GRID, &preset, false)),
-            ("glyphs", make_uncorrelated_glyphs(24, GRID, &preset)),
-        ];
-
-        println!("\n=== Experiment 6: Codebook comparison on tilt 6.5->22.5 lamp [0,0,400] (24v, matched scale) ===");
-        for (dname, targets) in &datasets {
-            println!("\n--- Dataset: {dname} ---");
-            for (bname, cb, resp) in &books {
-                let patch = solve_patch(&poses, &[], targets, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                let png = if bname.starts_with("SA-36 +") || bname.starts_with("SA-36 wide") {
-                    Some(format!("exp6_{}_{dname}.png", if bname.contains("wide") { "wide36" } else { "sa36ext" }))
-                } else {
-                    None
-                };
-                eval_and_save(bname, &solved, resp, &preset, &poses, targets, png.as_deref());
-            }
-        }
-
-        println!("\n=== Experiment 6b: Codebook comparison on symmetric tilt +-8.5 lamp [225,0,400] (24v, glyphs) ===");
-        let glyphs = &datasets[1].1;
-        for (bname, cb, resp) in &books {
-            let patch = solve_patch(&poses_sym, &[], glyphs, false, &opts, resp, &preset);
-            let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-            eval_and_save(bname, &solved, resp, &preset, &poses_sym, glyphs, None);
-        }
-    }
-
-    /// Experiment 7: wide 0 vs 0.3, exposure 0.4/0.6/0.8/1.0, background entry, and combined winners.
-    #[test]
-    #[ignore]
-    fn exp7_wide_exposure_and_combined() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        let base_tilt_opts = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-
-        let poses_sym = tilt_poses(&base_tilt_opts, [320.0, 0.0, 400.0], 24, -15.0, 15.0);
-        let wide_sway = sway_wide_poses(&base_tilt_opts, [320.0, 0.0, 400.0], 24);
-        let wide_tilt = tilt_wide_poses(&base_tilt_opts, [320.0, 0.0, 400.0], 24, -15.0, 15.0);
-
-        let datasets: Vec<(&str, Vec<Vec<f32>>)> = vec![
-            ("star", make_star_targets(24, GRID, &preset, false)),
-            ("glyphs", make_uncorrelated_glyphs(24, GRID, &preset)),
-            ("shapes", make_shapes_digits(24, GRID, &preset)),
-        ];
-
-        println!("=== Experiment 7: wide & exposure on tilt +-15 lamp [320,0,400] (24v) ===");
-        for (dname, targets) in &datasets {
-            println!("\n--- Dataset: {dname} ---");
-            for (label, wide, use_tilt_wide, exp, png) in [
-                ("7a. wide=0.0, exp=0.6", 0.0, false, 0.6, None),
-                ("7b. wide=0.3 (legacy sway-wide), exp=0.6", 0.3, false, 0.6, None),
-                ("7c. wide=0.3 (tilt-wide), exp=0.6", 0.3, true, 0.6, None),
-                ("7d. wide=0.0, exp=0.4", 0.0, false, 0.4, None),
-                ("7e. wide=0.0, exp=0.8", 0.0, false, 0.8, Some(format!("exp7_exp08_{dname}.png"))),
-                ("7f. wide=0.0, exp=1.0", 0.0, false, 1.0, None),
-            ] {
-                let opts = Options { wide, exposure: exp, ..base_tilt_opts.clone() };
-                let wp: &[(V3, V3, usize)] = if wide == 0.0 {
-                    &[]
-                } else if use_tilt_wide {
-                    &wide_tilt
-                } else {
-                    &wide_sway
-                };
-                let patch = solve_patch(&poses_sym, wp, targets, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                eval_and_save(label, &solved, resp, &preset, &poses_sym, targets, png.as_deref());
-            }
-        }
-
-        // Background byte check: 0xA7 vs 0x83 on high-g_t sweep (tilt 10->30, lamp [0,0,400], g_t in [0.35, 1.0])
-        println!("\n=== Background entry check: 0xA7 vs 0x83 on tilt 10->30 lamp [0,0,400] (g_t >= 0.35) ===");
-        let idx_83 = cb.entries.iter().position(|e| e.bytes.iter().all(|&b| b == 0x83));
-        let poses_hi = tilt_poses(&base_tilt_opts, [0.0, 0.0, 400.0], 24, 10.0, 30.0);
-        let star_t = &datasets[0].1;
-        let patch = solve_patch(&poses_hi, &[], star_t, false, &base_tilt_opts, resp, &preset);
-        let sol_a7 = patch_to_solved(&patch, GRID, cb, resp, None);
-        let sol_83 = patch_to_solved(&patch, GRID, cb, resp, idx_83);
-        eval_and_save("bg=0xA7 (current BACKGROUND_BYTE)", &sol_a7, resp, &preset, &poses_hi, star_t, Some("exp7_bg_0xA7_star.png"));
-        eval_and_save("bg=0x83 (dark for |g_t|>=0.35)", &sol_83, resp, &preset, &poses_hi, star_t, Some("exp7_bg_0x83_star.png"));
-    }
-
-    /// Bonus physics diagnostic: how much does illuminant bandwidth (White vs PhoneLed vs narrow-band LED) limit separable frames?
-    #[test]
-    #[ignore]
-    fn exp8_illuminant_bound() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let cb = &shared.0;
-        let opts = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-        let poses = tilt_poses(&opts, [0.0, 0.0, 400.0], 24, 6.0, 30.0);
-        let glyphs = make_uncorrelated_glyphs(24, GRID, &preset);
-        let shapes = make_shapes_digits(24, GRID, &preset);
-
-        println!("=== Experiment 8 (Bonus): Illuminant bandwidth vs separable frames (tilt 6->30, lamp [0,0,400], 24v) ===");
-        for (iname, illum) in [
-            ("White (400-700nm)", lightfield::Illuminant::White),
-            ("PhoneLed", lightfield::Illuminant::PhoneLed),
-            ("Green LED (532nm, 25nm FWHM)", lightfield::Illuminant::Band { center_nm: 532.0, fwhm_nm: 25.0 }),
-            ("Narrow LED/Laser (532nm, 5nm FWHM)", lightfield::Illuminant::Band { center_nm: 532.0, fwhm_nm: 5.0 }),
-        ] {
-            let resp = lightfield::responses_for(cb, 12, illum);
-            let (n5, n3, _) = svd_independent_views(&poses, &resp, 0.0, OBJ_Y_DISC);
-            println!("  [{iname}] SVD n5={n5} n3={n3}");
-            let patch = solve_patch(&poses, &[], &glyphs, false, &opts, &resp, &preset);
-            let solved = patch_to_solved(&patch, GRID, cb, &resp, None);
-            eval_and_save(&format!("  glyphs ({iname})"), &solved, &resp, &preset, &poses, &glyphs, Some(&format!("exp8_{}_glyphs.png", iname.split_whitespace().next().unwrap().to_lowercase())));
-
-            let patch_s = solve_patch(&poses, &[], &shapes, false, &opts, &resp, &preset);
-            let solved_s = patch_to_solved(&patch_s, GRID, cb, &resp, None);
-            eval_and_save(&format!("  shapes ({iname})"), &solved_s, &resp, &preset, &poses, &shapes, Some(&format!("exp8_{}_shapes.png", iname.split_whitespace().next().unwrap().to_lowercase())));
-        }
-    }
-
-    /// Refined sweeps tightly matched to the active codebook g_t band [0.22..0.75],
-    /// chroma_weight curve, wide/exposure on winning sweep, log-g_t spacing, and flipbook contact sheets.
-    #[test]
-    #[ignore]
-    fn exp9_refined_winners() {
-        let shared = design::shared_codebook(0.1333);
-        let preset = reference_preset();
-        let (cb, resp) = (&shared.0, &shared.1);
-        let opts = Options { grid: GRID, chroma_weight: 0.0, exposure: 0.6, wide: 0.0, ..Default::default() };
-
-        let star = make_star_targets(24, GRID, &preset, false);
-        let glyphs = make_uncorrelated_glyphs(24, GRID, &preset);
-        let shapes = make_shapes_digits(24, GRID, &preset);
-
-        // Log-g_t spaced tilt poses for overhead lamp [0,0,400] covering |g_t| in [0.23..0.74]
-        let log_poses_overhead = |views: usize, gt_lo: f64, gt_hi: f64| -> Vec<(V3, V3)> {
-            let denom = (views - 1).max(1) as f64;
-            (0..views)
-                .map(|i| {
-                    let gt_want = gt_lo * (gt_hi / gt_lo).powf(i as f64 / denom);
-                    let deg = (gt_want / 2.0).clamp(-0.99, 0.99).asin().to_degrees();
-                    tilted_eye_and_lamp(&opts, [0.0, 0.0, 400.0], deg.to_radians(), 0.0)
-                })
-                .collect()
-        };
-
-        println!("=== Experiment 9a: Active-band matched tilt sweeps (24v, BLEND=off, chr=0, wide=0, exp=0.6) ===");
-        let sweeps: Vec<(&str, Vec<(V3, V3)>, Option<&str>)> = vec![
-            ("tilt 7->21   lamp[0,0,400] (linear)", tilt_poses(&opts, [0.0, 0.0, 400.0], 24, 7.0, 21.0), Some("exp9_tilt7_21_lamp0")),
-            ("tilt 6.5->22.5 lamp[0,0,400] (linear)", tilt_poses(&opts, [0.0, 0.0, 400.0], 24, 6.5, 22.5), Some("exp9_tilt65_225_lamp0")),
-            ("tilt 6.5->22.5 lamp[0,0,400] (log-gt)", log_poses_overhead(24, 0.23, 0.76), Some("exp9_loggt_lamp0")),
-            ("tilt +-8     lamp[220,0,400] (sym)", tilt_poses(&opts, [220.0, 0.0, 400.0], 24, -8.0, 8.0), None),
-            ("tilt +-8.5   lamp[225,0,400] (sym)", tilt_poses(&opts, [225.0, 0.0, 400.0], 24, -8.5, 8.5), Some("exp9_tilt85_lamp225")),
-            ("tilt +-10    lamp[235,0,400] (sym)", tilt_poses(&opts, [235.0, 0.0, 400.0], 24, -10.0, 10.0), None),
-            ("tilt +-10    lamp[220,0,400] (sym)", tilt_poses(&opts, [220.0, 0.0, 400.0], 24, -10.0, 10.0), None),
-            ("tilt -18->+3 lamp[150,0,400] (cur lamp)", tilt_poses(&opts, LAMP_MM, 24, -18.0, 3.0), Some("exp9_tilt_m18_p3_lamp150")),
-        ];
-        for (dname, targets) in [("star", &star), ("glyphs", &glyphs), ("shapes", &shapes)] {
-            println!("\n--- Dataset: {dname} ---");
-            for (label, poses, png_tag) in &sweeps {
-                let patch = solve_patch(poses, &[], targets, false, &opts, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                let png = png_tag.map(|t| format!("{t}_{dname}.png"));
-                eval_and_save(label, &solved, resp, &preset, poses, targets, png.as_deref());
-            }
-        }
-
-        // Chroma weight curve on winning symmetric & one-sided sweeps
-        println!("\n=== Experiment 9b: chroma_weight sweep on tilt 6.5->22.5 lamp[0,0,400] (24v) ===");
-        let win_poses = tilt_poses(&opts, [0.0, 0.0, 400.0], 24, 6.5, 22.5);
-        for (dname, targets) in [("star", &star), ("glyphs", &glyphs), ("shapes", &shapes)] {
-            println!("\n--- Dataset: {dname} ---");
-            for &cw in &[0.0, 0.05, 0.1, 0.3, 1.0] {
-                let o = Options { chroma_weight: cw, ..opts.clone() };
-                let patch = solve_patch(&win_poses, &[], targets, false, &o, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                eval_and_save(&format!("chroma_weight = {cw:.2}"), &solved, resp, &preset, &win_poses, targets, None);
-            }
-        }
-
-        // wide & exposure on winning sweep (tilt 6.5->22.5 lamp [0,0,400])
-        println!("\n=== Experiment 9c: wide & exposure on tilt 6.5->22.5 lamp[0,0,400] (24v) ===");
-        let win_wide_tilt = tilt_wide_poses(&opts, [0.0, 0.0, 400.0], 24, 6.5, 22.5);
-        let win_wide_sway = sway_wide_poses(&opts, [0.0, 0.0, 400.0], 24);
-        for (dname, targets) in [("star", &star), ("glyphs", &glyphs), ("shapes", &shapes)] {
-            println!("\n--- Dataset: {dname} ---");
-            for (label, wide, use_tilt_w, exp) in [
-                ("wide=0.0, exp=0.4", 0.0, false, 0.4),
-                ("wide=0.0, exp=0.6", 0.0, false, 0.6),
-                ("wide=0.0, exp=0.8", 0.0, false, 0.8),
-                ("wide=0.0, exp=1.0", 0.0, false, 1.0),
-                ("wide=0.3 (tilt-wide), exp=0.6", 0.3, true, 0.6),
-                ("wide=0.3 (sway-wide), exp=0.6", 0.3, false, 0.6),
-            ] {
-                let o = Options { wide, exposure: exp, ..opts.clone() };
-                let wp: &[(V3, V3, usize)] = if wide == 0.0 { &[] } else if use_tilt_w { &win_wide_tilt } else { &win_wide_sway };
-                let patch = solve_patch(&win_poses, wp, targets, false, &o, resp, &preset);
-                let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                eval_and_save(label, &solved, resp, &preset, &win_poses, targets, None);
-            }
-        }
-
-        // Clean flipbook capacity on active-band tilt 6.5->22.5 (40v oversampled, linear vs log-gt)
-        println!("\n=== Experiment 9d: Flipbook capacity on active-band tilt 6.5->22.5 (40v oversampled) ===");
-        for (dname, all_kf) in [("glyphs", &glyphs), ("shapes", &shapes)] {
-            println!("\n--- Flipbook dataset: {dname} ---");
-            for &m in &[6usize, 8, 10, 12, 16, 20, 24] {
-                let kf = &all_kf[..m];
-                for &(spacing, use_log) in &[("lin", false), ("log", true)] {
-                    let poses = if use_log { log_poses_overhead(40, 0.23, 0.76) } else { tilt_poses(&opts, [0.0, 0.0, 400.0], 40, 6.5, 22.5) };
-                    let targets = make_flipbook(kf, 40);
-                    let patch = solve_patch(&poses, &[], &targets, false, &opts, resp, &preset);
-                    let solved = patch_to_solved(&patch, GRID, cb, resp, None);
-                    let kf_poses: Vec<(V3, V3)> = (0..m)
-                        .map(|k| {
-                            let frac = (k as f64 + 0.5) / m as f64;
-                            let deg = if use_log {
-                                let gt = 0.23 * (0.76 / 0.23f64).powf(frac);
-                                (gt / 2.0).asin().to_degrees()
-                            } else {
-                                6.5 + (22.5 - 6.5) * frac
-                            };
-                            tilted_eye_and_lamp(&opts, [0.0, 0.0, 400.0], deg.to_radians(), 0.0)
-                        })
-                        .collect();
-                    let region: Vec<usize> = (0..GRID * GRID).filter(|&c| kf.iter().any(|t| t[c] > LIT)).collect();
-                    let (mut own_s, mut gh_adj_s, mut gh_3_s, mut ctr_s, mut dist_adj, mut dist_3) = (0.0, 0.0, 0.0, 0.0, 0usize, 0usize);
-                    let mut renders = Vec::with_capacity(m);
-                    for k in 0..m {
-                        let px = lightfield::render_float(&solved, resp, &preset, kf_poses[k].0, kf_poses[k].1, GRID, true);
-                        let lum: Vec<f64> = px.iter().map(|&p| lightfield::luma(p)).collect();
-                        let own = pearson(&lum, &kf[k], &region);
-                        let gh_adj = (0..m).filter(|&j| j != k).map(|j| pearson(&lum, &kf[j], &region)).fold(f64::NEG_INFINITY, f64::max);
-                        let gh_3 = (0..m).filter(|&j| j.abs_diff(k) >= 3).map(|j| pearson(&lum, &kf[j], &region)).fold(f64::NEG_INFINITY, f64::max);
-                        own_s += own;
-                        gh_adj_s += gh_adj;
-                        if gh_3.is_finite() { gh_3_s += gh_3; }
-                        if own >= gh_adj + 0.1 { dist_adj += 1; }
-                        if !gh_3.is_finite() || own >= gh_3 + 0.1 { dist_3 += 1; }
-                        let (mut ls, mut ln, mut ds, mut dn) = (0.0, 0, 0.0, 0);
-                        for &c in &region {
-                            if kf[k][c] > 0.1 { ls += lum[c]; ln += 1; } else { ds += lum[c]; dn += 1; }
-                        }
-                        ctr_s += (ls / ln as f64) / (ds / dn as f64).max(1e-6);
-                        renders.push(px);
-                    }
-                    println!(
-                        "  flipbook {dname:<6} M={m:2} ({spacing}) @40v | own {:+.3} | max_other(j!=k) {:+.3} (dist {:2}/{:2}) | ghost(|j-k|>=3) {:+.3} (dist {:2}/{:2}) | ctr {:4.2}x",
-                        own_s / m as f64,
-                        gh_adj_s / m as f64,
-                        dist_adj,
-                        m,
-                        gh_3_s / m as f64,
-                        dist_3,
-                        m,
-                        ctr_s / m as f64,
-                    );
-                    // Save visual contact sheets for M=8 and M=12 shapes (log spacing)
-                    if dname == "shapes" && use_log && (m == 8 || m == 12) {
-                        let crop = 96usize;
-                        let ro = preset.outer_radius_mm;
-                        let cx0 = (GRID / 2).saturating_sub(crop / 2);
-                        let cy_center = ((OBJ_Y_DISC / (2.0 * ro) + 0.5) * GRID as f64).round() as usize;
-                        let cy0 = cy_center.saturating_sub(crop / 2).min(GRID - crop);
-                        let gap = 4usize;
-                        let mut img = image::RgbImage::from_pixel((m * crop) as u32, (crop * 2 + gap) as u32, image::Rgb([40, 40, 40]));
-                        let enc = |v: f64| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
-                        for k in 0..m {
-                            for y in 0..crop {
-                                for x in 0..crop {
-                                    let idx = (cy0 + y) * GRID + (cx0 + x);
-                                    let tv = enc(kf[k][idx] as f64);
-                                    img.put_pixel((k * crop + x) as u32, y as u32, image::Rgb([tv, tv, tv]));
-                                    let rv = renders[k][idx];
-                                    let rgb = [enc(rv[0] as f64 * 1.5), enc(rv[1] as f64 * 1.5), enc(rv[2] as f64 * 1.5)];
-                                    img.put_pixel((k * crop + x) as u32, (crop + gap + y) as u32, image::Rgb(rgb));
-                                }
-                            }
-                        }
-                        let path = format!("{}/exp9_flipbook_M{m}_log_shapes.png", out_dir());
-                        img.save(&path).unwrap();
-                        eprintln!("  saved contact sheet: {path}");
-                    }
-                }
-            }
-        }
     }
 }

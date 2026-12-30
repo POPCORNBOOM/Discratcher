@@ -174,9 +174,17 @@ export function defaultMotion(): HoloMotion {
   }
 }
 
+/**
+ * Turned to and fro by `deg` in all about the vertical axis. Seen from the front a small turn moves
+ * each part by its height over the disc, which is what parallax does: it is what gives a model depth.
+ */
+export function spinMotion(deg: number): HoloMotion {
+  return makeMotion('spinY', [], [{ name: 'angle', value: deg }]) ?? defaultMotion()
+}
+
 /** The motion a newly added model starts with: one slow turn about the vertical axis. */
 export function defaultModelMotion(): HoloMotion {
-  return makeMotion('spinY', [], [{ name: 'angle', value: 30 }]) ?? defaultMotion()
+  return spinMotion(30)
 }
 
 export function cloneMotion(m: HoloMotion): HoloMotion {

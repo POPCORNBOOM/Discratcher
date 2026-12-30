@@ -10,9 +10,9 @@ import { fileName, makeLayer } from '../layers'
 import { useStudio } from '../stores/studio'
 import type { ArtworkAnalysis } from '../types'
 import { frameRows, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames } from './animation'
-import { cylindricalToLampMm, LAMP_MAX_UP_MM, LAMP_MIN_UP_MM, LAMP_REACH_MM, lampMmToCylindrical } from './constants'
+import { cylindricalToLampMm, LAMP_MAX_UP_MM, LAMP_MIN_UP_MM, LAMP_REACH_MM, lampMmToCylindrical, MAX_SWEEP_DEG } from './constants'
 import { designNameError, joinFolderPath, type DesignFolderState } from './designFolder'
-import { drawDiscText, layText, readDiscText, textPlace, type DiscText, type TextPlace } from './discText'
+import { drawDiscText, layText, newText, readDiscText, textPlace, type DiscText, type TextPlace } from './discText'
 import { lampPresetOf, namedLamps } from './lampMatch'
 import { defaultModelMotion, MOTION_PRESET_IDS, readMotion, type MotionVar } from './motion'
 import { loadRecents, recentDesigns } from './recents'
@@ -25,7 +25,6 @@ import {
   cloneScene,
   CROP_MODES,
   CROP_SIDES,
-  DEFAULT_PARALLAX,
   defaultInkStyle,
   defaultObjectPlacement,
   fileBaseName,
@@ -42,6 +41,7 @@ import {
   makeSectorCrop,
   positionOf,
   removeItem,
+  SCENE_VERSION,
   sceneDiscSize,
   tidyData,
   validateScene,
@@ -292,7 +292,6 @@ export function createAiTools(d: AiDesigner): AiTools {
   /** `set` over `item`; what it is and its id are not to be changed, nor what goes with its file. */
   function merge(item: HoloItem, set: unknown) {
     const { id: _i, kind: _k, frames: _f, frameId: _d, text: _t, ...rest } = record(set)
-    if (isModel(item) && rest.mode != null && rest.mode !== 'real' && rest.mode !== 'transform') throw 'mode is one of real, transform'
     if (isModel(item) && rest.motion != null) {
       const m = checked(rest.motion, { preset: MOTION_PRESET_IDS, matrix: 'list', vars: 'list', samples: 'list' }, 'motion')
       const motion = readMotion(String(m.preset), (m.matrix as string[] | undefined) ?? null, (m.vars as MotionVar[] | undefined) ?? [])
@@ -313,13 +312,11 @@ export function createAiTools(d: AiDesigner): AiTools {
       const words = readDiscText({ outline: 0.1, ...record(a.words) })
       if (!words) throw 'words.text is needed'
       const colour = record(a.set).colour === true
-      const drawn = await drawDiscText(words, colour)
-      const [read] = await d.readPictures([drawn.path])
       const across = 2 * d.radii().outer
       const place = placeOf(a.place, NEW_TEXT)
-      const middle = (d.radii().inner + d.radii().outer) / 2 / across
-      const img: HoloImage = { ...makeLayer(drawn.path, read, false), ...drawn, name: words.text, invert: false, pixelated: false, y: place.radiusMm ? 0 : -middle, kind: 'picture', colour, text: words }
-      layText(img, words, place, across)
+      const img = await newText(words, place, across, colour)
+      if (!place.radiusMm) img.y = -(d.radii().inner + d.radii().outer) / 2 / across
+      await d.readPictures([img.path])
       return img
     }
     const path = needText(a.path, 'path')
@@ -327,7 +324,7 @@ export function createAiTools(d: AiDesigner): AiTools {
     if (a.kind === 'model') {
       return {
         kind: 'model', id: makeObjectId(), path, name: fileBaseName(path), visible: true,
-        style: defaultInkStyle(), motion: defaultModelMotion(), mode: 'transform', parallax: DEFAULT_PARALLAX, tiltDeg: 0,
+        style: defaultInkStyle(), motion: defaultModelMotion(),
         ...defaultObjectPlacement(s.preset, q.items.filter(isModel).length, sceneDiscSize(d.scene.value)),
       }
     }
@@ -366,6 +363,8 @@ export function createAiTools(d: AiDesigner): AiTools {
 
   /** Changes `now`, an item not in the design itself, as `words`, `place`, `frames` and `set` say. */
   async function revise(now: HoloItem, a: Args): Promise<void> {
+    if ('tiltDeg' in record(a.set)) throw 'tiltDeg is the view group\'s: use update_group'
+    if (isModel(now) && ('mode' in record(a.set) || 'parallax' in record(a.set))) throw 'A model has no mode or parallax: its motion spinY gives it depth'
     if (a.words != null || a.place != null || (isPicture(now) && now.text && 'colour' in record(a.set))) {
       if (!isPicture(now) || !now.text) throw 'words and place are for a text'
       const words = readDiscText({ ...now.text, ...record(a.words) }) as DiscText | undefined
@@ -383,9 +382,8 @@ export function createAiTools(d: AiDesigner): AiTools {
     if (a.frames != null) await reframe(now, a.frames)
     const set = record(a.set)
     if (isPicture(now) && isAnimation(now)) {
-      const { path: _p, width: _w, height: _h, colour: _c, tiltDeg, ...alike } = set
+      const { path: _p, width: _w, height: _h, colour: _c, ...alike } = set
       for (const f of framesOf(now)) Object.assign(f, { ...alike, id: f.id })
-      if (typeof tiltDeg === 'number') now.tiltDeg = tiltDeg
     } else {
       merge(now, set)
       if (isPicture(now) && typeof set.path === 'string') {
@@ -419,7 +417,7 @@ export function createAiTools(d: AiDesigner): AiTools {
     setFrames(img, next)
   }
 
-  const GROUP: Record<string, Rule> = { phiDeg: { from: -360, to: 360 }, spin: 'boolean', neutral: { from: 0, to: 3 }, light: 'object', sharedLight: 'boolean', index: INDEX }
+  const GROUP: Record<string, Rule> = { phiDeg: { from: -360, to: 360 }, spin: 'boolean', tiltDeg: { from: 1, to: MAX_SWEEP_DEG }, neutral: { from: 0, to: 3 }, light: 'object', sharedLight: 'boolean', index: INDEX }
   /** Changes the view group `q` of `draft` as `a`, already checked, says. */
   function setGroup(draft: HoloScene, q: HoloPosition, a: Args) {
     if (a.spin === true && !q.spin) {
@@ -430,6 +428,7 @@ export function createAiTools(d: AiDesigner): AiTools {
       if (q.spin) throw 'A view group with spin has no phiDeg'
       q.phiDeg = wrapDeg(a.phiDeg as number)
     }
+    if (a.tiltDeg != null) q.tiltDeg = a.tiltDeg as number
     if (a.neutral != null) q.neutral = a.neutral as number
     if (a.light != null && a.sharedLight === true) throw 'Give light or sharedLight, not both'
     if (a.light != null || (a.sharedLight === false && !q.lampMm)) Object.assign(q, lightFrom(a.light, lightOf(draft, q)))
@@ -656,7 +655,7 @@ export function createAiTools(d: AiDesigner): AiTools {
       if (new Set(ids).size !== ids.length) throw 'Every view group, item and crop needs an id of its own, across the whole design'
       await change((draft) => {
         for (const k of Object.keys(draft)) Reflect.deleteProperty(draft, k)
-        Object.assign(draft, { version: 3, ...scene })
+        Object.assign(draft, { version: SCENE_VERSION, ...scene })
       })
       return getDesign()
     },

@@ -57,8 +57,36 @@ export function park(el: HTMLVideoElement) {
   document.body.append(el)
 }
 
+/** The boxes of an MP4 or QuickTime file between two bytes: what each is, where it starts and where its contents do. */
+function* boxes(view: DataView, from: number, to: number) {
+  while (from + 8 <= to) {
+    const long = view.getUint32(from) === 1 && from + 16 <= to
+    const size = long ? Number(view.getBigUint64(from + 8)) : view.getUint32(from) || to - from
+    const end = from + size
+    if (size < (long ? 16 : 8) || end > to) return
+    yield { kind: view.getUint32(from + 4), from, inside: from + (long ? 16 : 8), end }
+    from = end
+  }
+}
+
+const code = (name: string) => [...name].reduce((n, c) => n * 256 + c.charCodeAt(0), 0)
+
+/** Makes the player pass over the sound of an MP4 or QuickTime file, in place. Only the pictures are
+ *  used, and WebKit gives up on the whole video when it cannot read the sound: some screen recorders write it so. */
+export function dropSound(file: ArrayBuffer) {
+  const view = new DataView(file)
+  const inside = (box: { inside: number; end: number }, name: string) => [...boxes(view, box.inside, box.end)].filter((b) => b.kind === code(name))
+  for (const moov of inside({ inside: 0, end: file.byteLength }, 'moov')) {
+    for (const trak of inside(moov, 'trak')) {
+      const sound = inside(trak, 'mdia').flatMap((m) => inside(m, 'hdlr')).some((h) => h.inside + 12 <= h.end && view.getUint32(h.inside + 8) === code('soun'))
+      if (sound) view.setUint32(trak.from + 4, code('free'))
+    }
+  }
+}
+
 export async function openVideo(path: string): Promise<OpenVideo> {
   const bytes = await call<ArrayBuffer>('read_video', { path })
+  dropSound(bytes)
   const url = URL.createObjectURL(new Blob([bytes], { type: KINDS[path.split('.').pop()?.toLowerCase() ?? ''] ?? 'video/mp4' }))
   const el = document.createElement('video')
   el.muted = true

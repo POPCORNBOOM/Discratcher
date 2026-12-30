@@ -8,7 +8,6 @@
     </div>
     <template v-if="frame === null">
       <p class="small muted">{{ t('holo.framesHint') }}</p>
-      <HoloTiltSlider v-if="!spin" :tilt-deg="image.tiltDeg" @pointerdown="$emit('edit')" @change="image.tiltDeg = $event" />
       <div v-if="relief" class="part">
         <UiSlider :model-value="relief.angleDeg" :label="t('depth.angle')" v-bind="RELIEF_ANGLE" :format="(v) => `${Math.round(v)}°`" @update:model-value="$emit('relief', { angleDeg: $event })" />
         <p v-if="relief.angleDeg > WIDE_RELIEF_DEG" class="small muted">{{ t('depth.wide') }}</p>
@@ -50,7 +49,6 @@ import { RELIEF_ANGLE, WIDE_RELIEF_DEG, type ReliefLook } from '../holo/relief'
 import type { HoloImage } from '../holo/scene'
 import { t } from '../i18n'
 import type { Layer } from '../types'
-import HoloTiltSlider from './HoloTiltSlider.vue'
 import LayerLook from './LayerLook.vue'
 import LayerPlace from './LayerPlace.vue'
 import UiAdvanced from './UiAdvanced.vue'

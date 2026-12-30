@@ -602,6 +602,7 @@ fn solved_scene(
     scene: &disc_core::holo::model3d::Scene,
     options: &disc_core::holo::turntable::Options,
     preset: &DiscGeometryPreset,
+    told: disc_core::holo::turntable::Told<'_>,
 ) -> Result<disc_core::holo::turntable::Solution, String> {
     use disc_core::holo::{design, turntable};
     static LAST: Mutex<Option<(String, turntable::Solution)>> = Mutex::new(None);
@@ -618,7 +619,7 @@ fn solved_scene(
     // not as a preview that stops working.
     let planned = disc_core::holo::data_area::plan_scene(scene, preset, disc_core::drive::standard_image_sectors(preset.media, preset.mini())).ok().flatten();
     let drawn = disc_core::holo::data_area::picture_preset(preset, planned.as_ref());
-    let s = turntable::solve(scene, options, &shared.0, &shared.1, &drawn)?;
+    let s = turntable::solve_telling(scene, options, &shared.0, &shared.1, &drawn, told)?;
     *LAST.lock().unwrap() = Some((key, s.clone()));
     Ok(s)
 }
@@ -632,14 +633,14 @@ fn solved_scene_reloads_an_edited_model() {
 
     let path = std::env::temp_dir().join(format!("discratcher-model-{}.obj", std::process::id()));
     let scene: Scene = serde_json::from_value(serde_json::json!({
-        "version": 3, "positions": [{"id": "p", "phiDeg": 0, "items": [{
+        "version": 4, "positions": [{"id": "p", "phiDeg": 0, "items": [{
             "kind": "model", "id": "m", "name": "m", "path": path,
             "positionMm": [0, 40, 0], "rotationDeg": [0, 0, 0], "scaleMm": 20
         }]}]
     })).unwrap();
     let opts = Options { grid: 64, ..Default::default() };
     let preset = disc_core::preset::reference_preset();
-    let solve = || solved_scene(&scene, &opts, &preset).unwrap().solved;
+    let solve = || solved_scene(&scene, &opts, &preset, &|_| {}).unwrap().solved;
     let mut file = fs::File::create_new(&path).unwrap();
     file.write_all(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
     drop(file);
@@ -674,18 +675,21 @@ fn scene_check(scene: disc_core::holo::model3d::Scene) {
 /// The solved scene's weights, for the page to draw on the graphics card.
 #[tauri::command]
 async fn holo_scene_weights(
+    app: AppHandle,
     scene: disc_core::holo::model3d::Scene,
     options: disc_core::holo::turntable::Options,
     preset: DiscGeometryPreset,
-    max_dark_duty_cycle: f64,
 ) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        let s = solved_scene(&scene, &options, &preset)?;
+        let s = solved_scene(&scene, &options, &preset, &|share| {
+            // With the look it is about: what is told late must not count for the next one.
+            let _ = app.emit("solve://progress", (options.stride, share));
+        })?;
         // Pictures are drawn at the solve grid's size, so a long edge of 1024 is plenty.
         let flat = if s.flat.pictures.is_empty() {
             vec![]
         } else {
-            let tone = disc_core::carver::Tone::from_duty(max_dark_duty_cycle);
+            let tone = disc_core::carver::Tone::from_duty(options.max_dark_duty_cycle);
             disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, Some(1024))?.preview_layer(tone)
         };
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::weight_layers(&s.solved, &flat)))
@@ -724,18 +728,17 @@ async fn holo_build_scene_iso(
     scene: disc_core::holo::model3d::Scene,
     options: disc_core::holo::turntable::Options,
     preset: DiscGeometryPreset,
-    max_dark_duty_cycle: f64,
     output_iso_path: String,
     image: disc_core::drive::ImageFor,
 ) -> Result<disc_core::holo::design::DesignSummary, String> {
     let cancel = fresh_cancel(&state);
     blocking(move || {
         let image_sectors = image.sectors(preset.media, preset.mini())?;
-        let s = solved_scene(&scene, &options, &preset)?;
+        let s = solved_scene(&scene, &options, &preset, &|_| {})?;
         let shared = disc_core::holo::design::codebook_for(&scene, &preset);
         // Flat pictures at full size.
         let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
-        let tone = disc_core::carver::Tone::from_duty(max_dark_duty_cycle);
+        let tone = disc_core::carver::Tone::from_duty(options.max_dark_duty_cycle);
         let data = disc_core::holo::data_area::plan_scene(&scene, &preset, image_sectors)?;
         disc_core::holo::design::build_iso(&preset, image_sectors, &shared.0, &s.solved, flat.as_ref().map(|f| (f, tone)), data.as_ref(), &output_iso_path, &cancel, &|p| {
             let _ = app.emit("compose://progress", p);
@@ -884,7 +887,7 @@ async fn design_thumb_save(dir: String, png: String, seen: Option<String>) -> Re
     .await
 }
 
-/// The contributor disc's lotus flower and leaf, made with tools/blender, and its picture of names.
+/// The contributor disc's lotus flower and leaf, made with tools/blender, and its picture of a wreath.
 const THANKS_LOTUS: &[u8] = include_bytes!("../assets/thanks/lotus.obj");
 const THANKS_LEAF: &[u8] = include_bytes!("../assets/thanks/lotus-leaf.obj");
 
@@ -908,7 +911,7 @@ async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
             std::fs::write(&at, bytes).map_err(unwritten(&at))?;
             Ok(at.to_string_lossy().into_owned())
         };
-        Ok(ThanksKit { picture: put("contributors.png", &png_of(&png)?)?, lotus: put("lotus.obj", THANKS_LOTUS)?, leaf: put("lotus-leaf.obj", THANKS_LEAF)? })
+        Ok(ThanksKit { picture: put("wreath.png", &png_of(&png)?)?, lotus: put("lotus.obj", THANKS_LOTUS)?, leaf: put("lotus-leaf.obj", THANKS_LEAF)? })
     })
     .await
 }

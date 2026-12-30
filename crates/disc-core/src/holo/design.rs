@@ -287,19 +287,29 @@ impl Responses {
     /// `at`, as a share of the white there.
     #[inline]
     pub fn adapted(&self, k: usize, gt: f64, gr: f64) -> [f32; 3] {
+        self.adapted_look(&self.rgb[k], gt, gr)
+    }
+
+    /// The same for `looks` of something else, kept as one option's in `rgb` (`carve_looks`).
+    #[inline]
+    pub fn adapted_look(&self, looks: &[[f32; 3]], gt: f64, gr: f64) -> [f32; 3] {
         let white = self.white_at(gt) as f32;
-        self.at(k, gt, gr).map(|v| v / white)
+        self.look_at(looks, gt, gr).map(|v| v / white)
     }
 
     #[inline]
     pub fn at(&self, k: usize, gt: f64, gr: f64) -> [f32; 3] {
+        self.look_at(&self.rgb[k], gt, gr)
+    }
+
+    #[inline]
+    fn look_at(&self, row: &[[f32; 3]], gt: f64, gr: f64) -> [f32; 3] {
         let xt = (gt.abs() / G_MAX * (self.gt_bins - 1) as f64).min((self.gt_bins - 1) as f64);
         let xr = (gr.abs() / G_MAX * (self.gr_bins - 1) as f64).min((self.gr_bins - 1) as f64);
         let it = (xt as usize).min(self.gt_bins - 2);
         let ir = (xr as usize).min(self.gr_bins - 2);
         let tt = (xt - it as f64) as f32;
         let tr = (xr - ir as f64) as f32;
-        let row = &self.rgb[k];
         let i0 = it * self.gr_bins + ir;
         let i1 = (it + 1) * self.gr_bins + ir;
         let (a00, a01, a10, a11) = (row[i0], row[i0 + 1], row[i1], row[i1 + 1]);

@@ -1,7 +1,7 @@
 //! A still picture made into a tilt animation: a depth map is estimated from the picture, and the
 //! picture, raised into a relief by it, is turned about the disc's upright and drawn at every turn,
 //! as a transform model is by its own (`motion.ts` `spinY`). The frames then go the way any
-//! animation's do (`turntable::solve_animation`).
+//! animation's do (`turntable::Moving`).
 //!
 //! The depth comes from Depth Anything V2 Small (Apache-2.0), an ONNX file the user installs; it
 //! runs here on the processor, and no picture leaves the machine.
@@ -129,7 +129,7 @@ const THICKNESS: f32 = 0.3;
 
 impl Relief {
     pub fn checked(self) -> Result<Self, String> {
-        if ![self.angle_deg, self.focus, self.rotation_deg].iter().all(|v| v.is_finite()) || !(2..=super::holo::turntable::TRANSFORM_VIEWS).contains(&self.frames) {
+        if ![self.angle_deg, self.focus, self.rotation_deg].iter().all(|v| v.is_finite()) || !(2..=super::holo::turntable::VIEWS).contains(&self.frames) {
             return Err(internal(format_args!("{self:?}")));
         }
         Ok(Self { angle_deg: self.angle_deg.clamp(0.0, MAX_ANGLE_DEG), focus: self.focus.clamp(0.0, 1.0), ..self })
@@ -230,7 +230,7 @@ fn sample(p: &RgbaImage, u: f32, v: f32) -> Rgba<u8> {
 
 /// The animation's frame `k`, from the disc tilted all the way one way to all the way the other.
 ///
-/// The disc's right side turns away as the tilt grows (`simulatedDisc`, `turntable::transform_tilt_at`),
+/// The disc's right side turns away as the tilt grows (`simulatedDisc`, `turntable::tilt_at`),
 /// so the eye moves to the disc's left, and what stands off the disc slides to its right.
 pub fn frame(picture: &RgbaImage, depth: &DepthMap, r: &Relief, k: usize) -> RgbaImage {
     let t = if r.frames > 1 { k as f32 / (r.frames - 1) as f32 } else { 0.5 };

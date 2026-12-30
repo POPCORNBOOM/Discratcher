@@ -292,6 +292,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'analyze_artwork':
       if (keptPictures[a.imagePath]) return { width: 640, height: 360, darkRatio: 0.3, suggestInvert: false, maxBlackRunPx: 10, thumbnail: keptPictures[a.imagePath] }
       if (drawnTexts[a.imagePath]) return { width: 1200, height: 288, darkRatio: 0.1, suggestInvert: false, maxBlackRunPx: 10, thumbnail: drawnTexts[a.imagePath] }
+      if (String(a.imagePath).startsWith('data:')) return { width: 2048, height: 2048, darkRatio: 0.1, suggestInvert: false, maxBlackRunPx: 10, thumbnail: a.imagePath }
       return { width: 2048, height: String(a.imagePath).includes('wide') ? 1024 : 2048, darkRatio: 0.41, suggestInvert: true, maxBlackRunPx: 86, thumbnail: disc(256, 30) }
     case 'start_calibration': {
       const rungs = []
@@ -398,7 +399,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="hsl(${hue} 60% 40%)"/><circle cx="5" cy="5" r="3" fill="none" stroke="white" stroke-width="0.4"/></svg>`)}`
     }
     case 'community_template_download': {
-      const scene = { version: 3, positions: [{ id: 'p1', name: '', phiDeg: 0, crops: [], items: [] }], lampMm: a.template.lampMm, distanceMm: a.template.distanceMm }
+      const scene = { version: 4, positions: [{ id: 'p1', name: '', phiDeg: 0, crops: [], items: [] }], lampMm: a.template.lampMm, distanceMm: a.template.distanceMm }
       // Kept beside the user's own, an older version giving way.
       for (const [k, v] of templateSources) if ((v as { id: string }).id === a.template.id) (templateSources.delete(k), templates.delete(k))
       const folder = `${a.template.id}-${a.template.version}`

@@ -3,7 +3,7 @@
     <div class="shot">
       <img v-if="shown" :src="shown" alt="" />
       <UiMessage v-else-if="error" class="small muted" :text="error" />
-      <span v-else class="small muted">{{ t('holo.previewSolve') }}</span>
+      <span v-else class="small muted">{{ waiting }}</span>
     </div>
     <UiSegmented v-model="look" :options="looks" :aria-label="t('render.look')" />
     <div class="row small">
@@ -44,7 +44,7 @@ export interface RenderChoice {
   frames: number
 }
 
-const props = defineProps<{ /** Draws the small picture shown here. */ preview: (look: RenderLook) => Promise<string>; /** How far the sequence tilts either way. */ tiltDeg: number; busy: boolean }>()
+const props = defineProps<{ /** Draws the small picture shown here. */ preview: (look: RenderLook) => Promise<string>; /** How far the sequence tilts either way. */ tiltDeg: number; busy: boolean; /** What is said until the picture is there. */ waiting: string }>()
 defineEmits<{ close: []; save: [RenderChoice] }>()
 
 const SIZES = ['1024', '2048', '4096'].map((value) => ({ value, label: value }))

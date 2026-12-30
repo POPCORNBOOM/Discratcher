@@ -11,13 +11,12 @@
 import { Camera, PerspectiveCamera, Scene, Vector2, WebGLRenderer } from 'three'
 import UiMessage from './UiMessage.vue'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { DEFAULT_TRANSFORM_TILT_DEG, transformTiltDeg, type Vec3 } from '../holo/constants'
-import type { HoloMode } from '../holo/scene'
+import { tiltAt, type Vec3 } from '../holo/constants'
 import { createSimulatedDisc, type SimulatedDisc } from '../holo/simulatedDisc'
 import { t } from '../i18n'
 import { worded } from '../messages'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   active: boolean
   weights: ArrayBuffer | null
   tables: ArrayBuffer | null
@@ -25,16 +24,12 @@ const props = withDefaults(defineProps<{
   outerRadiusMm: number
   lampMm: Vec3
   distanceMm: number
-  mode?: HoloMode
-  /** How far the disc tilts either way in transform mode, degrees. */
-  tiltDeg?: number
-}>(), {
-  mode: 'real',
-  tiltDeg: DEFAULT_TRANSFORM_TILT_DEG,
-})
+  /** How far the disc tilts either way for what moves on it, degrees; null when nothing does, and it only sways. */
+  tiltDeg: number | null
+}>()
 /** The angle of the disc at the top, degrees. */
 const turn = defineModel<number>('turn', { required: true })
-/** Shared animation parameter t in [0, 1] for transform mode: the tilt from -tiltDeg to +tiltDeg. */
+/** Where in the sweep it is held, 0 to 1: the tilt from -tiltDeg to +tiltDeg. */
 const previewT = defineModel<number>('previewT', { default: 0.5 })
 
 const MAX_TILT = 5
@@ -82,9 +77,8 @@ function tick(now: number) {
   const dt = Math.min((now - last) / 1000, 0.05)
   const k = 1 - Math.exp(-dt * FOLLOW)
   last = now
-  const isTransform = props.mode === 'transform'
-  if (isTransform) {
-    const tiltLeft = transformTiltDeg(props.tiltDeg, previewT.value) - tilt
+  if (props.tiltDeg !== null) {
+    const tiltLeft = tiltAt(props.tiltDeg, previewT.value) - tilt
     if (Math.abs(tiltLeft) > 0.004) {
       tilt += tiltLeft * k
       dirty = true
@@ -147,10 +141,10 @@ function down(e: PointerEvent) {
   lastDeg = about(e).deg
   host.value?.setPointerCapture(e.pointerId)
 }
-/** Sway with the pointer: in transform mode across the animation's tilt, t from 0 to 1. */
+/** Sway with the pointer: across the sweep of what moves, t from 0 to 1. */
 function sway(x: number) {
   const at = Math.max(-1, Math.min(1, x))
-  if (props.mode === 'transform') {
+  if (props.tiltDeg !== null) {
     previewT.value = Math.round(((at + 1) / 2) * 1000) / 1000
     dirty = true
   } else {
@@ -173,7 +167,7 @@ function up(e: PointerEvent) {
   sway(about(e).x)
 }
 function leave() {
-  if (props.mode !== 'transform' && !dragging.value) wantTilt = 0
+  if (props.tiltDeg === null && !dragging.value) wantTilt = 0
 }
 function wheel(e: WheelEvent) {
   turn.value = (turn.value + (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * 0.15 + 360) % 360
@@ -193,7 +187,7 @@ onMounted(() => {
   buildDisc()
   loadTables()
   loadWeights()
-  if (props.mode === 'transform') tilt = transformTiltDeg(props.tiltDeg, previewT.value)
+  if (props.tiltDeg !== null) tilt = tiltAt(props.tiltDeg, previewT.value)
   observer = new ResizeObserver(resize)
   observer.observe(host.value!)
   resize()
@@ -209,13 +203,12 @@ function start() {
   }
 }
 watch(() => props.active, start)
-watch(() => props.mode, (m) => {
-  if (m === 'transform') tilt = transformTiltDeg(props.tiltDeg, previewT.value)
-  else wantTilt = 0
+watch(() => props.tiltDeg !== null, (moves) => {
+  if (!moves) wantTilt = 0
   dirty = true
 })
 watch(previewT, () => {
-  if (props.mode === 'transform') dirty = true
+  if (props.tiltDeg !== null) dirty = true
 })
 watch(() => props.weights, loadWeights)
 watch(() => props.tables, loadTables)

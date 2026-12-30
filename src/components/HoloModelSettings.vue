@@ -1,7 +1,6 @@
 <template>
   <section class="section">
     <div v-if="models.length > 1" class="small muted">{{ t('holo.pickedModels', { n: models.length }) }}</div>
-    <UiSegmented :model-value="model.mode" :options="modeOptions" @update:model-value="setMode($event as HoloMode)" />
     <!-- Kept per position: its models are solved together. -->
     <UiSlider
       :model-value="neutral"
@@ -13,19 +12,6 @@
       @pointerdown="$emit('edit')"
       @update:model-value="(v) => $emit('neutral', v)"
     />
-    <UiSlider
-      v-if="model.mode === 'real'"
-      :model-value="model.parallax"
-      :label="t('holo.parallax')"
-      :min="1"
-      :max="6"
-      :step="0.1"
-      :format="(x) => t('holo.times', { n: x.toFixed(1) })"
-      :ends="[t('holo.parallaxLow'), t('holo.parallaxHigh')]"
-      @pointerdown="$emit('edit')"
-      @update:model-value="(v) => forAll((o) => (o.parallax = round1(v)))"
-    />
-    <HoloTiltSlider v-else :tilt-deg="model.tiltDeg" @pointerdown="$emit('edit')" @change="(v) => forAll((o) => (o.tiltDeg = v))" />
     <UiSwitch v-model="exact">{{ t('holo.exactEdit') }}</UiSwitch>
     <template v-if="!exact">
       <UiSlider
@@ -62,50 +48,48 @@
         </div>
       </div>
     </template>
-    <template v-if="model.mode === 'transform'">
-      <div class="field">
-        <span class="small muted">{{ t('holo.motionPreset') }}</span>
-        <UiSelect :model-value="model.motion.preset" :label="t('holo.motionPreset')" :options="presetOptions" @update:model-value="setPreset($event as MotionPresetId)" />
+    <div class="field">
+      <span class="small muted">{{ t('holo.motionPreset') }}</span>
+      <UiSelect :model-value="model.motion.preset" :label="t('holo.motionPreset')" :options="presetOptions" @update:model-value="setPreset($event as MotionPresetId)" />
+    </div>
+    <div v-if="model.motion.vars.length || custom" class="field">
+      <div class="title row">
+        <span class="grow small muted">{{ t('holo.motionVars') }}</span>
+        <a v-if="custom" class="action-link" role="button" tabindex="0" @click="addVar" @keydown.enter="addVar">{{ t('holo.motionAddVar') }}</a>
       </div>
-      <div v-if="model.motion.vars.length || custom" class="field">
-        <div class="title row">
-          <span class="grow small muted">{{ t('holo.motionVars') }}</span>
-          <a v-if="custom" class="action-link" role="button" tabindex="0" @click="addVar" @keydown.enter="addVar">{{ t('holo.motionAddVar') }}</a>
-        </div>
-        <div v-for="(mv, i) in model.motion.vars" :key="i" class="var-row">
-          <input v-if="custom" type="text" class="num-input mono" spellcheck="false" autocomplete="off" :value="mv.name" :aria-label="t('holo.motionVarName')" @change="renameVar(i, $event)" />
-          <span v-else class="var-name mono small">{{ mv.name }}</span>
-          <input type="number" class="num-input mono" step="any" :value="mv.value" :aria-label="mv.name" @focus="$emit('edit')" @change="setVar(i, $event)" />
-          <UiButton v-if="custom" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.delete')" :data-tooltip="t('holo.delete')" @click="removeVar(i)" />
-        </div>
+      <div v-for="(mv, i) in model.motion.vars" :key="i" class="var-row">
+        <input v-if="custom" type="text" class="num-input mono" spellcheck="false" autocomplete="off" :value="mv.name" :aria-label="t('holo.motionVarName')" @change="renameVar(i, $event)" />
+        <span v-else class="var-name mono small">{{ mv.name }}</span>
+        <input type="number" class="num-input mono" step="any" :value="mv.value" :aria-label="mv.name" @focus="$emit('edit')" @change="setVar(i, $event)" />
+        <UiButton v-if="custom" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.delete')" :data-tooltip="t('holo.delete')" @click="removeVar(i)" />
       </div>
-      <div v-if="motionError" class="notice warn">
-        <UiIcon :path="mdiAlertOutline" />
-        <div class="grow">{{ motionError }}</div>
+    </div>
+    <div v-if="motionError" class="notice warn">
+      <UiIcon :path="mdiAlertOutline" />
+      <div class="grow">{{ motionError }}</div>
+    </div>
+    <!-- A preset's matrix is there to read; a custom one always shows. -->
+    <UiAdvanced :label="t('holo.motionMatrix')" :open="custom || matrixOpen" @update:open="matrixOpen = $event">
+      <div class="mat-grid">
+        <input
+          v-for="(expr, idx) in matrixDraft"
+          :key="idx"
+          type="text"
+          class="mat-input mono"
+          spellcheck="false"
+          autocomplete="off"
+          :value="expr"
+          :readonly="!custom"
+          :aria-label="`${t('holo.motionMatrix')} ${Math.floor(idx / 4) + 1},${(idx % 4) + 1}`"
+          :data-tooltip="expr"
+          data-tooltip-overflow
+          @input="matrixDraft[idx] = ($event.target as HTMLInputElement).value"
+          @blur="commitMatrix"
+          @change="commitMatrix"
+          @keydown.enter.prevent="commitMatrix"
+        />
       </div>
-      <!-- A preset's matrix is there to read; a custom one always shows. -->
-      <UiAdvanced :label="t('holo.motionMatrix')" :open="custom || matrixOpen" @update:open="matrixOpen = $event">
-        <div class="mat-grid">
-          <input
-            v-for="(expr, idx) in matrixDraft"
-            :key="idx"
-            type="text"
-            class="mat-input mono"
-            spellcheck="false"
-            autocomplete="off"
-            :value="expr"
-            :readonly="!custom"
-            :aria-label="`${t('holo.motionMatrix')} ${Math.floor(idx / 4) + 1},${(idx % 4) + 1}`"
-            :data-tooltip="expr"
-            data-tooltip-overflow
-            @input="matrixDraft[idx] = ($event.target as HTMLInputElement).value"
-            @blur="commitMatrix"
-            @change="commitMatrix"
-            @keydown.enter.prevent="commitMatrix"
-          />
-        </div>
-      </UiAdvanced>
-    </template>
+    </UiAdvanced>
     <UiAdvanced :label="t('holo.drawing')">
       <UiSlider
         v-for="k in STYLE_KEYS"
@@ -130,13 +114,11 @@
 import { mdiAlertOutline, mdiTrashCanOutline } from '@mdi/js'
 import { computed, ref, watch } from 'vue'
 import { evaluateMatrixSamples, makePresetMotion, MOTION_PRESET_IDS, VAR_NAME, type MotionPresetId, type MotionVar } from '../holo/motion'
-import { formatDepthWords, round1, type HoloInkStyle, type HoloMode, type HoloSceneObject } from '../holo/scene'
+import { formatDepthWords, round1, type HoloInkStyle, type HoloSceneObject } from '../holo/scene'
 import { t } from '../i18n'
-import HoloTiltSlider from './HoloTiltSlider.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
-import UiSegmented from './UiSegmented.vue'
 import UiSelect, { type UiSelectOption } from './UiSelect.vue'
 import UiSlider from './UiSlider.vue'
 import UiSwitch from './UiSwitch.vue'
@@ -163,16 +145,6 @@ const forAll = (change: (o: HoloSceneObject) => void) => props.models.forEach(ch
 const STYLE_KEYS: readonly (keyof HoloInkStyle)[] = ['lines', 'shading', 'texture']
 /** The model's size along each of its own axes: width, height and thickness. */
 const SIZE_AXES = ['holo.sizeX', 'holo.sizeY', 'holo.sizeZ'] as const
-
-const modeOptions = computed<UiSelectOption[]>(() => [
-  { value: 'transform', label: t('holo.calcModeTransform') },
-  { value: 'real', label: t('holo.calcModeReal') },
-])
-function setMode(mode: HoloMode) {
-  if (props.models.every((o) => o.mode === mode)) return
-  emit('step')
-  forAll((o) => (o.mode = mode))
-}
 
 // ---- Exact numbers ----
 interface ExactField { key: 'positionMm' | 'rotationDeg' | 'scaleMm'; label: string; min: number; max: number; step: number }

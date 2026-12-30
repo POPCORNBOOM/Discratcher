@@ -2,22 +2,11 @@
 // a disc, and that no image is made for a disc whose size nobody knows. Run by `pnpm test`.
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { createServer } from 'vite'
-
-// What the stores touch of a page.
-const kept = {}
-globalThis.localStorage = { getItem: (k) => kept[k] ?? null, setItem: (k, v) => (kept[k] = v), removeItem: (k) => delete kept[k] }
-globalThis.window = globalThis
-globalThis.addEventListener ??= () => {}
-globalThis.matchMedia = () => ({ matches: false, addEventListener() {} })
-globalThis.document = {
-  documentElement: { style: { setProperty() {} }, setAttribute() {}, dataset: {}, classList: { toggle() {} } },
-  addEventListener() {}, querySelector: () => null, createElement: () => ({ style: {}, getContext: () => null }),
-}
+import { serve } from './page.mjs'
 
 let vite, api, catalog, tools, words, useStudio, useProcess, pinia
 before(async () => {
-  vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
+  vite = await serve()
   const load = (path) => vite.ssrLoadModule(path)
   ;({ useStudio } = await load('/src/stores/studio.ts'))
   ;({ useProcess } = await load('/src/stores/process.ts'))

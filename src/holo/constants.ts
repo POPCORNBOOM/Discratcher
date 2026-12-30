@@ -52,16 +52,13 @@ export const LAMP_FAR_RIGHT_MM: Vec3 = cylindricalToLampMm(LAMP_RIGHT_MM, 45, LA
 export type LampPresetId = 'held' | 'far' | 'farRight'
 export const LAMP_PRESETS: Record<LampPresetId, Vec3> = { held: LAMP_HELD_MM, far: LAMP_FAR_MM, farRight: LAMP_FAR_RIGHT_MM }
 
-/** Transform animation: the disc tilts left and right, from -tilt to +tilt as t runs 0 to 1. */
-export const DEFAULT_TRANSFORM_TILT_DEG = 3.5
-export const MAX_TRANSFORM_TILT_DEG = 30
+/** What a view group shows moves as the disc tilts left and right, from -tilt to +tilt as t runs 0 to 1: this far, unless the group says. */
+export const DEFAULT_SWEEP_DEG = 3.5
+export const MAX_SWEEP_DEG = 30
 
-/** The tilt either way of something that asks for `deg`; absent or 0 takes the default (`turntable::tilt_or_default`). */
-export const tiltOrDefault = (deg: number | undefined) => (deg && deg > 0 ? Math.min(MAX_TRANSFORM_TILT_DEG, deg) : DEFAULT_TRANSFORM_TILT_DEG)
-
-/** The disc's tilt, degrees, at animation parameter `t` in [0, 1] (`turntable::transform_tilt_at`). */
-export function transformTiltDeg(tiltDeg: number, t: number): number {
-  return tiltDeg * (2 * t - 1)
+/** The disc's tilt, degrees, at `t` in [0, 1] of a sweep `sweepDeg` either way (`turntable::tilt_at`). */
+export function tiltAt(sweepDeg: number, t: number): number {
+  return sweepDeg * (2 * t - 1)
 }
 
 export const DEFAULT_DISTANCE_MM = 350
@@ -71,7 +68,6 @@ export const DEFAULT_TILT_DEG = 20
 /** The disc faces the eye when it is looked at; the editor's camera only starts tilted. */
 export const STAGE_TILT_DEG = 0
 export const DEFAULT_HEAD_SPAN_MM = 40
-export const DEFAULT_VIEWS = 24
 
 /** Nominal optical disc diameter in centimetres: 12 cm standard or 8 cm mini. */
 export type DiscSizeCm = 8 | 12

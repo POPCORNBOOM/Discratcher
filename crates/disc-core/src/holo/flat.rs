@@ -71,11 +71,11 @@ impl Picture {
     }
 }
 
-/// What one frame of an animation asks of each cell of an `n` by `n` grid over the disc, turned
-/// with its position by `phi_rad`: the share of light bytes a flat picture would carve there
-/// (`carver::tone_run` writes grey / 255), and nothing where the frame leaves the disc bare.
-/// Read afresh rather than kept: an animation has many frames, and its solve is kept instead.
-pub fn frame_targets(layer: &Layer, phi_rad: f64, n: usize, preset: &DiscGeometryPreset) -> Result<Vec<f32>, String> {
+/// What one frame of an animation shows of each cell of an `n` by `n` grid over the disc, turned
+/// with its position by `phi_rad`: its light, the share of light bytes a flat picture would carve
+/// there (`carver::tone_run` writes grey / 255), and 1 for a cell it covers or 0 for one it leaves
+/// bare. Read afresh rather than kept: an animation has many frames, and its solve is kept instead.
+pub fn frame_shown(layer: &Layer, phi_rad: f64, n: usize, preset: &DiscGeometryPreset) -> Result<Vec<[f32; 2]>, String> {
     let picture = Composition::load(std::slice::from_ref(layer), Some(1024))?;
     let across = 2.0 * preset.outer_radius_mm;
     Ok((0..n * n)
@@ -83,10 +83,10 @@ pub fn frame_targets(layer: &Layer, phi_rad: f64, n: usize, preset: &DiscGeometr
             let x = ((c % n) as f64 + 0.5) / n as f64 - 0.5;
             let y = ((c / n) as f64 + 0.5) / n as f64 - 0.5;
             if !on_ring(x * across, y * across, preset) {
-                return 0.0;
+                return [0.0; 2];
             }
             let [lx, ly, _] = turn([x, y, 0.0], -phi_rad);
-            picture.sample_covered(lx, ly).map_or(0.0, |g| g / 255.0)
+            picture.sample_covered(lx, ly).map_or([0.0; 2], |g| [g / 255.0, 1.0])
         })
         .collect())
 }
@@ -364,11 +364,11 @@ mod tests {
     }
 
     fn flat_pos(id: &str, phi_deg: f64, crop_deg: f64) -> Position {
-        Position { id: id.into(), name: String::new(), phi_deg, crops: vec![Crop::sector(crop_deg, CropSide::Both, 0.0)], neutral: None, spin: false, lamp_mm: None, distance_mm: None, items: vec![] }
+        Position { id: id.into(), name: String::new(), phi_deg, crops: vec![Crop::sector(crop_deg, CropSide::Both, 0.0)], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] }
     }
 
     fn image(path: &str) -> SceneImage {
-        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
+        SceneImage { id: "i".into(), name: "p".into(), width: 64, height: 64, colour: false, exposure: None, text: None, frames: vec![], layer: Layer { path: path.into(), size: 0.8, ..Layer::plain() } }
     }
 
     fn solve(scene: &Scene) -> turntable::Solution {

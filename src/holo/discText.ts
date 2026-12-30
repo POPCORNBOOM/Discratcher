@@ -4,7 +4,9 @@
 // through here. An arc is the line bent by a picture's ring (`ringMap.ts`), which keeps the
 // letters' shape, so neither size nor radius needs the line drawn again.
 import { call } from '../api'
+import { makeLayer } from '../layers'
 import type { Layer } from '../types'
+import type { HoloImage } from './scene'
 
 export const TEXT_FONTS = ['sans', 'serif', 'mono'] as const
 export type TextFont = (typeof TEXT_FONTS)[number]
@@ -82,6 +84,15 @@ export function readDiscText(raw: unknown): DiscText | undefined {
   }
 }
 
+const fontOf = (t: DiscText, px: number) => `bold ${px}px ${FAMILIES[t.font]}`
+
+/** How wide the line comes out, in letter sizes. */
+export function textWide(t: DiscText, g = document.createElement('canvas').getContext('2d')!): number {
+  g.font = fontOf(t, LETTER_PX)
+  // Letters that lean past their own width keep a little room at either end.
+  return g.measureText(t.text).width / LETTER_PX + 2 * t.outline + 0.2
+}
+
 /**
  * Draw the line and keep it as a file: letters with an edge on nothing. White with a black
  * edge in luminance mode, so turning back to it never dims them; the text's own colours in
@@ -90,14 +101,11 @@ export function readDiscText(raw: unknown): DiscText | undefined {
 export async function drawDiscText(t: DiscText, colour = false): Promise<Pick<Layer, 'path' | 'width' | 'height'>> {
   const canvas = document.createElement('canvas')
   const g = canvas.getContext('2d')!
-  const font = (px: number) => `bold ${px}px ${FAMILIES[t.font]}`
-  g.font = font(LETTER_PX)
-  // Letters that lean past their own width keep a little room at either end.
-  const wide = g.measureText(t.text).width / LETTER_PX + 2 * t.outline + 0.2
+  const wide = textWide(t, g)
   const px = Math.min(LETTER_PX, MAX_LINE_PX / wide)
   canvas.width = Math.ceil(wide * px)
   canvas.height = Math.ceil(lineHeight(t) * px)
-  g.font = font(px)
+  g.font = fontOf(t, px)
   g.textAlign = 'center'
   // Capitals and Chinese sit in the middle of the line.
   g.textBaseline = 'alphabetic'
@@ -151,6 +159,14 @@ export function layText(l: Placed, t: DiscText, p: TextPlace, acrossMm: number):
   if (p.inward) l.ringInward = l.ringCcw = true
   l.size = (2 * p.radiusMm * Math.exp(highMm / (2 * p.radiusMm))) / acrossMm
   l.rotationDeg = wrap(p.deg - 180 + (p.inward ? span : -span) / 2)
+}
+
+/** A new text at `p`, a straight one across the disc's centre. */
+export async function newText(text: DiscText, p: TextPlace, acrossMm: number, colour = false): Promise<HoloImage> {
+  const drawn = await drawDiscText(text, colour)
+  const img: HoloImage = { ...makeLayer(drawn.path, { ...drawn, suggestInvert: false }, false), name: text.text, pixelated: false, kind: 'picture', colour, text }
+  layText(img, text, p, acrossMm)
+  return img
 }
 
 /** `l` bent along the circle about the disc's centre that it lies on, or straightened where its arc's middle is. */

@@ -590,19 +590,16 @@ mod tests {
         SceneObject {
             id: id.into(), path: path.into(), name: "m".into(), visible: true, position_mm: [0.0, 40.0, 0.0], rotation_deg: [0.0; 3],
             scale_mm: [20.0; 3], style: Default::default(), motion: Default::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         }
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, text: None, frames: vec![], tilt_deg: 0.0, layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, text: None, frames: vec![], layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
     fn scene(model_path: &str, picture_path: &str) -> Scene {
-        let pos = |id: &str| Position { id: id.into(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, lamp_mm: None, distance_mm: None, items: vec![] };
+        let pos = |id: &str| Position { id: id.into(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] };
         Scene::of(vec![
             pos("a").holding(vec![Item::Model(model(model_path, "o")), Item::Model(model(BUILTIN_SAMPLE_PATH, "s"))]),
             pos("b").holding(vec![Item::Picture(picture(picture_path, "i"))]),

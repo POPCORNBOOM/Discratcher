@@ -359,7 +359,7 @@ pub const MAX_SCENE_TRIANGLES: usize = 150_000;
 /// Current schema version for serialized 3D hologram scenes.
 /// 2: modes moved from positions to models, and positions order their models and pictures.
 /// 3: each position holds its models and pictures itself, top first.
-pub const SCENE_VERSION: u32 = 3;
+pub const SCENE_VERSION: u32 = 4;
 
 /// Bundled faceted five-pointed star OBJ (right-handed, +Y up, +Z toward viewer).
 const BUILTIN_STAR_OBJ: &str = "\
@@ -421,12 +421,6 @@ fn default_mask_dim() -> u32 {
     1
 }
 
-pub const DEFAULT_PARALLAX: f64 = 2.0;
-
-fn default_parallax() -> f64 {
-    DEFAULT_PARALLAX
-}
-
 pub const IDENTITY_MAT4: [f64; 16] = [
     1.0, 0.0, 0.0, 0.0,
     0.0, 1.0, 0.0, 0.0,
@@ -434,18 +428,7 @@ pub const IDENTITY_MAT4: [f64; 16] = [
     0.0, 0.0, 0.0, 1.0,
 ];
 
-/// How a viewing position's target views are generated across the viewing window.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    /// Real parallax: fixed object geometry viewed from scaled head positions.
-    #[default]
-    Real,
-    /// Transform animation: fixed centre eye, objects transformed by per-object T(t).
-    Transform,
-}
-
-/// Per-object animation transform for transform mode.
+/// What a model does as the disc tilts across its position's sweep.
 ///
 /// Rust never parses `matrix`; it linearly interpolates `samples` (row-major 4x4 matrices at
 /// evenly spaced `t` in `[0, 1]`). Empty `samples` means identity.
@@ -503,18 +486,9 @@ pub struct SceneObject {
     /// Per-object ink style (lines, shading, texture).
     #[serde(default)]
     pub style: super::ink::Style,
-    /// Per-object transform animation used when the owning position is in `Mode::Transform`.
+    /// What it does as the disc tilts.
     #[serde(default)]
     pub motion: Motion,
-    /// How its views are made.
-    #[serde(default)]
-    pub mode: Mode,
-    /// Parallax boost in `Mode::Real`.
-    #[serde(default = "default_parallax")]
-    pub parallax: f64,
-    /// How far the disc tilts either way in `Mode::Transform`, degrees; 0 takes the default.
-    #[serde(default)]
-    pub tilt_deg: f64,
 }
 
 /// Which ends of a position's crop axis keep their sector: the top, the bottom, or both.
@@ -698,13 +672,17 @@ pub struct Position {
     #[serde(default)]
     pub crops: Vec<Crop>,
     /// How hard the solve holds every view white rather than letting it take the colour that is
-    /// sharper; none takes each model's mode's default.
+    /// sharper; none leaves it free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub neutral: Option<f64>,
     /// Solved for a disc that keeps turning: every cell as it passes `turntable::spin_look`, so
     /// the turn does not matter. Holds pictures only; its models are left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub spin: bool,
+    /// How far the disc tilts either way for its models and animations, degrees; 0 takes the
+    /// default. They share it, since each view of the sweep is one picture of them all.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tilt_deg: f64,
     /// The lamp it alone is looked at under, in scene space; the scene's when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lamp_mm: Option<[f64; 3]>,
@@ -729,6 +707,14 @@ impl Item {
         match self {
             Item::Model(o) => &o.id,
             Item::Picture(p) => &p.id,
+        }
+    }
+
+    /// Every file it uses.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            Item::Model(o) => vec![&o.path],
+            Item::Picture(p) => p.all_frames().map(|l| l.path.as_str()).collect(),
         }
     }
 }
@@ -772,7 +758,7 @@ impl Scene {
 
     /// `models` at one position, not turned.
     pub(crate) fn with_models(models: Vec<SceneObject>) -> Self {
-        let at = Position { id: "0".into(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, lamp_mm: None, distance_mm: None, items: vec![] };
+        let at = Position { id: "0".into(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] };
         Scene::of(vec![at.holding(models.into_iter().map(Item::Model).collect())])
     }
 }
@@ -807,10 +793,7 @@ impl Scene {
         self.positions.iter().flat_map(|p| {
             p.items
                 .iter()
-                .flat_map(|i| match i {
-                    Item::Model(o) => vec![o.path.as_str()],
-                    Item::Picture(pic) => pic.all_frames().map(|l| l.path.as_str()).collect(),
-                })
+                .flat_map(Item::paths)
                 .chain(p.crops.iter().filter_map(|c| c.mask_path()))
         })
     }
@@ -854,14 +837,11 @@ pub struct SceneImage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<DiscText>,
     /// The frames after the layer's own picture, in order, each placed and toned on its own.
-    /// With any, the picture is a tilt animation solved as a transform model is: tilting the
+    /// With any, the picture is a tilt animation solved with the models: tilting the
     /// disc across its sweep shows each frame in turn, the layer's own first. Grey only;
     /// `colour` is not used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<Frame>,
-    /// How far the disc tilts either way across an animation, degrees; 0 takes the default.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub tilt_deg: f64,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
 }
@@ -1282,8 +1262,9 @@ fn one_or_three<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[f64; 3], D::E
 }
 
 /// Place an already-normalized mesh according to `obj` and optional row-major scene-space
-/// transform `transform` applied about `obj.position_mm`:
-/// `scene_p = position_mm + L * (R * (S * p)) + tr`, S scaling each of the model's own axes, then
+/// transform `transform` applied about the point of the disc's surface under the object, so one that
+/// floats over the disc or is sunk in it moves by its height as it turns:
+/// `scene_p = [x, y, 0] + L * (R * (S * p) + [0, 0, z]) + tr`, S scaling each of the model's own axes, then
 /// convert into the disc picture frame.
 pub(crate) fn place_normalized_with(norm: &Mesh, obj: &SceneObject, transform: Option<&[f64; 16]>) -> Mesh {
     let scale = obj.scale_mm.map(|v| v.clamp(1.0, 200.0));
@@ -1302,10 +1283,11 @@ pub(crate) fn place_normalized_with(norm: &Mesh, obj: &SceneObject, transform: O
                 let scaled = rot_xyz([p[0] * scale[0], p[1] * scale[1], p[2] * scale[2]], rx, ry, rz);
                 let rot_n = rot_xyz([n[0] / scale[0], n[1] / scale[1], n[2] / scale[2]], rx, ry, rz);
                 let scene_p = if let Some(m) = transform {
+                    let scaled = add3(scaled, [0.0, 0.0, pos[2]]);
                     [
                         pos[0] + m[0] * scaled[0] + m[1] * scaled[1] + m[2] * scaled[2] + m[3],
                         pos[1] + m[4] * scaled[0] + m[5] * scaled[1] + m[6] * scaled[2] + m[7],
-                        pos[2] + m[8] * scaled[0] + m[9] * scaled[1] + m[10] * scaled[2] + m[11],
+                        m[8] * scaled[0] + m[9] * scaled[1] + m[10] * scaled[2] + m[11],
                     ]
                 } else {
                     add3(scaled, pos)
@@ -1328,7 +1310,7 @@ pub(crate) fn place_normalized_with(norm: &Mesh, obj: &SceneObject, transform: O
 }
 
 /// Place a raw mesh according to `obj` and an optional row-major scene-space 4x4 transform
-/// applied about `obj.position_mm`, then convert into the disc picture frame via `scene_to_disc`.
+/// (`place_normalized_with`), then convert into the disc picture frame via `scene_to_disc`.
 pub fn place_scene_object_with(mesh: &Mesh, obj: &SceneObject, transform: Option<&[f64; 16]>) -> Result<Mesh, String> {
     let norm = normalize_mesh(mesh)?;
     Ok(place_normalized_with(&norm, obj, transform))
@@ -2984,9 +2966,6 @@ mod tests {
             position_mm: [0.0, 41.0, 0.0],
             rotation_deg: [0.0, 0.0, 0.0],
             scale_mm: [20.0; 3], style: Default::default(), motion: Default::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         };
         let placed = place_scene_object(&letter_f, &obj).unwrap();
         let views = scene_head_motion_views(&SceneViewOptions { views: 3, ..Default::default() });
@@ -3049,9 +3028,6 @@ mod tests {
         let mk = |pos: [f64; 3], scale_mm: f64| SceneObject {
             id: "o".into(), path: "x".into(), name: "x".into(), visible: true,
             position_mm: pos, rotation_deg: [0.0; 3], scale_mm: [scale_mm; 3], style: Default::default(), motion: Default::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         };
         let placed = [
             place_scene_object(&star, &mk([0.0, -41.0, 8.0], 24.0)).unwrap(),
@@ -3115,9 +3091,6 @@ mod tests {
         let dir = std::env::temp_dir().join("holo-editor-path");
         let obj = |path: &str, pos: [f64; 3], rot: [f64; 3], scale_mm: f64| SceneObject {
             id: "o".into(), path: path.into(), name: "x".into(), visible: true, position_mm: pos, rotation_deg: rot, scale_mm: [scale_mm; 3], style: Default::default(), motion: Default::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         };
         let scene = Scene::with_models(vec![
             obj(&std::env::var("MODEL").unwrap(), [0.0, 40.0, 0.0], [0.0; 3], 34.0),
@@ -3163,9 +3136,6 @@ mod tests {
             let placed = place_scene_object(&m, &SceneObject {
                 id: "o".into(), path: "x".into(), name: "x".into(), visible: true,
                 position_mm: [0.0, -41.0, 0.0], rotation_deg: [0.0; 3], scale_mm: [30.0; 3], style: Default::default(), motion: Default::default(),
-                mode: Default::default(),
-                parallax: 2.0,
-                tilt_deg: 0.0,
             }).unwrap();
             let v = &scene_head_motion_views(&SceneViewOptions { views: 3, ..Default::default() })[1];
             let p = reference_preset();
@@ -3201,9 +3171,6 @@ mod tests {
                 position_mm: [0.0, -41.0, 10.0],
                 rotation_deg: [0.0, 0.0, 0.0],
                 scale_mm: [16.0; 3], style: Default::default(), motion: Default::default(),
-                mode: Default::default(),
-                parallax: 2.0,
-                tilt_deg: 0.0,
             },
         )
         .unwrap();
@@ -3217,9 +3184,6 @@ mod tests {
                 position_mm: [0.0, -41.0, -10.0],
                 rotation_deg: [0.0, 0.0, 0.0],
                 scale_mm: [24.0; 3], style: Default::default(), motion: Default::default(),
-                mode: Default::default(),
-                parallax: 2.0,
-                tilt_deg: 0.0,
             },
         )
         .unwrap();
@@ -3240,9 +3204,6 @@ mod tests {
                     position_mm: [0.0, -41.0, 8.0],
                     rotation_deg: [0.0, 0.0, 0.0],
                     scale_mm: [22.0; 3], style: Default::default(), motion: Default::default(),
-                    mode: Default::default(),
-                    parallax: 2.0,
-                    tilt_deg: 0.0,
                 },
                 SceneObject {
                     id: "hidden".into(),
@@ -3252,9 +3213,6 @@ mod tests {
                     position_mm: [0.0, 41.0, 0.0],
                     rotation_deg: [0.0, 0.0, 0.0],
                     scale_mm: [20.0; 3], style: Default::default(), motion: Default::default(),
-                    mode: Default::default(),
-                    parallax: 2.0,
-                    tilt_deg: 0.0,
                 },
         ]);
         let out = write_scene_views(
@@ -3335,9 +3293,6 @@ mod tests {
             scale_mm: [10.0; 3],
             style: Default::default(),
             motion: Default::default(),
-            mode: Default::default(),
-            parallax: 2.0,
-            tilt_deg: 0.0,
         };
         let mat = [
             2.0, 0.0, 0.0, 5.0,

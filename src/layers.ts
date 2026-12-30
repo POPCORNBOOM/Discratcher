@@ -21,7 +21,7 @@ export function layerExtent(l: Pick<Layer, 'width' | 'height' | 'size' | 'stretc
 const PIXEL_ART_EDGE = 256
 
 /** A new layer for `file`. The first picture fills the disc; later ones arrive smaller, on top. */
-export function makeLayer(file: string, a: ArtworkAnalysis, first: boolean): Layer {
+export function makeLayer(file: string, a: Pick<ArtworkAnalysis, 'width' | 'height' | 'suggestInvert'>, first: boolean): Layer {
   const l: Layer = {
     id: crypto.randomUUID(), path: file, name: fileName(file), width: a.width, height: a.height,
     x: 0, y: 0, size: 0, rotationDeg: 0, invert: a.suggestInvert, contrast: 0, brightness: 0,

@@ -335,7 +335,7 @@
     },
     "set": {
      "type": "object",
-     "description": "Settings to give it over the defaults, as in the scene: x, y, size, rotationDeg, colour, contrast, brightness, invert for a picture; positionMm, rotationDeg, scaleMm, mode, tiltDeg, style, motion for a model."
+     "description": "Settings to give it over the defaults, as in the scene: x, y, size, rotationDeg, colour, contrast, brightness, invert for a picture; positionMm, rotationDeg, scaleMm, style, motion for a model."
     },
     "group": {
      "type": "string",
@@ -494,6 +494,12 @@
      "type": "boolean",
      "description": "Solve it for a disc that keeps turning: still pictures only, no phiDeg."
     },
+    "tiltDeg": {
+     "type": "number",
+     "description": "How far the disc tilts either way for its models and animations. More spreads their views further apart. Default 3.5.",
+     "minimum": 1,
+     "maximum": 30
+    },
     "neutral": {
      "type": "number",
      "description": "0 is sharper and in colour, 3 whitest.",
@@ -557,7 +563,7 @@
  {
   "name": "update_group",
   "title": "Change a view group",
-  "description": "Change a view group's turn, light or order, and show it; what is not named stays.",
+  "description": "Change a view group's turn, tilt, light or order, and show it; what is not named stays.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -574,6 +580,12 @@
     "spin": {
      "type": "boolean",
      "description": "Solve it for a disc that keeps turning: still pictures only, no phiDeg."
+    },
+    "tiltDeg": {
+     "type": "number",
+     "description": "How far the disc tilts either way for its models and animations. More spreads their views further apart. Default 3.5.",
+     "minimum": 1,
+     "maximum": 30
     },
     "neutral": {
      "type": "number",

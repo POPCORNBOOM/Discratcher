@@ -24,6 +24,20 @@
   <div v-if="many" class="small muted">{{ t('holo.pickedMany', { n: picked.length }) }}</div>
   <UiSwitch :model-value="!!shown.spin" :disabled="many" @update:model-value="$emit('spin', $event)">{{ t('holo.positionSpin') }}</UiSwitch>
   <UiSlider v-if="positions.length > 1 && !shown.spin" :model-value="shown.phiDeg" :label="t('holo.phi')" :min="0" :max="359" :step="1" :format="(v) => `${Math.round(v)}°`" :disabled="many" @pointerdown="$emit('edit')" @update:model-value="$emit('turn', $event)" />
+  <!-- Shared by all that moves in it: each view of the sweep is one picture of them together. -->
+  <UiSlider
+    v-if="tilt !== null"
+    :model-value="tilt"
+    :label="t('holo.tiltRange')"
+    :min="1"
+    :max="MAX_SWEEP_DEG"
+    :step="0.5"
+    :format="(x) => t('holo.tiltRangeWords', { n: x })"
+    :ends="[t('holo.tiltLow'), t('holo.tiltHigh')]"
+    :disabled="many"
+    @pointerdown="$emit('edit')"
+    @update:model-value="$emit('tilt', Math.round($event * 2) / 2)"
+  />
 </template>
 
 <script setup lang="ts">
@@ -31,6 +45,8 @@
 // disc in their order: where two want the same cells, the later one keeps them (`turntable::solve`).
 import { mdiNumeric2BoxMultipleOutline, mdiPlus, mdiTrashCanOutline } from '@mdi/js'
 import { computed, ref } from 'vue'
+import { tiltOf } from '../holo/animation'
+import { MAX_SWEEP_DEG } from '../holo/constants'
 import { useListDrag } from '../holo/listDrag'
 import type { HoloPosition } from '../holo/scene'
 import { t } from '../i18n'
@@ -54,11 +70,14 @@ const emit = defineEmits<{
   remove: []
   spin: [on: boolean]
   turn: [deg: number]
+  /** How far the disc tilts either way for what moves in the shown one. */
+  tilt: [deg: number]
   edit: []
   /** The held groups go to the place `to`, `id` among them (`placedGroup`). */
   place: [ids: string[], id: string, to: number]
 }>()
 
+const tilt = computed(() => tiltOf(props.shown))
 const many = computed(() => props.picked.length > 1)
 const list = ref<HTMLElement | null>(null)
 const ids = () => props.positions.map((q) => q.id)

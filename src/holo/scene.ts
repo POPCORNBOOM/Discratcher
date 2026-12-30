@@ -19,6 +19,7 @@ import {
   defaultMotion,
   IDENTITY_MATRIX_STRINGS,
   readMotion,
+  spinMotion,
   VAR_NAME,
   type HoloMotion,
   type MotionVar,
@@ -27,11 +28,9 @@ import {
 /**
  * 2: modes moved from positions to models, and positions order their models and pictures.
  * 3: each position holds its models and pictures itself, top first.
+ * 4: a position's models and animations share its tilt, and what was real parallax is a turn.
  */
-export const SCENE_VERSION = 3 as const
-
-/** How a model's views are made: real parallax, or transform animation. */
-export type HoloMode = 'real' | 'transform'
+export const SCENE_VERSION = 4 as const
 
 export interface HoloInkStyle {
   lines: number
@@ -41,7 +40,6 @@ export interface HoloInkStyle {
 
 export const DEFAULT_INK_STYLE: HoloInkStyle = { lines: 0.85, shading: 0.25, texture: 0.8 }
 export const DEFAULT_CROP_DEG = 30
-export const DEFAULT_PARALLAX = 2
 
 export function defaultInkStyle(): HoloInkStyle {
   return { ...DEFAULT_INK_STYLE }
@@ -58,12 +56,8 @@ export interface HoloSceneObject {
   /** Size along each of the model's own axes, mm. */
   scaleMm: Vec3
   style: HoloInkStyle
+  /** What it does as the disc tilts. */
   motion: HoloMotion
-  mode: HoloMode
-  /** Parallax boost in real mode. */
-  parallax: number
-  /** How far the disc tilts either way in transform mode, degrees; 0 takes the default. */
-  tiltDeg: number
 }
 
 /** Which ends of a position's crop axis are kept: the top, the bottom, or both (`model3d::CropSide`). */
@@ -185,13 +179,15 @@ export interface HoloPosition {
    * ring when it cuts; none keeps the whole ring.
    */
   crops: HoloCrop[]
-  /** How hard every view is held white rather than sharper and in colour; absent takes each model's mode's default. */
+  /** How hard every view is held white rather than sharper and in colour; absent takes 0. */
   neutral?: number
   /**
    * Solved for a disc that keeps turning: every cell as it passes `spinLookDeg` of the lamp, so the turn does not
    * matter and `phiDeg` stays 0. Holds pictures only.
    */
   spin?: boolean
+  /** How far the disc tilts either way for its models and animations, degrees; absent takes `DEFAULT_SWEEP_DEG` (`tiltOf`). */
+  tiltDeg?: number
   /** Its models and pictures, top first: where two want the same disc, the higher wins. */
   items: HoloItem[]
   /** The lamp and the eye's distance it alone is looked at with, set together; absent takes the scene's. */
@@ -211,10 +207,10 @@ export interface HoloLight {
  *
  * `exposure`: for a colour picture, target brightness scale; absent takes `DEFAULT_PICTURE_EXPOSURE`.
  * `frames`: the frames after its own picture; with any it is a grey tilt animation
- * (`animation.ts`), tilting `tiltDeg` either way (absent or 0 takes the default).
+ * (`animation.ts`).
  * `text`: the words the app drew the picture from (`discText.ts`).
  */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; tiltDeg?: number; frameId?: string }
+export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; frameId?: string }
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -516,9 +512,39 @@ function asMotion(raw: unknown): HoloMotion {
   return defaultMotion()
 }
 
-const asMode = (v: unknown): HoloMode => (v === 'transform' ? 'transform' : 'real')
-const asParallax = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(6, Math.max(1, round1(v))) : DEFAULT_PARALLAX)
 const asTilt = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(30, Math.max(0, v)) : 0)
+
+/** Before version 4 a model was either made with real parallax, when it did not say, or moved. */
+const wasReal = (raw: unknown) => (raw as Record<string, unknown> | null)?.mode !== 'transform'
+
+/**
+ * The turn, degrees in all, that moves what is seen of a model `sizeMm` large as far as real
+ * parallax boosted `boost` times did: 14 for each time, less for a deep model, whose depth was
+ * pressed into 3 mm either way.
+ */
+export function turnOfParallax(boost: number, sizeMm: number): number {
+  const deep = sizeMm / 4
+  return round1((14 * boost * 3 * Math.tanh(deep / 3)) / deep)
+}
+
+/**
+ * Before version 4 each model and animation had a tilt of its own, and real parallax was not a
+ * motion: it is the turn that moves it as far. The group tilts as its topmost moving thing did,
+ * and stays as white as models with real parallax were unless told otherwise. A model that moved
+ * ignored its height, which now counts.
+ */
+function migrateMotion(q: HoloPosition, rawItems: Map<string, unknown>): void {
+  const models = q.items.filter(isModel)
+  if (q.neutral == null && models.some((o) => wasReal(rawItems.get(o.id)))) q.neutral = 1
+  const top = q.items.find((i) => (isModel(i) ? i.visible && !wasReal(rawItems.get(i.id)) : i.frames?.length))
+  const tilt = top && asTilt((rawItems.get(top.id) as Record<string, unknown> | undefined)?.tiltDeg)
+  if (tilt) q.tiltDeg = tilt
+  for (const o of models) {
+    const raw = rawItems.get(o.id) as Record<string, unknown> | undefined
+    if (!wasReal(raw)) o.positionMm[2] = 0
+    else o.motion = spinMotion(turnOfParallax(typeof raw?.parallax === 'number' && Number.isFinite(raw.parallax) ? Math.min(6, Math.max(1, raw.parallax)) : 2, Math.max(...o.scaleMm)))
+  }
+}
 
 function asCrop(raw: unknown): HoloCrop | null {
   if (!raw || typeof raw !== 'object') return null
@@ -613,17 +639,14 @@ function asModel(item: unknown): HoloSceneObject | null {
     scaleMm: (typeof o.scaleMm === 'number' ? asVec3([o.scaleMm, o.scaleMm, o.scaleMm], scale) : asVec3(o.scaleMm, scale)).map((v) => Math.min(200, Math.max(1, v))) as Vec3,
     style: asStyle(o.style),
     motion: asMotion(o.motion),
-    mode: asMode(o.mode),
-    parallax: asParallax(o.parallax),
-    tiltDeg: asTilt(o.tiltDeg),
   }
 }
 
 function asPicture(item: unknown): HoloImage | null {
-  const read = readLayer(item) as (Layer & { positionId?: unknown; text?: unknown }) | null
+  const read = readLayer(item) as (Layer & { positionId?: unknown; tiltDeg?: unknown; text?: unknown }) | null
   if (!read) return null
-  // Which position holds it is where it is listed, no longer a field of its own.
-  const { positionId: _, text: words, ...l } = read
+  // Which position holds it is where it is listed, and the tilt is the position's: no longer fields of its own.
+  const { positionId: _, tiltDeg: _t, text: words, ...l } = read
   const raw = item as Record<string, unknown>
   // Each frame is a picture of its own, placed and toned on its own.
   const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
@@ -635,7 +658,6 @@ function asPicture(item: unknown): HoloImage | null {
     ...(text ? { text } : {}),
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
     ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
-    ...(typeof raw.tiltDeg === 'number' && raw.tiltDeg > 0 ? { tiltDeg: asTilt(raw.tiltDeg) } : {}),
   }
 }
 
@@ -668,10 +690,11 @@ function migrateItems(rec: Record<string, unknown>, rawPositions: Record<string,
 export function validateScene(raw: unknown): HoloScene {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid scene payload')
   const rec = raw as Record<string, unknown>
-  if (rec.version !== 1 && rec.version !== 2 && rec.version !== SCENE_VERSION) {
+  const version = rec.version
+  if (version !== 1 && version !== 2 && version !== 3 && version !== SCENE_VERSION) {
     throw new Error(`Unsupported scene version: ${String(rec.version)}`)
   }
-  const old = rec.version !== SCENE_VERSION
+  const old = version < 3
   if (old && !Array.isArray(rec.objects)) throw new Error('Scene objects must be an array')
   const positions: HoloPosition[] = []
   const rawPositions: Record<string, unknown>[] = []
@@ -695,6 +718,7 @@ export function validateScene(raw: unknown): HoloScene {
         crops,
         ...(typeof q.neutral === 'number' && Number.isFinite(q.neutral) ? { neutral: Math.min(3, Math.max(0, q.neutral)) } : {}),
         ...(q.spin === true ? { spin: true } : {}),
+        ...(asTilt(q.tiltDeg) ? { tiltDeg: asTilt(q.tiltDeg) } : {}),
         items: [...new Map(items.map((i) => [i.id, i])).values()],
         ...(Array.isArray(q.lampMm) ? { lampMm: asVec3(q.lampMm, LAMP_HELD_MM), distanceMm: asDistance(q.distanceMm) } : {}),
       })
@@ -704,6 +728,12 @@ export function validateScene(raw: unknown): HoloScene {
   // A scene from before there were positions is one, not turned.
   if (!positions.length) positions.push(makePosition(0))
   if (old) migrateItems(rec, rawPositions, positions)
+  if (version < 4) {
+    const lists = [rec.objects, rec.images, ...rawPositions.map((q) => q.items)]
+    const items = lists.flatMap((l) => (Array.isArray(l) ? (l as (Record<string, unknown> | null)[]) : []))
+    const byId = new Map(items.map((i) => [String(i?.id), i]))
+    for (const q of positions) migrateMotion(q, byId)
+  }
   const discSizeCm: DiscSizeCm = rec.discSizeCm === 8 ? 8 : 12
   const scene: HoloScene = { version: SCENE_VERSION, discSizeCm, positions }
   return {

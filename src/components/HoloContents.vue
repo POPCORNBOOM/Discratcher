@@ -132,7 +132,7 @@ const expanded = defineModel<string | null>('expanded', { required: true })
 const moving = (item: HoloItem): item is HoloImage => isPicture(item) && isAnimation(item)
 const foldWords = (img: HoloImage) => t(expanded.value === img.id ? 'holo.framesHide' : 'holo.framesShow', { n: framesOf(img).length })
 const angle = (img: HoloImage, k: number) => {
-  const d = frameTilt(img, k)
+  const d = frameTilt(props.group, img, k)
   return `${d > 0 ? '+' : ''}${d.toFixed(1)}°`
 }
 

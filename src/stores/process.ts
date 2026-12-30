@@ -12,7 +12,6 @@ import { notifyError, notifySuccess, notifyWarning } from '../notices'
 import { countForStar } from '../starPrompt'
 import { removeTask, setTask } from '../tasks'
 import type { BurnProgress, BurnRecord, DiscGeometryPreset, Drives, OpticalDriveInfo, Seen } from '../types'
-import type { HoloMode } from '../holo/scene'
 import type { Vec3 } from '../holo/constants'
 import { burnSpeeds, burnTrouble, canBurn, driveModelOf, midMismatch, settledSpeed, sizeUnknown } from '../disc'
 import { useStudio } from './studio'
@@ -57,9 +56,8 @@ export interface ProcessRedo {
 
 /** How a burned hologram, or one view group of it, is looked at: the lighting and eye it was solved for, and how the disc moves. */
 export interface ViewingSetup {
-  mode: HoloMode
-  /** How far to tilt the disc either way in transform mode, degrees. */
-  tiltDeg: number
+  /** How far to tilt the disc either way, degrees; null when nothing on it moves, and it is turned. */
+  tiltDeg: number | null
   lampMm: Vec3
   distanceMm: number
   /** Physical disc outer radius in mm (40 for 8 cm, 60 for 12 cm); defaults to 60. */

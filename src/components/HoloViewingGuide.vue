@@ -4,7 +4,7 @@
 
 <script setup lang="ts">
 // How to look at the burned disc, drawn with the designer's own lamp and eye camera: the disc
-// turns (real mode) or tilts left and right (transform mode) under them. Millimetres, as in the
+// tilts left and right under them, or turns when nothing on it moves. Millimetres, as in the
 // designer: x right, y up the disc, z from the disc toward the eye.
 import {
   AmbientLight,
@@ -129,7 +129,7 @@ onMounted(() => {
     frame = requestAnimationFrame(loop)
     if (!renderer || document.hidden) return
     // Rocked left and right through the tilt the design was solved for, or turned.
-    if (props.mode === 'transform') disc.rotation.y = (props.tiltDeg * Math.sin(now / 600) * Math.PI) / 180
+    if (props.tiltDeg !== null) disc.rotation.y = (props.tiltDeg * Math.sin(now / 600) * Math.PI) / 180
     else disc.rotation.z = -now / 2600
     controls?.update()
     renderer.render(scene, camera)

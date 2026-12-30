@@ -41,27 +41,19 @@ fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Brightness 0..1 of placed meshes seen from `eye`, `n` square over the disc, disc frame. The
-/// light stays with the viewer: it is turned by `angle` with them. Each mesh carries its own style.
+/// Placed meshes seen face-on from infinitely far along `+z` (1:1 mm scale at any depth), `n`
+/// square over the disc, disc frame: of each cell its light, 0..1, and how much of it they cover,
+/// 0..1, dark parts and all. The light stays with the viewer: it is turned by `angle` with them.
+/// Each mesh carries its own style.
 ///
 /// `ranks`, one per mesh or empty for all equal: a higher rank is drawn over a lower one wherever
-/// both fall, whatever their depth; depth decides only between equal ranks.
-pub fn draw(meshes: &[(Mesh, Style)], ranks: &[u32], eye: V3, angle: f64, n: usize, inner_mm: f64, outer_mm: f64) -> Vec<f32> {
-    draw_with(meshes, ranks, Some(eye), angle, n, inner_mm, outer_mm)
-}
-
-/// As [`draw`], seen face-on from infinitely far along `+z` (orthographic, 1:1 mm scale at any
-/// depth). Viewing distance has no effect; overlaps are still inked by relative depth.
-pub fn draw_ortho(meshes: &[(Mesh, Style)], ranks: &[u32], angle: f64, n: usize, inner_mm: f64, outer_mm: f64) -> Vec<f32> {
-    draw_with(meshes, ranks, None, angle, n, inner_mm, outer_mm)
-}
-
-fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f64, n: usize, inner_mm: f64, outer_mm: f64) -> Vec<f32> {
+/// both fall, whatever their depth; depth decides only between equal ranks, and inks overlaps.
+pub fn draw(meshes: &[(Mesh, Style)], ranks: &[u32], angle: f64, n: usize, inner_mm: f64, outer_mm: f64) -> Vec<[f32; 2]> {
     const SS: usize = 2;
     let w = n * SS;
     let px_mm = 2.0 * outer_mm / w as f64;
-    let empty = if eye.is_some() { 0.0f32 } else { f32::NEG_INFINITY };
-    let mut depth = vec![empty; w * w]; // perspective: 1/distance (0 empty); ortho: z_mm (-inf empty)
+    const EMPTY: f32 = f32::NEG_INFINITY;
+    let mut depth = vec![EMPTY; w * w];
     let mut normal = vec![[0.0f32; 3]; w * w];
     let mut albedo = vec![0.0f32; w * w];
     let mut owner = vec![0u32; w * w];
@@ -70,21 +62,10 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
     for (mi, (m, _)) in meshes.iter().enumerate() {
         let r = ranks.get(mi).copied().unwrap_or(0);
         for tri in &m.tris {
-            let mut p = [(0.0, 0.0, 0.0); 3];
-            let mut ok = true;
-            for (q, v) in p.iter_mut().zip(tri) {
-                match eye {
-                    Some(e) => match model3d::project_point(v.pos, e) {
-                        Some((x, y, d)) => *q = ((x / (2.0 * outer_mm) + 0.5) * w as f64, (y / (2.0 * outer_mm) + 0.5) * w as f64, 1.0 / d),
-                        None => ok = false,
-                    },
-                    None => {
-                        *q = ((v.pos[0] / (2.0 * outer_mm) + 0.5) * w as f64, (v.pos[1] / (2.0 * outer_mm) + 0.5) * w as f64, v.pos[2]);
-                    }
-                }
-            }
+            let px = |v: f64| (v / (2.0 * outer_mm) + 0.5) * w as f64;
+            let p = [0, 1, 2].map(|i| (px(tri[i].pos[0]), px(tri[i].pos[1]), tri[i].pos[2]));
             let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
-            if !ok || area.abs() < 1e-9 {
+            if area.abs() < 1e-9 {
                 continue;
             }
             let lim = |v: f64| v.clamp(0.0, w as f64 - 1.0) as usize;
@@ -102,7 +83,7 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
                     }
                     let d = a * p[0].2 + b * p[1].2 + c * p[2].2;
                     let i = y * w + x;
-                    let drawn = depth[i] > empty;
+                    let drawn = depth[i] > EMPTY;
                     if drawn && (r < rank[i] || (r == rank[i] && d as f32 <= depth[i])) {
                         continue;
                     }
@@ -110,17 +91,9 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
                     depth[i] = d as f32;
                     rank[i] = r;
                     owner[i] = mi as u32;
-                    let k = if eye.is_some() { [a * p[0].2 / d, b * p[1].2 / d, c * p[2].2 / d] } else { [a, b, c] };
-                    let mix = |f: &dyn Fn(usize) -> f64| k[0] * f(0) + k[1] * f(1) + k[2] * f(2);
+                    let mix = |f: &dyn Fn(usize) -> f64| a * f(0) + b * f(1) + c * f(2);
                     let mut nn = [0, 1, 2].map(|c| mix(&|v| tri[v].normal[c]));
-                    let facing = match eye {
-                        Some(e) => {
-                            let at = [0, 1, 2].map(|c| mix(&|v| tri[v].pos[c]));
-                            dot(nn, [e[0] - at[0], e[1] - at[1], e[2] - at[2]])
-                        }
-                        None => nn[2],
-                    };
-                    let l = dot(nn, nn).sqrt().max(1e-9) * if facing < 0.0 { -1.0 } else { 1.0 };
+                    let l = dot(nn, nn).sqrt().max(1e-9) * if nn[2] < 0.0 { -1.0 } else { 1.0 };
                     nn = nn.map(|v| v / l);
                     normal[i] = nn.map(|v| v as f32);
                     albedo[i] = mix(&|v| tri[v].albedo as f64) as f32;
@@ -131,27 +104,20 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
             }
         }
     }
-    let mut out = vec![0.0f32; n * n];
+    let mut out = vec![[0.0f32; 2]; n * n];
     if x0 > x1 {
         return out;
     }
-    let near = surroundings(&albedo, &depth, empty, w, (x0, x1, y0, y1), (LOCAL_MM / px_mm) as usize);
+    let near = surroundings(&albedo, &depth, w, (x0, x1, y0, y1), (LOCAL_MM / px_mm) as usize);
     let light = super::turntable::turn(model3d::scene_to_disc(LIGHT), angle);
     let ll = dot(light, light).sqrt();
-    let value = |x: usize, y: usize| -> f32 {
+    let value = |x: usize, y: usize| -> Option<f32> {
         let i = y * w + x;
-        if depth[i] <= empty {
-            return 0.0;
+        if depth[i] <= EMPTY {
+            return None;
         }
         let style = &meshes[owner[i] as usize].1;
-        let z = |x: usize, y: usize| {
-            let d = depth[y * w + x];
-            if d > empty {
-                Some(if eye.is_some() { 1.0 / d as f64 } else { -(d as f64) })
-            } else {
-                None
-            }
-        };
+        let z = |x: usize, y: usize| Some(depth[y * w + x]).filter(|d| *d > EMPTY).map(|d| -(d as f64));
         let mut ink = 0.0f64;
         if style.lines > 0.0 {
             const R: usize = 2;
@@ -174,7 +140,7 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
         // Against its surroundings more than outright: dark hair is not a hole.
         let local = (albedo[i] as f64 / near[i].max(0.02) as f64).clamp(0.0, 1.15) / 1.15 * 1.1;
         let tone = 1.0 - style.texture + style.texture * (0.7 * local.min(1.0) + 0.3 * (albedo[i] as f64).sqrt());
-        (shade * tone * (1.0 - style.lines * ink)) as f32
+        Some((shade * tone * (1.0 - style.lines * ink)) as f32)
     };
     out.par_chunks_mut(n).enumerate().for_each(|(cy, row)| {
         if cy * SS > y1 || cy * SS + SS < y0 {
@@ -187,13 +153,16 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
             let at = |c: usize| ((c as f64 + 0.5) / n as f64 - 0.5) * 2.0 * outer_mm;
             let mask = model3d::radial_mask(at(cx), at(cy), inner_mm, outer_mm) as f32;
             if mask > 0.0 {
-                let mut s = 0.0;
+                let (mut light, mut cover) = (0.0, 0.0);
                 for dy in 0..SS {
                     for dx in 0..SS {
-                        s += value(cx * SS + dx, cy * SS + dy);
+                        if let Some(v) = value(cx * SS + dx, cy * SS + dy) {
+                            light += v;
+                            cover += 1.0;
+                        }
                     }
                 }
-                *o = s / (SS * SS) as f32 * mask;
+                *o = [light, cover].map(|s| s / (SS * SS) as f32 * mask);
             }
         }
     });
@@ -201,13 +170,13 @@ fn draw_with(meshes: &[(Mesh, Style)], ranks: &[u32], eye: Option<V3>, angle: f6
 }
 
 /// Mean of `v` over the covered pixels within `r`, two box passes, inside a window.
-fn surroundings(v: &[f32], cover: &[f32], empty: f32, w: usize, (x0, x1, y0, y1): (usize, usize, usize, usize), r: usize) -> Vec<f32> {
+fn surroundings(v: &[f32], depth: &[f32], w: usize, (x0, x1, y0, y1): (usize, usize, usize, usize), r: usize) -> Vec<f32> {
     let (cw, ch) = (x1 - x0 + 1, y1 - y0 + 1);
     let mut sum: Vec<f32> = Vec::with_capacity(cw * ch);
     let mut count: Vec<f32> = Vec::with_capacity(cw * ch);
     for y in y0..=y1 {
         for x in x0..=x1 {
-            let c = cover[y * w + x] > empty;
+            let c = depth[y * w + x] > f32::NEG_INFINITY;
             sum.push(if c { v[y * w + x] } else { 0.0 });
             count.push(c as u8 as f32);
         }
@@ -249,19 +218,19 @@ mod tests {
         Mesh::plain(vec![[v(x[0], y[0]), v(x[1], y[0]), v(x[1], y[1])], [v(x[0], y[0]), v(x[1], y[1]), v(x[0], y[1])]])
     }
 
-    fn at(p: &[f32], n: usize, x: f64, y: f64) -> f32 {
+    fn at(p: &[[f32; 2]], n: usize, x: f64, y: f64) -> f32 {
         let c = |v: f64| ((v / 116.0 + 0.5) * n as f64) as usize;
-        p[c(y) * n + c(x)]
+        p[c(y) * n + c(x)][0]
     }
 
     #[test]
     fn faces_are_even_and_overlaps_are_inked() {
         let n = 512;
         let s = Style::default();
-        let p = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), s), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), s)], &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
+        let p = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), s), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), s)], &[], 0.0, n, 24.0, 58.0);
         assert!(at(&p, n, 0.0, -41.0) > 0.85 && at(&p, n, 9.0, -41.0) > 0.85);
         let darkest = (0..40).map(|i| at(&p, n, 3.0 + i as f64 * 0.06, -41.0)).fold(1.0f32, f32::min);
-        assert!(darkest < 0.5, "a line where one stands before the other: {darkest}");
+        assert!(darkest < 0.6, "a line where one stands before the other: {darkest}");
         assert_eq!(at(&p, n, 30.0, -30.0), 0.0);
     }
 
@@ -270,8 +239,8 @@ mod tests {
         let n = 512;
         let style = Style { lines: 0.0, ..Style::default() };
         // A dark spot on a bright face shows; a face dark all over is still bright.
-        let spot = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 0.8), style), (quad([-0.6, 0.6], [-41.6, -40.4], 0.01, 0.1), style)], &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
-        let dark = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 0.1), style)], &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
+        let spot = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 0.8), style), (quad([-0.6, 0.6], [-41.6, -40.4], 0.01, 0.1), style)], &[], 0.0, n, 24.0, 58.0);
+        let dark = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 0.1), style)], &[], 0.0, n, 24.0, 58.0);
         assert!(at(&spot, n, 0.0, -41.0) < 0.6 * at(&spot, n, 6.0, -41.0));
         assert!(at(&dark, n, 0.0, -41.0) > 0.5);
     }
@@ -283,13 +252,11 @@ mod tests {
         // A small quad in front of a large one: by depth its edge is inked across the large one;
         // with the large one ranked above, the large one is whole and there is no edge to ink.
         let meshes = [(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), s), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), s)];
-        let darkest = |p: &[f32]| (0..40).map(|i| at(p, n, 3.0 + i as f64 * 0.06, -41.0)).fold(1.0f32, f32::min);
-        let by_depth = draw(&meshes, &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
-        let ranked = draw(&meshes, &[2, 1], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
-        assert!(darkest(&by_depth) < 0.5, "{}", darkest(&by_depth));
+        let darkest = |p: &[[f32; 2]]| (0..40).map(|i| at(p, n, 3.0 + i as f64 * 0.06, -41.0)).fold(1.0f32, f32::min);
+        let by_depth = draw(&meshes, &[], 0.0, n, 24.0, 58.0);
+        let ranked = draw(&meshes, &[2, 1], 0.0, n, 24.0, 58.0);
+        assert!(darkest(&by_depth) < 0.6, "{}", darkest(&by_depth));
         assert!(darkest(&ranked) > 0.85, "{}", darkest(&ranked));
-        let ortho = draw_ortho(&meshes, &[2, 1], 0.0, n, 24.0, 58.0);
-        assert!(darkest(&ortho) > 0.85, "{}", darkest(&ortho));
     }
 
     #[test]
@@ -298,24 +265,18 @@ mod tests {
         let inked = Style { lines: 1.0, shading: 0.0, texture: 0.0 };
         let plain = Style { lines: 0.0, shading: 0.0, texture: 0.0 };
         // Far quad with lines=0 should not receive an overlap ink line from the nearer quad.
-        let p = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), plain), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), inked)], &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
+        let p = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), plain), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), inked)], &[], 0.0, n, 24.0, 58.0);
         let darkest = (0..40).map(|i| at(&p, n, 3.0 + i as f64 * 0.06, -41.0)).fold(1.0f32, f32::min);
         assert!(darkest > 0.9, "lines=0 mesh should stay un-inked: {darkest}");
     }
 
+    /// What is black is as much there as what is bright, half a cell at an edge.
     #[test]
-    fn ortho_matches_depth_zero_and_inks_overlaps() {
+    fn cover_is_the_outline_whatever_the_light() {
         let n = 512;
-        let s = Style::default();
-        // Flat quad at z = 0 matches perspective draw from [0, 0, 350] pixel-for-pixel.
-        let q0 = [(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), s)];
-        let persp = draw(&q0, &[], [0.0, 0.0, 350.0], 0.0, n, 24.0, 58.0);
-        let ortho = draw_ortho(&q0, &[], 0.0, n, 24.0, 58.0);
-        assert_eq!(ortho, persp, "depth-0 ortho must match perspective size and tone");
-        // Overlapping quads still ink the far edge without perspective scaling.
-        let p = draw_ortho(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 1.0), s), (quad([-4.0, 4.0], [-46.0, -36.0], 4.0, 1.0), s)], &[], 0.0, n, 24.0, 58.0);
-        assert!(at(&p, n, 0.0, -41.0) > 0.85 && at(&p, n, 9.0, -41.0) > 0.85);
-        let darkest = (0..40).map(|i| at(&p, n, 3.0 + i as f64 * 0.06, -41.0)).fold(1.0f32, f32::min);
-        assert!(darkest < 0.6, "ortho overlap should be inked: {darkest}");
+        let black = Style { lines: 0.0, shading: 0.0, texture: 1.0 };
+        let p = draw(&[(quad([-12.0, 12.0], [-52.0, -30.0], 0.0, 0.0), black)], &[], 0.0, n, 24.0, 58.0);
+        let cell = |x: f64, y: f64| p[((y / 116.0 + 0.5) * n as f64) as usize * n + ((x / 116.0 + 0.5) * n as f64) as usize];
+        assert_eq!((cell(0.0, -41.0), cell(20.0, -41.0)), ([0.0, 1.0], [0.0, 0.0]));
     }
 }

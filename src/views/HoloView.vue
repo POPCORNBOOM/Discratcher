@@ -26,7 +26,7 @@
         <UiAccordion v-model="openGroup">
           <!-- Where on the disc this position is, how it is solved, its crops and what it shows. -->
           <UiSection name="positions" :icon="mdiCrosshairsGps" :title="t('holo.positions')">
-            <HoloPositions :positions="scene.positions" :shown="position" :picked="selected.groups" :max="MAX_POSITIONS" :history="dragHistory" @pick="(id, e) => pick({ kind: 'group', id }, e)" @add="addPosition" @duplicate="duplicatePosition" @remove="removePosition" @spin="setPositionSpin" @turn="setPhi" @edit="beginControlEdit" @place="placePositions" />
+            <HoloPositions :positions="scene.positions" :shown="position" :picked="selected.groups" :max="MAX_POSITIONS" :history="dragHistory" @pick="(id, e) => pick({ kind: 'group', id }, e)" @add="addPosition" @duplicate="duplicatePosition" @remove="removePosition" @spin="setPositionSpin" @turn="setPhi" @tilt="position.tiltDeg = $event" @edit="beginControlEdit" @place="placePositions" />
 
             <UiAccordion v-model="positionPart">
               <HoloCrops :crops="position.crops" :picked="selected.cropId" :thumbnails="smallPictures" :history="dragHistory" @pick="selectCrop" @add="addCropKind" @toggle="toggleCropVisibility" @duplicate="duplicateCrop" @delete="removeCrop" @place="placeCrops" />
@@ -69,7 +69,7 @@
       <HoloSettingsPanel v-if="panelName !== null" :name="panelName" :resets="!ownLightOpen && (!!selectedCrop || !!selectedModel)" @reset="selectedCrop ? cropSettings?.reset() : resetModel()" @close="closePanel">
         <HoloLightSettings v-if="ownLightOpen" :light="light.group" @edit="beginControlEdit" />
         <HoloCropSettings v-else-if="selectedCrop" ref="cropSettings" :crop="selectedCrop" @step="pushHistory" @edit="beginControlEdit" @changed="syncPickedCrops" @replace="replaceSelectedMaskImage" />
-        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" :neutral="neutralNow" @step="pushHistory" @edit="beginControlEdit" @neutral="setNeutral" />
+        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" :neutral="position.neutral ?? 0" @step="pushHistory" @edit="beginControlEdit" @neutral="setNeutral" />
         <HoloTextSettings v-else-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" @colour="setPicturesColour" @exposure="setPicturesExposure" />
         <HoloPictureSettings
           v-else-if="selectedImage && editLayer"
@@ -145,9 +145,9 @@
       <!-- Preview: drag round the disc to turn it, move across it to tilt it -->
       <Transition name="stage">
       <div v-show="shownTab === 'preview'" class="stage-body" data-tutorial="holo.preview">
-        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :mode="previewMode.mode" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="light.group.light.value.lampMm" :distance-mm="light.group.light.value.distanceMm" :tilt-deg="previewMode.tiltDeg" />
+        <HoloPreview v-if="previewVisited" v-model:turn="lookTurn" v-model:preview-t="previewT" :active="tab === 'preview' && hasPreviewSource" :weights="weights" :tables="tables" :inner-radius-mm="radii.inner" :outer-radius-mm="radii.outer" :lamp-mm="light.group.light.value.lampMm" :distance-mm="light.group.light.value.distanceMm" :tilt-deg="sweep" />
         <div v-if="!hasPreviewSource && !opening" class="hint">{{ t('holo.previewEmpty') }}</div>
-        <div v-if="previewBusy" class="float small muted">{{ t('holo.previewSolve') }}</div>
+        <div v-if="previewBusy" class="float small muted">{{ solvingText }}</div>
         <div v-if="hasPreviewSource" class="float left small muted gestures">
           <span v-for="g in PREVIEW_GESTURES" :key="g.text" class="gesture"><UiIcon :path="g.icon" :size="16" />{{ t(g.text) }}</span>
         </div>
@@ -164,7 +164,7 @@
     <AddImagesDialog v-if="imagesAsk" :count="imagesAsk.count" @close="imagesAsk.answer(null)" @pick="imagesAsk.answer" />
     <AddVideoDialog v-if="videoPath" :path="videoPath" @close="videoPath = ''" @add="takeVideo" />
     <DepthModelDialog v-if="depthFor" @close="depthFor = ''" @install="installForDepth" />
-    <RenderDialog v-if="renderOpen" :preview="renderPreview" :tilt-deg="previewMode.tiltDeg" :busy="renderBusy" @close="renderOpen = false" @save="saveRender" />
+    <RenderDialog v-if="renderOpen" :preview="renderPreview" :tilt-deg="sweep ?? DEFAULT_SWEEP_DEG" :busy="renderBusy" :waiting="solvingText" @close="renderOpen = false" @save="saveRender" />
     <NewDesignDialog v-if="wizardOpen" :create="startDesign" :loading="loading" :pick="wizardPick" @close="wizardOpen = false; wizardPick = undefined" />
     <UiDialog v-if="templateOverwrite" :title="t('holo.templateOverwriteTitle')" @close="templateOverwrite = ''">
       <p>{{ t('holo.templateOverwriteBody', { name: templateOverwrite }) }}</p>
@@ -234,9 +234,8 @@ import {
   DEFAULT_PICTURE_EXPOSURE,
   LAMP_HELD_MM,
   LAMP_ID,
-  tiltOrDefault,
-  transformTiltDeg,
-  DEFAULT_TRANSFORM_TILT_DEG,
+  DEFAULT_SWEEP_DEG,
+  tiltAt,
   physicalOuterOfSize,
   portraitHalfMm,
   type DiscSizeCm,
@@ -268,9 +267,7 @@ import {
   type CropKind,
   type HoloCrop,
   type HoloImage,
-  DEFAULT_PARALLAX,
   type HoloItem,
-  type HoloMode,
   type HoloPosition,
   allModels,
   allPictures,
@@ -298,8 +295,8 @@ import { completeTutorialStep, tutorialSession } from '../tutorial/tutorials'
 import type { ArtworkAnalysis, ImageFor, Layer } from '../types'
 import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
 import { placedGroup } from '../holo/listDrag'
-import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
-import { drawDiscText, layText, textPlace, type DiscText } from '../holo/discText'
+import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, tiltOf, wholeOf } from '../holo/animation'
+import { drawDiscText, layText, newText, textPlace, type DiscText } from '../holo/discText'
 import { createAiTools, saveShots, type AiDesigner } from '../holo/aiTools'
 import { createDiscTools } from '../holo/discTools'
 import { DEFAULT_RELIEF, useRelief } from '../holo/relief'
@@ -393,40 +390,25 @@ const viewportRef = ref<InstanceType<typeof HoloViewport3D> | null>(null)
 // Cached decoded meshes keyed by model path
 const meshCache = shallowReactive(new Map<string, DisplayMeshData>())
 
-// Shared hologram optical parameters
-const opts = { chromaWeight: 1, exposure: 0.6 }
-
-// Editor-only preview parameter for transform mode (not saved, not sent to solver).
+// Where in the sweep the preview is held (not saved, not sent to the solver).
 const previewT = ref(0.5)
 /** The selected model's exact position, turn and size replace its depth and size sliders. */
 const modelExact = ref(false)
-/** The transform matrix shown for a preset; a custom one always is. */
+/** The matrix shown for a preset; a custom one always is. */
 const matrixOpen = ref(false)
-/**
- * How the preview and the viewing guide treat a position: as the selected model there is made,
- * else animated if any of its models is (the top one's tilt), else real parallax.
- */
-function lookOf(q: HoloPosition): { mode: HoloMode; tiltDeg: number } {
-  const mine = q.items.filter((o): o is HoloSceneObject => isModel(o) && o.visible)
-  const animations = q.spin ? [] : q.items.filter((i): i is HoloImage => isPicture(i) && isAnimation(i))
-  const model = mine.find((o) => o.id === selected.value.items[0])
-  if (model) return { mode: model.mode, tiltDeg: tiltOrDefault(model.tiltDeg) }
-  const animation = animations.find((i) => i.id === selected.value.items[0])
-  if (animation) return { mode: 'transform', tiltDeg: tiltOrDefault(animation.tiltDeg) }
-  const moving = mine.find((o) => o.mode === 'transform')
-  if (moving) return { mode: 'transform', tiltDeg: tiltOrDefault(moving.tiltDeg) }
-  if (animations.length) return { mode: 'transform', tiltDeg: tiltOrDefault(animations[0].tiltDeg) }
-  return { mode: 'real', tiltDeg: DEFAULT_TRANSFORM_TILT_DEG }
-}
 /** The frame of an animation that is drawn: the one picked in the list, to be placed, else the one the preview is tilted to. */
 function frameDrawn(i: HoloImage): Layer {
   const frames = framesOf(i)
   return frames[i.id === selectedImage.value?.id && selectedFrame.value !== null ? selectedFrame.value : frameAt(previewT.value, frames.length)]
 }
-const previewMode = computed(() => lookOf(position.value))
+/** How far the shown position tilts for what moves on it; null when nothing does. */
+const sweep = computed(() => tiltOf(position.value))
 
 // ---- Preview state ----
 const previewBusy = ref(false)
+/** How much of the solve on the way is done, percent. */
+const previewPercent = ref(0)
+const solvingText = computed(() => (previewBusy.value ? t('holo.previewSolving', { n: previewPercent.value }) : t('holo.previewSolve')))
 /** What the mouse does in each view, as an icon and a few words. */
 const EDIT_GESTURES = [
   { icon: mdiMouseLeftClickOutline, text: 'holo.gesturePick' },
@@ -467,8 +449,8 @@ function setDiscSize(next: DiscSizeCm) {
 const deg = (x: number) => `${x.toFixed(1)}°`
 const degInt = (x: number) => `${Math.round(x)}°`
 const previewReadout = computed(() =>
-  previewMode.value.mode === 'transform'
-    ? `${degInt(lookTurn.value)}  ${deg(transformTiltDeg(previewMode.value.tiltDeg, previewT.value))}`
+  sweep.value !== null
+    ? `${degInt(lookTurn.value)}  ${deg(tiltAt(sweep.value, previewT.value))}`
     : degInt(lookTurn.value),
 )
 
@@ -555,9 +537,6 @@ async function addModelPath(path: string, displayName?: string) {
       visible: true,
       style: defaultInkStyle(),
       motion: defaultModelMotion(),
-      mode: 'transform',
-      parallax: DEFAULT_PARALLAX,
-      tiltDeg: 0,
       ...place,
     }
     q.items.unshift(obj)
@@ -935,11 +914,10 @@ async function addText() {
   const into = position.value.id
   const text: DiscText = { text: t('holo.textSample'), font: 'sans', outline: 0.1 }
   try {
-    const drawn = await drawDiscText(text, false)
-    const [a] = await readPictures([drawn.path])
     const across = 2 * radii.value.outer
-    const img: HoloImage = { ...makeLayer(drawn.path, a, false), ...drawn, name: text.text, invert: false, pixelated: false, y: -midMm.value / across, kind: 'picture', colour: false, text }
-    layText(img, text, { sizeMm: NEW_TEXT_MM, radiusMm: 0, deg: 0, inward: false }, across)
+    const img = await newText(text, { sizeMm: NEW_TEXT_MM, radiusMm: 0, deg: 0, inward: false }, across)
+    img.y = -midMm.value / across
+    await readPictures([img.path])
     pushHistory()
     groupNow(into).items.unshift(img)
     selectItems([img.id])
@@ -1106,9 +1084,6 @@ function setPicturesExposure(v: number) {
     else img.exposure = next
   }
 }
-
-/** The position's neutral colour, or the default for its models: real parallax's when it has any. */
-const neutralNow = computed(() => position.value.neutral ?? (positionModels.value.some((o) => o.mode === 'real') || !positionModels.value.length ? opts.chromaWeight : 0))
 
 function setNeutral(v: number) {
   for (const q of pickedPositions.value) q.neutral = Math.round(v * 100) / 100
@@ -1411,7 +1386,7 @@ async function saveRender({ look, px, frames }: RenderChoice) {
     const parent = await pickFolder()
     if (!parent) return
     renderOpen.value = false
-    const tiltsDeg = tiltsAcross(lookOf(q).tiltDeg, frames)
+    const tiltsDeg = tiltsAcross(tiltOf(q) ?? DEFAULT_SWEEP_DEG, frames)
     let folder = ''
     p.open({
       title: () => t('render.sequence'),
@@ -1631,7 +1606,7 @@ async function loadStart(start: DesignStart) {
     fresh.distanceMm = DEFAULT_DISTANCE_MM
     await applyLoadedScene(fresh, null)
   } else if (start.kind === 'thanks') {
-    const made = await thanksScene({ login: start.login, others: start.others, innerMm: radii.value.inner, outerMm: radii.value.outer, thanks: t('thanks.line'), lotusName: t('thanks.lotus'), leafName: t('thanks.leaf') })
+    const made = await thanksScene({ login: start.login, others: start.others, outerMm: radii.value.outer, thanks: t('thanks.line'), wreathName: t('thanks.wreath'), lotusName: t('thanks.lotus'), leafName: t('thanks.leaf') })
     const validated = validateScene(JSON.parse(JSON.stringify(made)))
     validated.discSizeCm = defaultSize
     await applyLoadedScene(validated, null)
@@ -1736,9 +1711,8 @@ async function setupTauriFileDrop() {
 // ---- Preview & Burn pipeline ----
 const sceneOptions = () => ({
   distanceMm: scene.value.distanceMm ?? DEFAULT_DISTANCE_MM,
-  chromaWeight: opts.chromaWeight,
-  exposure: opts.exposure,
   grid: GRID,
+  maxDarkDutyCycle: s.config.maxDarkDutyCycle,
 })
 
 /**
@@ -1746,6 +1720,17 @@ const sceneOptions = () => ({
  * coarse look's cells are the full grid's own, so the finer ones solve only what is new.
  */
 const LOOK_STRIDES = [8, 4, 2, 1]
+/** How much of the whole time has gone once each look is there, percent: every one takes longer than the last. */
+const LOOK_DONE = [6, 15, 35, 100]
+/** Told by the solver as it goes: the look's stride and its share done. Many threads tell, so not always in order. */
+void on<[number, number]>('solve://progress', ([stride, share]) => {
+  if (stride !== solvingStride) return
+  const look = LOOK_STRIDES.indexOf(stride)
+  const from = LOOK_DONE[look - 1] ?? 0
+  previewPercent.value = Math.max(previewPercent.value, Math.floor(from + (LOOK_DONE[look] - from) * share))
+})
+/** The look being solved for the scene as it is now; 0 when none is. */
+let solvingStride = 0
 /** A coarse look shows only once the change has taken this long, so a quick one is not seen blurred first. */
 const COARSE_AFTER_MS = 100
 /** A cell of 0.23 mm, about the length of disc one sync frame takes: finer shows nothing more. */
@@ -1771,6 +1756,7 @@ async function solveScene() {
         break
       }
       const request = { scene: cloneScene(scene.value), options: sceneOptions(), preset: previewPreset(s.preset, designSize.value) }
+      previewPercent.value = 0
       previewBusy.value = true
       const deadZoneCarriers = !!request.scene.deadZoneCarriers
       const key = `${request.preset.id} ${request.preset.channelBitLengthNm} ${request.preset.basePitchUm} ${deadZoneCarriers}`
@@ -1781,10 +1767,13 @@ async function solveScene() {
         weights.value = solved
       }
       const began = performance.now()
-      for (const stride of LOOK_STRIDES) {
+      for (const [look, stride] of LOOK_STRIDES.entries()) {
         const options = { ...request.options, stride }
-        const solved = await call<ArrayBuffer>('holo_scene_weights', { ...request, options, maxDarkDutyCycle: s.config.maxDarkDutyCycle })
+        solvingStride = stride
+        const solved = await call<ArrayBuffer>('holo_scene_weights', { ...request, options })
+        solvingStride = 0
         if (version !== sceneVersion) break
+        previewPercent.value = LOOK_DONE[look]
         if (stride === 1) {
           show(solved)
           solvedVersion = version
@@ -1799,6 +1788,7 @@ async function solveScene() {
     notifyError(solveError)
   } finally {
     solving = false
+    solvingStride = 0
     previewBusy.value = false
   }
 }
@@ -1816,24 +1806,21 @@ function discImage() {
   const sceneSnapshot = cloneScene(scene.value)
   const sceneOpts = sceneOptions()
   // Flat pictures show in any light; a disc of nothing else needs no viewing guide.
-  const maxDarkDutyCycle = s.config.maxDarkDutyCycle
-  const guidePos = positionModels.value.some((o) => o.visible)
-    ? position.value
-    : sceneSnapshot.positions.find((q) => q.items.some((o) => isModel(o) && o.visible)) ?? null
+  const guidePos = tiltOf(position.value) !== null ? position.value : sceneSnapshot.positions.find((q) => tiltOf(q) !== null) ?? null
   // Counted now, worded when shown, so a change of language reaches the burn page.
   const models = visibleObjects.value.length
   const pictures = scenePictures.value.length
   const note = () => (models ? t('holo.burnNoteModels', { n: models }) : t('holo.burnNoteImages', { n: pictures }))
   const build = async (path: string, ctx: StepContext, image: ImageFor) => {
     ctx.report(5, () => t('holo.previewSolve'))
-    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, maxDarkDutyCycle, outputIsoPath: path, image })
+    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, outputIsoPath: path, image })
   }
   return { guidePos, note, build }
 }
 
 /** How the burn page shows the disc being looked at: from `guidePos`, or from every position in use once one has a light of its own. */
 function viewingOf(guidePos: HoloPosition | null): ViewingSetup[] | undefined {
-  const from = (q: HoloPosition): ViewingSetup => ({ ...lookOf(q), ...lightOf(scene.value, q), discOuterMm: physicalOuterOfSize(designSize.value) })
+  const from = (q: HoloPosition): ViewingSetup => ({ tiltDeg: tiltOf(q), ...lightOf(scene.value, q), discOuterMm: physicalOuterOfSize(designSize.value) })
   const used = scene.value.positions.filter((q) => q.items.some((i) => !isModel(i) || i.visible))
   if (used.some((q) => q.lampMm)) return used.map((q) => ({ ...from(q), group: scene.value.positions.indexOf(q) + 1 }))
   return guidePos ? [from(guidePos)] : undefined
@@ -1952,7 +1939,7 @@ const assistant: AiDesigner = {
   exportIso: exportIsoTo,
   hasDepthModel: readDepthModel,
   makeRelief,
-  tiltDeg: (q) => lookOf(q).tiltDeg,
+  tiltDeg: (q) => tiltOf(q) ?? DEFAULT_SWEEP_DEG,
   renders,
 }
 designerTools.value = { ...createAiTools(assistant), ...createDiscTools(assistant) }
