@@ -2,6 +2,8 @@
 //! and kept with the app's data. Pictures are read by it on this machine and go nowhere.
 
 use disc_core::depth::{self, DepthMap, Relief};
+use disc_core::say;
+use disc_core::words::{because, cancelled, detail, internal, unread, unwritten};
 use image::RgbaImage;
 use sha2::{Digest, Sha256};
 use std::hash::{Hash, Hasher};
@@ -42,7 +44,8 @@ pub fn depth_model_remove(app: AppHandle) -> Result<(), String> {
 pub async fn depth_model_install(app: AppHandle, state: State<'_, crate::Studio>, from: Option<String>) -> Result<(), String> {
     let cancel = crate::fresh_cancel(&state);
     let to = model_path(&app)?;
-    std::fs::create_dir_all(to.parent().expect("inside the models folder")).map_err(|e| e.to_string())?;
+    let folder = to.parent().expect("inside the models folder");
+    std::fs::create_dir_all(folder).map_err(unwritten(folder))?;
     let part = to.with_extension("part");
     let got = match from {
         Some(from) => {
@@ -51,7 +54,7 @@ pub async fn depth_model_install(app: AppHandle, state: State<'_, crate::Studio>
         }
         None => download(&app, &cancel, &part).await,
     };
-    let placed = got.and_then(|()| std::fs::rename(&part, &to).map_err(|e| e.to_string()));
+    let placed = got.and_then(|()| std::fs::rename(&part, &to).map_err(unwritten(&to)));
     if placed.is_err() {
         let _ = std::fs::remove_file(&part);
     }
@@ -60,19 +63,21 @@ pub async fn depth_model_install(app: AppHandle, state: State<'_, crate::Studio>
 
 /// A file the user has: the published one, or another model of the kind, which has to run.
 fn copy_model(from: &Path, part: &Path) -> Result<(), String> {
-    std::fs::copy(from, part).map_err(|e| format!("无法读取文件：{e}"))?;
+    std::fs::copy(from, part).map_err(|e| if e.kind() == std::io::ErrorKind::StorageFull { unwritten(part)(e) } else { unread(from)(e) })?;
     if sha256(part)? == depth::MODEL_SHA256 {
         return Ok(());
     }
-    depth::estimate(part, &RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8 * 4, y as u8 * 4, 90, 255]))).map(|_| ())
+    depth::estimate(part, &RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8 * 4, y as u8 * 4, 90, 255])))
+        .map(|_| ())
+        .map_err(|e| because(say!("depth.badFile"), detail(&e)))
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::open(path).map_err(unread(path))?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 1 << 20];
     loop {
-        match file.read(&mut buf).map_err(|e| e.to_string())? {
+        match file.read(&mut buf).map_err(unread(path))? {
             0 => return Ok(hex(&hash.finalize())),
             n => hash.update(&buf[..n]),
         }
@@ -90,7 +95,7 @@ async fn download(app: &AppHandle, cancel: &AtomicBool, part: &Path) -> Result<(
         .connect_timeout(Duration::from_secs(8))
         .read_timeout(STALL)
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(internal)?;
     let mut last = String::new();
     for host in HOSTS {
         match fetch(app, &client, &format!("{host}/{}", depth::MODEL_PATH), cancel, part).await {
@@ -98,7 +103,8 @@ async fn download(app: &AppHandle, cancel: &AtomicBool, part: &Path) -> Result<(
             done => return done,
         }
     }
-    Err(format!("深度模型下载失败：{last}"))
+    // What is not the network's doing says so itself.
+    Err(if last.contains('\n') { last } else { because(say!("depth.offline"), last) })
 }
 
 async fn fetch(app: &AppHandle, client: &reqwest::Client, url: &str, cancel: &AtomicBool, part: &Path) -> Result<(), String> {
@@ -106,27 +112,27 @@ async fn fetch(app: &AppHandle, client: &reqwest::Client, url: &str, cancel: &At
     if !answer.status().is_success() {
         return Err(format!("HTTP {}", answer.status().as_u16()));
     }
-    let mut file = std::fs::File::create(part).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create(part).map_err(unwritten(part))?;
     let (mut hash, mut got, mut told) = (Sha256::new(), 0u64, -1i64);
     while let Some(bytes) = answer.chunk().await.map_err(|e| e.to_string())? {
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return cancelled();
         }
         got += bytes.len() as u64;
         if got > depth::MODEL_BYTES {
-            return Err("文件校验不一致".into());
+            return Err(because(say!("depth.badFile"), format_args!("{url}: {got} bytes")));
         }
         hash.update(&bytes);
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.write_all(&bytes).map_err(unwritten(part))?;
         let percent = (got * 100 / depth::MODEL_BYTES) as i64;
         if percent != told {
             told = percent;
             let _ = app.emit("job://progress", percent);
         }
     }
-    file.sync_all().map_err(|e| e.to_string())?;
+    file.sync_all().map_err(unwritten(part))?;
     if hex(&hash.finalize()) != depth::MODEL_SHA256 {
-        return Err("文件校验不一致".into());
+        return Err(because(say!("depth.badFile"), format_args!("{url}: {got} bytes")));
     }
     Ok(())
 }
@@ -162,7 +168,7 @@ pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: St
             Some((k, both)) if k == key => both,
             _ => {
                 if !model.is_file() {
-                    return Err("尚未安装深度模型".into());
+                    return Err(say!("depth.missing"));
                 }
                 let depth = depth::estimate(&model, &picture)?;
                 Arc::new((picture, depth))
@@ -171,11 +177,11 @@ pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: St
         let (picture, map) = &*both;
         let put = |name: String, bytes: Vec<u8>| -> Result<String, String> {
             let at = dir.join(name);
-            std::fs::write(&at, bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&at, bytes).map_err(unwritten(&at))?;
             Ok(at.to_string_lossy().into_owned())
         };
         let mut lossless = std::io::Cursor::new(Vec::new());
-        picture.write_to(&mut lossless, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        picture.write_to(&mut lossless, image::ImageFormat::Png).map_err(internal)?;
         let source = put(format!("source-{key:016x}.png"), lossless.into_inner())?;
         let mut h = std::hash::DefaultHasher::new();
         (key, relief.angle_deg.to_bits(), relief.focus.to_bits(), relief.rotation_deg.to_bits(), relief.frames).hash(&mut h);

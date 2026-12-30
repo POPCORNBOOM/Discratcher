@@ -10,6 +10,8 @@ const MAX_AGE_MS = 10 * 60 * 1000
 const MAX_TEXT_BYTES = 5500
 const MAX_URL_LENGTH = 6500
 const MAX_STRING_LENGTH = 240
+/** A failure is a sentence and the detail behind it, and the detail is what a report is for. */
+const MAX_ERROR_LENGTH = 480
 const startedAtMs = Date.now()
 const startedAt = new Date(startedAtMs).toISOString()
 
@@ -89,6 +91,9 @@ function byteLength(text: string) {
 export function scrubText(input: unknown): string {
   let s = typeof input === 'string' ? input : String(input ?? '')
   s = s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ')
+
+  // The app's sentences name files and designs in these quotes.
+  s = s.replace(/“[^”\n]*”/g, '“<name>”')
 
   // URLs and their query strings/tokens.
   s = s.replace(/\bfile:\/\/[^\s"'<>]+/gi, '<path>')
@@ -182,7 +187,7 @@ function sanitizeData(data?: Record<string, unknown>): Record<string, unknown> |
     } else if (typeof value === 'boolean') {
       out[key] = value
     } else if (typeof value === 'string') {
-      if (SAFE_STRING_KEYS.has(key.toLowerCase())) out[key] = clip(scrubText(value))
+      if (SAFE_STRING_KEYS.has(key.toLowerCase())) out[key] = clip(scrubText(value), key === 'error' ? MAX_ERROR_LENGTH : MAX_STRING_LENGTH)
     } else if (Array.isArray(value)) {
       if (value.length && value.every((x) => typeof x === 'number' && Number.isFinite(x))) {
         out[key] = value.slice(0, 16) as number[]

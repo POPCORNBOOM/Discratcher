@@ -1,6 +1,8 @@
 //! Hand an image to the platform's burning tool and stream its progress.
 
 use super::DiscUse;
+use crate::say;
+use crate::words::{because, cancelled, internal, CANCELLED};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -95,7 +97,7 @@ pub fn burn_command(drive_id: &str, iso: &str, speed: u8, verify: bool, disc: Di
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (drive_id, iso, speed, verify, disc);
-        return Err("这个平台没有刻录后端".into());
+        return Err(internal("no burner on this platform"));
     }
     #[cfg(target_os = "macos")]
     {
@@ -126,7 +128,7 @@ pub fn burn_command(drive_id: &str, iso: &str, speed: u8, verify: bool, disc: Di
         return Ok(a);
     }
     #[allow(unreachable_code)]
-    Err("这个平台没有刻录后端".into())
+    Err(internal("no burner on this platform"))
 }
 
 /// Command line for the quick erase a written rewritable disc needs before it can be
@@ -137,7 +139,7 @@ pub fn erase_command(drive_id: &str) -> Result<Vec<String>, String> {
     if cfg!(target_os = "macos") {
         Ok(["diskutil", "eraseOptical", "quick", drive_id].map(String::from).to_vec())
     } else {
-        Err("这个平台不能擦除光盘".into())
+        Err(internal("no erase on this platform"))
     }
 }
 
@@ -150,10 +152,10 @@ fn terminate(child: &mut Child) {
 }
 
 /// Streams write progress until the tool exits. Setting `cancel` stops the burn and
-/// returns `已取消`; a write-once disc stopped mid-write is lost.
+/// returns `CANCELLED`; a write-once disc stopped mid-write is lost.
 pub fn burn(argv: &[String], cancel: &AtomicBool, on_progress: &mut dyn FnMut(BurnProgress)) -> Result<(), String> {
     let log = burn_log::mark();
-    run("刻录失败", argv, cancel, &mut |line| {
+    run("burn.failed", argv, cancel, &mut |line| {
         if cfg!(target_os = "linux") {
             let line = line.trim();
             if !line.is_empty() {
@@ -163,7 +165,7 @@ pub fn burn(argv: &[String], cancel: &AtomicBool, on_progress: &mut dyn FnMut(Bu
             on_progress(p);
         }
     })
-    .map_err(|e| if e == "已取消" { e } else { burn_log::reason_since(log).map_or_else(|| said("刻录失败", e), |why| format!("刻录失败：{why}")) })
+    .map_err(|e| if e == CANCELLED { e } else { burn_log::reason_since(log).unwrap_or(e) })
 }
 
 /// macOS writes the drive's own answer to a failed burn only to its DiscRecording log;
@@ -201,51 +203,33 @@ mod burn_log {
     }
 }
 
-/// The reason a burn failed, from the drive's sense code in a DiscRecording log, in words
-/// the page can show. None when the log names no sense code. The explanation is the one
-/// every backend shares (`sense_explanation`); a code with no known answer keeps the
-/// drive's own words from the log. Either way the code ends the message, in brackets,
-/// as it does in `sense_failure`: one place to look for it, and one to copy for a report.
+/// The reason a burn failed, from the drive's sense code in a DiscRecording log, with the log's
+/// own words for it behind ours. None when the log names no sense code.
 pub fn logged_failure(log: &str) -> Option<String> {
     let sense = log.lines().rev().find_map(|l| l.split_once("Burn sense:").map(|(_, s)| s.trim()))?;
-    let (code, text) = sense.split_once(' ').unwrap_or((sense, ""));
-    let mut parts = code.split('/').map(|p| u8::from_str_radix(p, 16).ok());
+    let mut parts = sense.split(' ').next()?.split('/').map(|p| u8::from_str_radix(p, 16).ok());
     let (key, asc, ascq) = (parts.next()??, parts.next()??, parts.next()??);
-    Some(match super::sense_explanation(key, asc, ascq) {
-        Some(why) => format!("{why}（sense {code}）"),
-        None => format!("{}（{}）", super::UNKNOWN_SENSE, format!("sense {code} {text}").trim_end()),
-    })
-}
-
-/// Puts the step an error is about in front of it, unless it already says so.
-fn said(what: &str, e: String) -> String {
-    if e == "已取消" || e.starts_with(what) { e } else { format!("{what}：{e}") }
+    Some(because(say!(super::sense_meaning(key, asc, ascq)), format_args!("sense {sense}")))
 }
 
 /// Runs the erase tool. `cancel` only stops waiting for it, and nothing is burned after.
 pub fn erase(argv: &[String], cancel: &AtomicBool) -> Result<(), String> {
-    run("擦除失败", argv, cancel, &mut |_| {}).map_err(|e| said("擦除失败", e))
+    run("burn.eraseFailed", argv, cancel, &mut |_| {})
 }
 
 fn spawn_error(tool: &str, e: std::io::Error) -> String {
-    if tool == "growisofs" && e.kind() == std::io::ErrorKind::NotFound {
-        "找不到 growisofs，请先安装 dvd+rw-tools（例如 sudo apt install dvd+rw-tools）".into()
-    } else {
-        format!("无法启动系统的刻录工具，请重启电脑后重试（{tool}，{e}）")
-    }
+    let missing = tool == "growisofs" && e.kind() == std::io::ErrorKind::NotFound;
+    because(say!(if missing { "burn.noTool" } else { "drive.component" }), format_args!("{tool}: {e}"))
 }
 
-/// A failed tool as the page shows it. The tools answer in English: the drive's sense code
-/// is explained when they print one, and otherwise their last lines stay behind our words.
-fn tool_failure(what: &str, output: &str) -> String {
+/// A failed tool as the page shows it: the drive's sense code explained when it printed one, else
+/// `failed`, with its last lines behind.
+fn tool_failure(failed: &str, output: &str) -> String {
     if let Some((key, asc, ascq)) = growisofs_sense(output) {
-        if let Some(why) = super::sense_explanation(key, asc, ascq) {
-            return format!("{what}：{why}（sense {key:02X}/{asc:02X}/{ascq:02X}）");
-        }
+        return because(say!(super::sense_meaning(key, asc, ascq)), format_args!("sense {key:02X}/{asc:02X}/{ascq:02X}"));
     }
     let lines: Vec<&str> = output.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(3)..].join(" / ");
-    format!("{what}：系统的刻录工具报告了错误。请换一张盘再试；仍失败请重新插拔光驱或换一台光驱（{tail}）")
+    because(say!(failed), lines[lines.len().saturating_sub(3)..].join(" / "))
 }
 
 /// The sense code growisofs prints for a refused command, as in
@@ -261,9 +245,9 @@ fn growisofs_sense(output: &str) -> Option<(u8, u8, u8)> {
     write.or_else(|| output.lines().rev().find_map(parse))
 }
 
-/// Runs a tool to the end, handing each line it prints to `on_line`. `what` opens the
-/// message when the tool fails.
-fn run(what: &str, argv: &[String], cancel: &AtomicBool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+/// Runs a tool to the end, handing each line it prints to `on_line`. `failed` is the text for a
+/// failure the drive gives no reason for.
+fn run(failed: &str, argv: &[String], cancel: &AtomicBool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
         .stdout(Stdio::piped())
@@ -310,9 +294,9 @@ fn run(what: &str, argv: &[String], cancel: &AtomicBool, on_line: &mut dyn FnMut
             }
         }
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(internal)?;
     if stopped_at.is_some() {
-        return Err("已取消".into());
+        return cancelled();
     }
     let err = err_thread.join().unwrap_or_default();
     if status.success() {
@@ -320,7 +304,7 @@ fn run(what: &str, argv: &[String], cancel: &AtomicBool, on_line: &mut dyn FnMut
     } else {
         let code = status.code().unwrap_or(-1);
         crate::trace::push_trace(&format!("{} failed: exit={code} {}", argv[0], if err.trim().is_empty() { &last } else { &err }));
-        Err(tool_failure(what, &if err.trim().is_empty() { format!("{last}\n退出码 {code}") } else { err }))
+        Err(tool_failure(failed, &if err.trim().is_empty() { format!("{last}\nexit code {code}") } else { err }))
     }
 }
 
@@ -336,18 +320,11 @@ mod tests {
             hdiutil: Burn failed, Thu Dec  3 14:10:20 2026\n\
             hdiutil: Burn sense: 3/73/03 Medium Error, Power calibration area error\n\
             hdiutil: Burn error: 0x8002006D \u{FFFD}\n";
-        assert!(logged_failure(log).unwrap().contains("校准激光功率"));
-        let write_error = logged_failure("hdiutil: Burn sense: 3/0C/00 Medium Error, Write error").unwrap();
-        assert!(write_error.contains("写入过程中"), "{write_error}");
-        // The code ends the message, as in every other backend's failure text.
-        assert!(write_error.ends_with("（sense 3/0C/00）"), "{write_error}");
-        assert_eq!(
-            logged_failure("hdiutil: Burn sense: 1/99/99 Something odd").unwrap(),
-            format!("{}（sense 1/99/99 Something odd）", crate::drive::UNKNOWN_SENSE)
-        );
-        // An illegal-request code is the drive refusing the command, not the disc: the
-        // shared explanation says so instead of leaving the code unexplained.
-        assert!(logged_failure("hdiutil: Burn sense: 5/24/00 Invalid field in CDB").unwrap().contains("不接受这条命令"));
+        assert_eq!(logged_failure(log).unwrap(), format!("{}\nsense 3/73/03 Medium Error, Power calibration area error", say!("burn.powerCal")));
+        assert!(logged_failure("hdiutil: Burn sense: 3/0C/00 Medium Error, Write error").unwrap().starts_with(&say!("burn.writeError")));
+        assert!(logged_failure("hdiutil: Burn sense: 1/99/99 Something odd").unwrap().starts_with(&say!("drive.unknown")));
+        // An illegal-request code is the drive refusing the command, not the disc.
+        assert!(logged_failure("hdiutil: Burn sense: 5/24/00 Invalid field in CDB").unwrap().starts_with(&say!("drive.refused")));
         assert_eq!(logged_failure("hdiutil: Burn finished, Thu Dec  3 12:34:04 2026"), None);
     }
 
@@ -355,15 +332,14 @@ mod tests {
     fn a_failed_tool_is_explained_and_its_own_words_kept() {
         // The write's sense is the cause, not the flush that fails after it.
         let s = tool_failure(
-            "刻录失败",
+            "burn.failed",
             ":-[ WRITE@LBA=0h failed with SK=3h/ASC=0Ch/ACQ=00h]: Input/output error\n\
              :-[ SYNCHRONOUS FLUSH CACHE failed with SK=5h/ASC=2Ch/ACQ=00h]: Input/output error\n",
         );
-        assert!(s.starts_with("刻录失败：写入过程中光盘出错") && s.ends_with("（sense 03/0C/00）"), "{s}");
+        assert_eq!(s, format!("{}\nsense 03/0C/00", say!("burn.writeError")));
         // No sense code: the tool's last words end the message.
-        let s = tool_failure("擦除失败", "Started erase\n\nError: -69877: Couldn't open device\n");
-        assert!(s.starts_with("擦除失败：系统的刻录工具报告了错误"), "{s}");
-        assert!(s.ends_with("（Started erase / Error: -69877: Couldn't open device）"), "{s}");
+        let s = tool_failure("burn.eraseFailed", "Started erase\n\nError: -69877: Couldn't open device\n");
+        assert_eq!(s, format!("{}\nStarted erase / Error: -69877: Couldn't open device", say!("burn.eraseFailed")));
     }
 
     /// The speed sent is one the drive listed: the fastest not above the one chosen.
@@ -455,11 +431,11 @@ mod tests {
     fn reports_tool_failure_text() {
         let argv = ["sh", "-c", "echo boom 1>&2; exit 3"].map(String::from);
         let said = burn(&argv, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
-        assert!(said.starts_with("刻录失败：系统的刻录工具报告了错误") && said.ends_with("（boom）"), "{said}");
+        assert_eq!(said, format!("{}\nboom", say!("burn.failed")));
         // An erase names itself, even when the tool only printed to stdout.
         let argv = ["sh", "-c", "echo boom; exit 3"].map(String::from);
         let said = erase(&argv, &AtomicBool::new(false)).unwrap_err();
-        assert!(said.starts_with("擦除失败：") && said.ends_with("（boom / 退出码 3）"), "{said}");
+        assert_eq!(said, format!("{}\nboom / exit code 3", say!("burn.eraseFailed")));
     }
 
     #[test]
@@ -477,7 +453,7 @@ mod tests {
             seen = p.percent;
             cancel.store(true, Ordering::Relaxed);
         });
-        assert_eq!(r.unwrap_err(), "已取消");
+        assert_eq!(r.unwrap_err(), CANCELLED);
         assert_eq!(seen, Some(10.0));
         assert!(t.elapsed() < Duration::from_secs(5));
     }
@@ -488,6 +464,6 @@ mod tests {
         assert!(spawn_error("growisofs", e).contains("dvd+rw-tools"));
         let e2 = std::io::Error::new(std::io::ErrorKind::NotFound, "missing");
         let said = spawn_error("hdiutil", e2);
-        assert!(said.starts_with("无法启动系统的刻录工具") && said.contains("hdiutil"), "{said}");
+        assert!(said.starts_with(&say!("drive.component")) && said.contains("hdiutil"), "{said}");
     }
 }

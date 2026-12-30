@@ -2,6 +2,8 @@
 
 use crate::media::Media;
 use crate::spiral::{Spiral, SpiralParams};
+use crate::say;
+use crate::words::{because, internal};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -194,7 +196,7 @@ pub struct DisExport {
 
 pub fn to_dis(p: &DiscGeometryPreset, name: &str) -> Result<DisExport, String> {
     if p.media != Media::Dvd {
-        return Err("DiscImageStudio 的 CD 预设使用另一种模型，仅可导出 DVD 标定".into());
+        return Err(say!("models.dvdOnly"));
     }
     let id: String = name
         .chars()
@@ -216,7 +218,7 @@ pub fn to_dis(p: &DiscGeometryPreset, name: &str) -> Result<DisExport, String> {
         pitch_cubic: p.pitch_cubic,
     };
     let (lo, hi) = p.angle_correction.iter().fold((0.0f64, 0.0f64), |(lo, hi), k| (lo.min(k[1]), hi.max(k[1])));
-    Ok(DisExport { json: serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())?, dropped_deg: (hi - lo) / 2.0 })
+    Ok(DisExport { json: serde_json::to_string_pretty(&preset).map_err(internal)?, dropped_deg: (hi - lo) / 2.0 })
 }
 
 /// Reads calibrations from JSON written elsewhere: one exported from Discratcher, one
@@ -231,10 +233,10 @@ pub fn parse_imported(text: &str) -> Result<Vec<ImportedPreset>, String> {
     } else if let Ok(p) = serde_json::from_str::<DisDvdPreset>(text) {
         vec![p.into_imported()]
     } else {
-        return Err("文件中没有可识别的标定参数。支持 Discratcher 导出的标定和 DiscImageStudio 的 DVD 预设".into());
+        return Err(say!("import.unknownFile"));
     };
     if found.is_empty() {
-        return Err("文件中没有 DVD 预设".into());
+        return Err(say!("import.unknownFile"));
     }
     found
         .into_iter()
@@ -251,15 +253,15 @@ pub fn parse_imported(text: &str) -> Result<Vec<ImportedPreset>, String> {
 pub fn complete(mut p: DiscGeometryPreset) -> Result<DiscGeometryPreset, String> {
     let numbers = [p.channel_bit_length_nm, p.inner_radius_mm, p.outer_radius_mm, p.pitch_linear, p.pitch_quadratic, p.pitch_cubic];
     if numbers.iter().any(|v| !v.is_finite()) || p.total_sectors == 0 {
-        return Err("参数不完整，请填写全部数值".into());
+        return Err(say!("import.incomplete"));
     }
-    let spiral = Spiral::new(p.spiral_params()).map_err(|_| "参数无法构成有效的螺旋轨道，请检查半径和轨距系数".to_string())?;
+    let spiral = Spiral::new(p.spiral_params()).map_err(|e| because(say!("import.impossible"), e))?;
     crate::calib::correction::check(&p.angle_correction)?;
     if p.base_pitch_um <= 0.0 {
         p.base_pitch_um = spiral.p0 * 1000.0;
     }
     if let Some(why) = crate::calib::disc_check::out_of_spec(&p) {
-        return Err(format!("{why}，请检查参数"));
+        return Err(because(say!("import.outside"), why));
     }
     Ok(p)
 }
@@ -394,7 +396,7 @@ mod tests {
     fn geometry_outside_a_dvd_is_refused() {
         let wide = DIS_FILE.replace("24.0631,", "21.0,");
         let err = parse_imported(&wide).unwrap_err();
-        assert!(err.contains("超出 DVD 的范围"), "{err}");
+        assert!(err.starts_with(&say!("import.outside")) && err.contains("DVD"), "{err}");
         assert!(parse_imported("{}").is_err());
         assert!(parse_imported(r#"{"dvdPresets":[]}"#).is_err());
         let mut p = reference_preset();

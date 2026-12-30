@@ -63,7 +63,7 @@ async function contribute() {
     if (isMock) notifySuccess(t('share.mockDone'))
     emit('close')
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 </script>

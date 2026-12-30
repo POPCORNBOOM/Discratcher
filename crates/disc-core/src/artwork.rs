@@ -4,6 +4,8 @@
 //! down, so (0, 0) is the hub and ±0.5 the outer rim. The live preview in discRenderer.ts
 //! reads layers the same way; keep the two in step.
 
+use crate::say;
+use crate::words::{because, internal, name_of, unread};
 use base64::Engine;
 use image::{imageops::FilterType, GenericImageView};
 use serde::{Deserialize, Serialize};
@@ -14,8 +16,8 @@ use std::sync::Arc;
 /// Reads a picture by what is in the file, whatever its name ends with: chat programs save PNG
 /// pictures as `.jpg`.
 pub fn open_image(path: &Path) -> Result<image::DynamicImage, String> {
-    let read = || image::ImageReader::open(path)?.with_guessed_format()?.decode();
-    read().map_err(|e| format!("无法读取图像 {}：{e}", path.display()))
+    let file = image::ImageReader::open(path).map_err(unread(path))?.with_guessed_format().map_err(unread(path))?;
+    file.decode().map_err(|e| because(say!("file.badImage", name = name_of(path)), format_args!("{}: {e}", path.display())))
 }
 
 /// One picture placed on the disc. Layers are listed bottom first.
@@ -150,7 +152,7 @@ impl Picture {
         let img = open_image(path)?;
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
-            return Err("图像是空的".into());
+            return Err(say!("file.badImage", name = name_of(path)));
         }
         let img = match max_edge {
             Some(m) if w.max(h) > m => img.resize(m, m, FilterType::Triangle),
@@ -636,7 +638,7 @@ fn png_thumbnail(img: image::DynamicImage, small: bool) -> Result<Vec<u8>, Strin
     let mut buf = Vec::new();
     thumb
         .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+        .map_err(internal)?;
     Ok(buf)
 }
 

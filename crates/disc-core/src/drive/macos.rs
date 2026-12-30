@@ -6,6 +6,8 @@
 //! evicted with distant reads, which `supports_fua() == false` tells the ladder to do.
 
 use super::{derive_write_speeds, is_rewritable, mmc, OpticalDriveInfo, TimedDrive, TimedRead};
+use crate::say;
+use crate::words::{because, detail, internal};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::os::fd::AsRawFd;
 use std::process::{Child, Command, Output, Stdio};
@@ -52,7 +54,7 @@ impl Scsi {
         let mut err = 0;
         let h = unsafe { ds_open(name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr()), &mut err) };
         if h.is_null() {
-            return Err(format!("无法使用光驱，可能正被其他程序占用，或连接已中断。请关闭其他刻录软件，或重新插拔光驱后重试（IOKit 0x{:08X}）", err as u32));
+            return Err(because(say!("drive.inUse"), format_args!("IOKit 0x{:08X}", err as u32)));
         }
         Ok(Self(h))
     }
@@ -74,7 +76,7 @@ impl Scsi {
             ds_exec(self.0, cdb.as_ptr(), cdb.len() as u8, dir, ptr, len, 30_000, &mut status, sense.as_mut_ptr(), &mut t)
         };
         if rc != 0 {
-            return Err((super::command_failure(op, super::DRIVE_LOST, &format!("IOKit 0x{:08X}", rc as u32)), None));
+            return Err((super::command_failure(op, "drive.noAnswer", &format!("IOKit 0x{:08X}", rc as u32)), None));
         }
         if status != 0 {
             return Err((super::sense_failure(op, status, sense[0], sense[1], sense[2]), Some((sense[0], sense[1]))));
@@ -85,7 +87,7 @@ impl Scsi {
 
 /// A read through the block device, which gives a system error and no sense code.
 fn raw_read_failure(lba: u32, e: std::io::Error) -> String {
-    format!("读取光盘失败：光盘的这一部分读不出来，或光驱连接已中断。请擦净盘面、重新插拔光驱后重试（LBA {lba}，{e}）")
+    because(say!("disc.unreadable"), format_args!("LBA {lba}, {e}"))
 }
 
 /// `true` when the read bypasses the cache per spec of the transport.
@@ -107,7 +109,7 @@ pub struct MacDrive {
 
 impl MacDrive {
     fn t(&mut self) -> &mut Transport {
-        self.t.as_mut().expect("驱动已经关闭")
+        self.t.as_mut().expect("the drive is open")
     }
 }
 
@@ -151,7 +153,7 @@ impl TimedDrive for MacDrive {
     fn read_raw_sector(&mut self, lba: u32, buf: &mut [u8; 2352]) -> Result<(), String> {
         match self.t() {
             Transport::Scsi(s) => s.exec(&mmc::read_cd_raw(lba), Some(&mut buf[..])).map(|_| ()),
-            Transport::Raw(_) => Err("这个通道读不了原始扇区".into()),
+            Transport::Raw(_) => Err(internal("no raw sectors through the block device")),
         }
     }
 
@@ -172,7 +174,7 @@ impl TimedDrive for MacDrive {
                     libc::ioctl(f.as_raw_fd(), COUNT, &mut bytes) | libc::ioctl(f.as_raw_fd(), SIZE, &mut block)
                 };
                 if rc != 0 {
-                    return Err("读不到光盘容量".into());
+                    return Err(because(say!("disc.unreadable"), "no capacity from the block device"));
                 }
                 Ok((bytes * block.max(512) as u64 / 2048) as u32)
             }
@@ -237,14 +239,14 @@ pub fn xml_is_blank(xml: &str) -> bool {
 fn raw_file(id: &str) -> Result<std::fs::File, String> {
     let track = format!("/dev/r{id}s0");
     let path = if std::path::Path::new(&track).exists() { track } else { format!("/dev/r{id}") };
-    let f = std::fs::File::open(&path).map_err(|e| format!("{path} 打不开：{e}"))?;
+    let f = std::fs::File::open(&path).map_err(|e| because(say!("drive.inUse"), format_args!("{path}: {e}")))?;
     unsafe { libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) };
     Ok(f)
 }
 
 pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
     if id.is_empty() {
-        return Err("没有选择光驱".into());
+        return Err(say!("drive.noDisc"));
     }
     // Unmounting takes the disc off the desktop, and only this app can put it back.
     let remount = parse_mount(&mount_table(), id).then(|| id.to_string());
@@ -268,7 +270,7 @@ pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
             Err(e) => scsi_err = e,
         }
     }
-    let f = raw_file(id).map_err(|e| format!("{scsi_err}；{e}"))?;
+    let f = raw_file(id).map_err(|e| because(scsi_err, detail(&e)))?;
     Ok(Box::new(MacDrive { t: Some(Transport::Raw(f)), epoch: Instant::now(), remount }))
 }
 
@@ -287,9 +289,9 @@ pub fn eject(id: &str) -> Result<(), String> {
     if by_diskutil || by_drutil()? {
         Ok(())
     } else if stuck() {
-        Err(super::session::STUCK_MESSAGE.into())
+        Err(say!("drive.stuck"))
     } else {
-        Err("光驱没有弹出，可能有别的程序正在使用这张光盘".into())
+        Err(say!("drive.notEjected"))
     }
 }
 
@@ -298,7 +300,7 @@ pub fn eject(id: &str) -> Result<(), String> {
 /// ejecting it, and must not hold the drive the 2 s poll after a burn keeps asking.
 pub fn open_reader(id: &str) -> Result<Box<dyn TimedDrive>, String> {
     if id.is_empty() {
-        return Err("没有选择光驱".into());
+        return Err(say!("drive.noDisc"));
     }
     Ok(Box::new(MacDrive { t: Some(Transport::Raw(raw_file(id)?)), epoch: Instant::now(), remount: None }))
 }
@@ -841,7 +843,7 @@ pub fn burner_path(id: &str) -> Result<Option<String>, String> {
     let held = SEVERAL.lock().unwrap_or_else(|e| e.into_inner());
     // Better no burn than one in a drive nobody chose.
     let path = held.as_ref().and_then(|s| s.drives.iter().find(|d| !id.is_empty() && d.id == id)).map(|d| d.key.clone());
-    path.filter(|p| p.starts_with("IOService:")).map(Some).ok_or_else(|| format!("接了多台光驱，但无法确定 {id} 在哪一台里。请只保留要用的光驱再试"))
+    path.filter(|p| p.starts_with("IOService:")).map(Some).ok_or_else(|| because(say!("drive.several"), id))
 }
 
 /// drutil's number for the drive holding disc `id`; None with one drive.
@@ -849,7 +851,7 @@ fn drutil_index(id: &str) -> Result<Option<usize>, String> {
     let Some(path) = burner_path(id)? else { return Ok(None) };
     let held = SEVERAL.lock().unwrap_or_else(|e| e.into_inner());
     let at = held.as_ref().and_then(|s| s.order.iter().position(|p| *p == path));
-    at.map(|i| Some(i + 1)).ok_or_else(|| format!("找不到光驱 {id}"))
+    at.map(|i| Some(i + 1)).ok_or_else(|| because(say!("drive.several"), id))
 }
 
 /// Lists the drives. `force` asks the drive about the disc even when it is the one already

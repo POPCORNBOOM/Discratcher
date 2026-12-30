@@ -62,7 +62,7 @@ import UiMenuButton, { type MenuItem } from './UiMenuButton.vue'
 const emit = defineEmits<{ create: []; browse: []; open: [dir: string] }>()
 
 const mac = navigator.userAgent.includes('Mac')
-const attempt = (act: () => Promise<unknown>) => void act().catch((e) => notifyError(String(e)))
+const attempt = (act: () => Promise<unknown>) => void act().catch((e) => notifyError(e))
 
 /** A recent design's lesser actions, behind its "more" button. */
 function menuOf(r: RecentDesign): MenuItem[] {

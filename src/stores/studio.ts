@@ -6,6 +6,7 @@ import { captureDrive, captureJob, recordDiag, recordFailure } from '../diag'
 import { midMismatch } from '../disc'
 import { isCd } from '../etaModel'
 import { t } from '../i18n'
+import { worded } from '../messages'
 import { notifyError } from '../notices'
 import { tutorialSession } from '../tutorial/tutorials'
 import type { DiscSizeCm } from '../holo/constants'
@@ -88,6 +89,8 @@ export interface CalibrationCommands {
   /** Measures the calibration disc in the drive, at once. */
   measure: () => void
   setLevel: (level: 'fast' | 'standard' | 'fine') => void
+  /** What the disc in the drive was read to hold; null while it has not been. */
+  found: () => DiscKind | 'checking' | null
 }
 
 export const useStudio = defineStore('studio', () => {
@@ -341,8 +344,8 @@ export const useStudio = defineStore('studio', () => {
       })
       return result
     } catch (e) {
-      const m = String(e)
-      if (m !== CANCELLED) {
+      if (e !== CANCELLED) {
+        const m = worded(e)
         error.value = m
         recordFailure('studio', e, { ...captureJob(name), view: view.value, drive: captureDrive(drive.value) })
         // The process page shows its own failure; the title bar only speaks when it is not in view.

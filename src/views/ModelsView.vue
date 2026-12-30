@@ -435,7 +435,7 @@ function popTitle(r: Row): string {
 
 // ---- The group's popover, set on the page itself beside its summary row ----
 // Stacking: menus and panels use --oc-z-overlay (2000) and dialogs sit at 1000 (UiDialog), so the
-// popover stays below both (see .group-popover) — a "···" menu opened from a child, and any dialog
+// popover stays below both (see .group-popover) — a "more" menu opened from a child, and any dialog
 // it opens, always draws over it instead of being covered by it.
 const POP_GAP_PX = 10
 const POPOVER_CLOSE_DELAY = 180
@@ -482,7 +482,7 @@ function measurePopover() {
 function onOutsidePopover(e: PointerEvent) {
   const t = e.target as Node
   if (popoverEl.value?.contains(t) || popoverTrigger.value?.contains(t)) return
-  // A child's "···" menu is teleported to the body, outside this popover's DOM, and the dialog it
+  // A child's "more" menu is teleported to the body, outside this popover's DOM, and the dialog it
   // may open is too: a press on either must not close the popover out from under them (that would
   // unmount the menu before its click could run). They outrank the popover, so they stay usable.
   if (t instanceof Element && t.closest('[role="menu"], [role="dialog"], .back')) return
@@ -674,7 +674,7 @@ async function use(r: Row) {
     // Chosen here and kept: the page stays, the row shows it is the one in use.
     s.choosePreset(r.preset.id)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     saving.value = ''
   }
@@ -689,7 +689,7 @@ async function exportPreset(preset: DiscGeometryPreset) {
     await call('export_preset', { path, preset })
     notifySuccess(t('models.exported'))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -702,12 +702,12 @@ async function exportDis(preset: DiscGeometryPreset) {
     const dropped = await call<number>('export_dis_preset', { path, preset, name })
     notifySuccess(dropped >= 0.05 ? t('models.exportedDisLoss', { deg: dropped.toFixed(2) }) : t('models.exportedDis'))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
 function viewShared(entry: CatalogEntry) {
-  openInBrowser(issueUrl(entry)).catch((e) => notifyError(String(e)))
+  openInBrowser(issueUrl(entry)).catch((e) => notifyError(e))
 }
 
 /**
@@ -729,7 +729,7 @@ async function saveEdit() {
     await call('save_preset', { preset: { ...preset, stamperCode: editCode.value.trim(), brand: editBrand.value.trim(), color: editColor.value } })
     await s.refreshPresets()
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -743,7 +743,7 @@ async function remove() {
     await s.refreshPresets()
     notifySuccess(t('presets.deleted'))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 

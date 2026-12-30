@@ -14,7 +14,7 @@ const inTauri = '__TAURI_INTERNALS__' in window
 const mock = !inTauri && import.meta.env.DEV ? await import('./mock') : null
 
 /** What the native side reports when a job is cancelled; compared against, never shown. */
-export const CANCELLED = '已取消'
+export const CANCELLED = 'cancelled'
 
 /** Browser-only development build; there is no native shell to talk to. */
 export const isMock = !!mock

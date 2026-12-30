@@ -15,7 +15,7 @@ globalThis.document = {
   addEventListener() {}, querySelector: () => null, createElement: () => ({ style: {}, getContext: () => null }),
 }
 
-let vite, api, catalog, tools, useStudio, useProcess, pinia
+let vite, api, catalog, tools, words, useStudio, useProcess, pinia
 before(async () => {
   vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true } })
   const load = (path) => vite.ssrLoadModule(path)
@@ -24,6 +24,7 @@ before(async () => {
   api = await load('/src/api.ts')
   catalog = await load('/src/catalog.ts')
   tools = await load('/src/disc.ts')
+  words = { ...(await load('/src/i18n/index.ts')), ...(await load('/src/messages.ts')), ...(await load('/src/reportable.ts')) }
   pinia = await import('pinia')
 })
 after(() => vite.close())
@@ -188,6 +189,8 @@ test('another disc put in while the image is made is asked about, and gets an im
   p.answerAsk(false)
   await run
   assert.deepEqual([p.status, done.writes], ['failed', 0])
+  // The user said no, which is told but is no failure to report.
+  assert.deepEqual([p.stopped, p.canReport, p.failure], [true, false, words.t('burn.midDeclined')])
   p.close()
 
   api.mockDev.setMockDisc('blank')
@@ -225,10 +228,28 @@ test('a write that fails is not repeated by itself, and a retry erases and write
   p.stop()
   await run
   assert.deepEqual([p.status, done.writes], ['failed', 1])
+  assert.deepEqual([p.stopped, p.canReport, p.failure], [true, false, words.t('process.terminatedRw')])
   assert.equal(s.drive.disc, 'erasable')
   p.redo.run()
   await until(() => p.status === 'done')
   assert.deepEqual(done, { made: [2295104], writes: 2 })
+})
+
+test('a failure is a sentence with its detail behind it, and says itself whether it is worth a report', async () => {
+  const s = await studio([calibration('m', 'MMM', 'CMC MAG. AM3')])
+  await mockDisc(s, 'blank')
+  const failWith = async (message) => {
+    const [p] = wholeBurn(s, async () => { throw message })
+    await p.start()
+    const seen = [p.stopped, p.canReport, words.sentenceOf(p.failure), words.detailOf(p.failure)]
+    p.close()
+    return seen
+  }
+  const detail = 'WRITE(10), status 0x02, sense 04/44/00'
+  assert.deepEqual(await failWith(`${words.t('drive.hardware')}\n${detail}`), [false, true, words.t('drive.hardware'), detail])
+  assert.deepEqual(await failWith(words.t('file.noRoom', { need: '4.7', free: '1.0' })), [false, false, words.t('file.noRoom', { need: '4.7', free: '1.0' }), ''])
+  // Not the app's own words: a fault in it.
+  assert.deepEqual(await failWith(new Error('x is undefined')), [false, true, words.t('app.internal'), 'Error: x is undefined'])
 })
 
 test('no image is made for a disc whose size the drive does not say', async () => {

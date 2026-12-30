@@ -1,5 +1,6 @@
 import { normalizeCode } from './catalog'
 import { isCd } from './etaModel'
+import { t } from './i18n'
 import type { OpticalDriveInfo } from './types'
 
 /** A burn can go ahead: the disc is blank, or rewritable and erased by the burn itself. */
@@ -38,3 +39,24 @@ export function midMismatch(
 
 /** The drive's model and firmware, as calibrations name it. */
 export const driveModelOf = (d: OpticalDriveInfo) => `${d.vendor} ${d.product} ${d.revision}`.trim()
+
+/** What the app knows of the drive in use, as the studio store holds it. */
+interface DriveSeen {
+  drive: OpticalDriveInfo | null
+  driveStuck: boolean
+  driveBusy: boolean
+}
+
+/** Why nothing can be done with the drive and its disc now; empty when something can. */
+export function driveTrouble({ drive: d, driveStuck, driveBusy }: DriveSeen): string {
+  if (!d) return t(driveStuck ? 'drive.stuck' : driveBusy ? 'drive.busy' : 'drive.none')
+  if (d.probing) return t('drive.probing')
+  if (d.disc === 'none') return t('drive.noDisc')
+  return d.disc === 'unsupported' ? t('drive.unsupported', { type: d.mediaType }) : ''
+}
+
+/** Why the disc in the drive cannot be burned now; empty when it can. */
+export function burnTrouble(seen: DriveSeen): string {
+  const d = seen.drive
+  return driveTrouble(seen) || (d?.disc === 'written' ? t('drive.written') : sizeUnknown(d) ? t('drive.noSize') : !burnSpeeds(d).length ? t('drive.noSpeed') : '')
+}

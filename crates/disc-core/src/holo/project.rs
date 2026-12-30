@@ -5,6 +5,8 @@
 //! resolves them, saving copies anything from outside into `assets/` and writes them relative.
 
 use super::model3d::{Scene, BUILTIN_SAMPLE_PATH, SCENE_VERSION};
+use crate::say;
+use crate::words::{because, internal, name_of, unread, unwritten};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -29,7 +31,7 @@ pub enum FolderState {
 pub fn folder_state(dir: &Path) -> Result<FolderState, String> {
     match std::fs::symlink_metadata(dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FolderState::Missing),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(unread(dir)(e)),
         Ok(_) => {}
     }
     if !dir.is_dir() {
@@ -38,8 +40,8 @@ pub fn folder_state(dir: &Path) -> Result<FolderState, String> {
     if dir.join(DESIGN_FILE).is_file() {
         return Ok(FolderState::Design);
     }
-    let mut entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
-    if entries.next().transpose().map_err(|e| e.to_string())?.is_none() {
+    let mut entries = std::fs::read_dir(dir).map_err(unread(dir))?;
+    if entries.next().transpose().map_err(unread(dir))?.is_none() {
         Ok(FolderState::Empty)
     } else {
         Ok(FolderState::Other)
@@ -50,10 +52,10 @@ pub fn folder_state(dir: &Path) -> Result<FolderState, String> {
 /// stands, its paths pointing at the copies inside the folder.
 pub fn save(dir: &Path, scene: &Scene) -> Result<Scene, String> {
     if scene.version != SCENE_VERSION {
-        return Err(format!("不支持的场景版本：{}", scene.version));
+        return Err(internal(format_args!("scene version {}", scene.version)));
     }
-    std::fs::create_dir_all(dir.join(ASSETS_DIR)).map_err(|e| format!("无法创建设计文件夹：{e}"))?;
-    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join(ASSETS_DIR)).map_err(unwritten(dir))?;
+    let dir = dir.canonicalize().map_err(unread(dir))?;
     let mut adopted: HashMap<String, PathBuf> = HashMap::new();
     let mut adopt = |path: &str| -> Result<String, String> {
         if path == BUILTIN_SAMPLE_PATH {
@@ -74,11 +76,11 @@ pub fn save(dir: &Path, scene: &Scene) -> Result<Scene, String> {
     for path in on_disk.paths_mut() {
         *path = relative(&dir, path);
     }
-    let text = serde_json::to_vec_pretty(&on_disk).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(&on_disk).map_err(internal)?;
     let file = dir.join(DESIGN_FILE);
     let tmp = dir.join(format!("{DESIGN_FILE}.tmp"));
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, text).map_err(unwritten(&file))?;
+    std::fs::rename(&tmp, &file).map_err(unwritten(&file))?;
     prune_unused_assets(&dir, &kept);
     Ok(kept)
 }
@@ -91,15 +93,16 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
     let file = if is_dir { path.join(DESIGN_FILE) } else { path.to_path_buf() };
     let bytes = std::fs::read(&file).map_err(|e| {
         if is_dir && e.kind() == std::io::ErrorKind::NotFound {
-            "这个文件夹不是设计".into()
+            say!("design.none")
         } else {
-            format!("无法读取设计文件：{e}")
+            unread(&file)(e)
         }
     })?;
-    let mut scene: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("不是有效的设计文件：{e}"))?;
+    let mut scene: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| because(say!("design.broken"), e))?;
     match scene.get("version").and_then(|v| v.as_u64()) {
         Some(v) if (1..=SCENE_VERSION as u64).contains(&v) => {}
-        v => return Err(format!("不支持的场景版本：{}", v.map_or("?".into(), |v| v.to_string()))),
+        Some(v) if v > SCENE_VERSION as u64 => return Err(because(say!("design.newer"), format_args!("version {v}"))),
+        _ => return Err(because(say!("design.broken"), "no version")),
     }
     let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
     let absolute = |p: &mut serde_json::Value| {
@@ -145,39 +148,44 @@ fn relative(dir: &Path, path: &str) -> String {
 /// copied into `assets/`. A glTF comes with the buffers and textures it names, in a folder of
 /// its own so their relative paths still hold.
 fn bring_in(dir: &Path, path: &Path) -> Result<PathBuf, String> {
-    let src = path.canonicalize().map_err(|_| format!("找不到文件：{}", path.display()))?;
+    let src = path.canonicalize().map_err(unread(path))?;
     if src.starts_with(dir) {
         return Ok(src);
     }
     let assets = dir.join(ASSETS_DIR);
-    let name = src.file_name().ok_or("文件名无效")?.to_string_lossy().to_string();
+    let name = src.file_name().ok_or_else(|| internal(path.display()))?.to_string_lossy().to_string();
     let is_gltf = src.extension().is_some_and(|e| e.eq_ignore_ascii_case("gltf"));
     if !is_gltf {
         let dest = free_name(&assets, &name, |d| same_file(&src, d))?;
         if !dest.exists() {
-            std::fs::copy(&src, &dest).map_err(|e| format!("无法复制 {}：{e}", src.display()))?;
+            std::fs::copy(&src, &dest).map_err(unwritten(&dest))?;
         }
         return Ok(dest);
     }
     let stem = src.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let parts = gltf_parts(&src)?;
     let folder = free_name(&assets, &stem, |d| same_file(&src, &d.join(&name)) && parts.iter().all(|p| same_file(&src.parent().unwrap().join(p), &d.join(p))))?;
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let from = src.parent().ok_or("文件名无效")?;
+    std::fs::create_dir_all(&folder).map_err(unwritten(&folder))?;
+    let from = src.parent().ok_or_else(|| internal(path.display()))?;
     for p in std::iter::once(PathBuf::from(&name)).chain(parts) {
         let to = folder.join(&p);
         if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(unwritten(parent))?;
         }
-        std::fs::copy(from.join(&p), &to).map_err(|e| format!("无法复制 {}：{e}", from.join(&p).display()))?;
+        // A buffer or texture the glTF names may never have come with it.
+        let part = from.join(&p);
+        if !part.exists() {
+            return Err(unread(&part)(std::io::ErrorKind::NotFound.into()));
+        }
+        std::fs::copy(&part, &to).map_err(unwritten(&to))?;
     }
     Ok(folder.join(name))
 }
 
 /// The relative files a glTF names: buffers and images that are not embedded.
 fn gltf_parts(gltf: &Path) -> Result<Vec<PathBuf>, String> {
-    let text = std::fs::read(gltf).map_err(|e| e.to_string())?;
-    let json: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("不是有效的 glTF：{e}"))?;
+    let text = std::fs::read(gltf).map_err(unread(gltf))?;
+    let json: serde_json::Value = serde_json::from_slice(&text).map_err(|e| because(say!("model.broken", name = name_of(gltf)), e))?;
     let mut out = vec![];
     for key in ["buffers", "images"] {
         for item in json.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
@@ -226,7 +234,7 @@ fn free_name(dir: &Path, name: &str, same: impl Fn(&Path) -> bool) -> Result<Pat
             return Ok(candidate);
         }
     }
-    Err("设计文件夹里同名文件太多".into())
+    Err(internal(format_args!("no free name for {name}")))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -345,8 +353,8 @@ fn read_recents(file: &Path) -> Vec<Recent> {
 }
 
 fn write_recents(file: &Path, list: &[Recent]) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    std::fs::write(file, json).map_err(|e| e.to_string())
+    let json = serde_json::to_vec_pretty(list).map_err(internal)?;
+    std::fs::write(file, json).map_err(unwritten(file))
 }
 
 /// The list in `file`, each marked found or not.
@@ -370,16 +378,16 @@ fn thumb_of(file: &Path) -> Option<String> {
 /// has none yet; only a design folder takes them.
 pub fn save_thumb(dir: &Path, png: &[u8], seen: Option<&[u8]>) -> Result<(), String> {
     if folder_state(dir)? != FolderState::Design {
-        return Err("不是设计文件夹".into());
+        return Err(say!("design.none"));
     }
     if !png.starts_with(b"\x89PNG") || seen.is_some_and(|s| !s.starts_with(b"\x89PNG")) {
-        return Err(crate::internal("缩略图不是 PNG"));
+        return Err(internal("the thumbnail is not a PNG"));
     }
-    std::fs::write(dir.join(THUMB_FILE), png).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(THUMB_FILE), png).map_err(unwritten(dir))?;
     match seen {
-        Some(s) => std::fs::write(dir.join(THUMB_SEEN_FILE), s).map_err(|e| e.to_string()),
+        Some(s) => std::fs::write(dir.join(THUMB_SEEN_FILE), s).map_err(unwritten(dir)),
         None => match std::fs::remove_file(dir.join(THUMB_SEEN_FILE)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unwritten(dir)(e)),
             _ => Ok(()),
         },
     }
@@ -418,9 +426,9 @@ pub fn forget_recent(file: &Path, dir: &str) -> Result<Vec<Recent>, String> {
 /// Point the entry for `old` at `new`, a design folder found elsewhere, keeping its place.
 pub fn relocate_recent(file: &Path, old: &str, new: &Path) -> Result<Vec<Recent>, String> {
     if folder_state(new)? != FolderState::Design {
-        return Err("这个文件夹不是设计".into());
+        return Err(say!("design.none"));
     }
-    let new = new.canonicalize().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+    let new = new.canonicalize().map_err(unread(new))?.to_string_lossy().into_owned();
     let mut list = read_recents(file);
     list.retain(|r| r.dir != new || r.dir == old);
     match list.iter_mut().find(|r| r.dir == old) {
@@ -440,13 +448,16 @@ pub const MAX_NAME_LEN: usize = 100;
 pub fn check_name(name: &str) -> Result<&str, String> {
     let n = name.trim();
     if n.is_empty() {
-        return Err("名称不能为空".into());
+        return Err(say!("holo.nameEmpty"));
     }
-    if n == "." || n == ".." || n.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
-        return Err("名称含有不能使用的字符".into());
+    if n == "." || n == ".." {
+        return Err(say!("holo.nameReserved"));
+    }
+    if n.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')) {
+        return Err(say!("holo.nameInvalidChars"));
     }
     if n.chars().count() > MAX_NAME_LEN {
-        return Err("名称太长".into());
+        return Err(say!("holo.nameTooLong"));
     }
     Ok(n)
 }
@@ -456,9 +467,9 @@ pub fn check_name(name: &str) -> Result<&str, String> {
 pub fn rename_design(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let name = check_name(name)?;
     if folder_state(dir)? != FolderState::Design {
-        return Err("这个文件夹不是设计".into());
+        return Err(say!("design.none"));
     }
-    let parent = dir.parent().ok_or("找不到设计所在的文件夹")?;
+    let parent = dir.parent().ok_or_else(|| internal(dir.display()))?;
     if dir.file_name().is_some_and(|n| n == name) {
         return Ok(dir.to_path_buf());
     }
@@ -466,9 +477,9 @@ pub fn rename_design(dir: &Path, name: &str) -> Result<PathBuf, String> {
     // On a system that ignores case, a name differing only in case is this same folder.
     let same = matches!((target.canonicalize(), dir.canonicalize()), (Ok(a), Ok(b)) if a == b);
     if std::fs::symlink_metadata(&target).is_ok() && !same {
-        return Err("同名文件夹已存在".into());
+        return Err(say!("holo.folderOccupied"));
     }
-    std::fs::rename(dir, &target).map_err(|e| format!("无法重命名设计文件夹：{e}"))?;
+    std::fs::rename(dir, &target).map_err(unwritten(&target))?;
     Ok(target)
 }
 
@@ -492,10 +503,10 @@ fn template_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn save_template(root: &Path, name: &str, scene: &Scene) -> Result<(), String> {
     let dir = template_dir(root, name)?;
     if folder_state(&dir)? == FolderState::Other {
-        return Err("同名文件夹已存在".into());
+        return Err(say!("holo.folderOccupied"));
     }
     if super::community::source_of(&dir).is_some() {
-        return Err("该名称已被模板库中的模板使用".into());
+        return Err(say!("holo.templateNameTaken"));
     }
     // Data files stay with the design they were added to: a template is a starting picture.
     save(&dir, &Scene { data: None, ..scene.clone() }).map(|_| ())
@@ -523,7 +534,7 @@ pub fn list_templates(root: &Path) -> Vec<TemplateInfo> {
 pub fn open_template(root: &Path, name: &str) -> Result<serde_json::Value, String> {
     let dir = template_dir(root, name)?;
     if folder_state(&dir)? != FolderState::Design {
-        return Err("找不到这个模板".into());
+        return Err(say!("holo.templateGone"));
     }
     open(&dir).map(|(scene, _)| scene)
 }
@@ -532,9 +543,9 @@ pub fn open_template(root: &Path, name: &str) -> Result<serde_json::Value, Strin
 pub fn delete_template(root: &Path, name: &str) -> Result<(), String> {
     let dir = template_dir(root, name)?;
     if folder_state(&dir)? != FolderState::Design {
-        return Err("找不到这个模板".into());
+        return Err(say!("holo.templateGone"));
     }
-    std::fs::remove_dir_all(&dir).map_err(|e| format!("无法删除模板：{e}"))
+    std::fs::remove_dir_all(&dir).map_err(unwritten(&dir))
 }
 
 #[cfg(test)]
@@ -778,13 +789,13 @@ mod tests {
         let empty = root.join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         assert_eq!(folder_state(&empty).unwrap(), FolderState::Empty);
-        assert_eq!(open(&empty).unwrap_err(), "这个文件夹不是设计");
+        assert_eq!(open(&empty).unwrap_err(), say!("design.none"));
 
         let other = root.join("other");
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(other.join("readme.txt"), "hello").unwrap();
         assert_eq!(folder_state(&other).unwrap(), FolderState::Other);
-        assert_eq!(open(&other).unwrap_err(), "这个文件夹不是设计");
+        assert_eq!(open(&other).unwrap_err(), say!("design.none"));
 
         let regular_file = root.join("plain.txt");
         std::fs::write(&regular_file, "x").unwrap();
@@ -841,7 +852,7 @@ mod tests {
             std::fs::write(d.join(DESIGN_FILE), "{}").unwrap();
         }
         assert_eq!(rename_design(&a, "a").unwrap(), a, "the same name changes nothing");
-        assert!(rename_design(&a, "b").unwrap_err().contains("已存在"));
+        assert!(rename_design(&a, "b").unwrap_err() == say!("holo.folderOccupied"));
         assert!(rename_design(&a, "x/y").is_err() && rename_design(&a, "  ").is_err() && rename_design(&a, "..").is_err());
         let moved = rename_design(&a, " Renamed ").unwrap();
         assert_eq!(moved, root.join("Renamed"));
@@ -852,7 +863,7 @@ mod tests {
         // Only a design folder is renamed.
         let plain = root.join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        assert_eq!(rename_design(&plain, "other").unwrap_err(), "这个文件夹不是设计");
+        assert_eq!(rename_design(&plain, "other").unwrap_err(), say!("design.none"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

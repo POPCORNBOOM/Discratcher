@@ -1,7 +1,7 @@
 <template>
   <UiDialog :title="t('video.title')" @close="$emit('close')">
     <div ref="screen" class="screen">
-      <span v-if="error" class="small field-error">{{ error }}</span>
+      <UiMessage v-if="error" class="small field-error" :text="error" />
       <span v-else-if="!video" class="small muted">{{ t('video.opening') }}</span>
     </div>
     <p class="small muted">{{ t('video.hint') }}</p>
@@ -26,7 +26,9 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { MAX_ANIMATION_FRAMES } from '../holo/animation'
 import { framesIn, MIN_CLIP_S, openVideo, park, seek, type OpenVideo, type VideoClip } from '../holo/video'
 import { t } from '../i18n'
+import { worded } from '../messages'
 import UiAdvanced from './UiAdvanced.vue'
+import UiMessage from './UiMessage.vue'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiSlider from './UiSlider.vue'
@@ -56,7 +58,7 @@ onMounted(async () => {
     v.el.style.cssText = ''
     screen.value?.append(v.el)
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
   }
 })
 onBeforeUnmount(() => {

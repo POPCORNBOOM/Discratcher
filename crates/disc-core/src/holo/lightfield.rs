@@ -21,6 +21,8 @@ use super::design::{self, Responses};
 use super::model3d;
 use super::optics;
 use super::scene;
+use crate::say;
+use crate::words::internal;
 use rayon::prelude::*;
 
 /// Lowest wavelength of the fine grid used for illuminant responses, nm.
@@ -791,7 +793,7 @@ impl Prep {
 /// Place a `model3d::Scene` into disc-frame meshes.
 pub fn place_scene(scene: &model3d::Scene) -> Result<Vec<model3d::Mesh>, String> {
     if scene.version != model3d::SCENE_VERSION {
-        return Err(format!("不支持的场景版本：{}", scene.version));
+        return Err(internal(format_args!("scene version {}", scene.version)));
     }
     let mut cache: std::collections::HashMap<String, std::sync::Arc<model3d::Mesh>> = Default::default();
     let mut placed = Vec::new();
@@ -805,7 +807,7 @@ pub fn place_scene(scene: &model3d::Scene) -> Result<Vec<model3d::Mesh>, String>
         placed.push(model3d::place_scene_object(&cache[&obj.path], obj)?);
     }
     if placed.is_empty() {
-        return Err("场景中没有可见模型".into());
+        return Err(say!("holo.previewEmpty"));
     }
     Ok(placed)
 }
@@ -834,7 +836,7 @@ fn scenario_pose(base: &Pose, tol: &Tolerance, s: usize) -> Pose {
 
 pub fn solve_meshes(meshes: &[model3d::Mesh], opts: &Options, preset: &crate::preset::DiscGeometryPreset) -> Result<LightfieldResult, String> {
     if opts.views == 0 {
-        return Err("至少需要一个视角".into());
+        return Err(internal("no views"));
     }
     let t0 = std::time::Instant::now();
     let (_, resp) = responses_for_options(opts, preset);

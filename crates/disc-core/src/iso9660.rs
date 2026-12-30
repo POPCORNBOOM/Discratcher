@@ -6,6 +6,7 @@
 use crate::carver::create_sized;
 use crate::ecma267::SECTOR_BYTES;
 use crate::rng::SplitMix64;
+use crate::words::{internal, unwritten};
 use std::io::Write;
 use std::path::Path;
 
@@ -181,7 +182,7 @@ pub fn generate_calibration_iso(
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<(), String> {
     if total_sectors < 32 {
-        return Err("扇区数太少".into());
+        return Err(internal(format_args!("a calibration image of {total_sectors} sectors")));
     }
     let total = total_sectors as usize;
     let size = total as u64 * SECTOR_BYTES as u64;
@@ -209,7 +210,7 @@ pub fn generate_calibration_iso(
                 None => fill_sector(s, lba),
             }
         }
-        out.write_all(buf).map_err(|e| format!("写入校准镜像失败：{e}"))?;
+        out.write_all(buf).map_err(unwritten(path))?;
         done += n;
         let percent = (done * 100 / total) as i32;
         if percent != last_percent {
@@ -217,8 +218,8 @@ pub fn generate_calibration_iso(
             progress(percent as f64);
         }
     }
-    out.flush().map_err(|e| format!("写入校准镜像失败：{e}"))?;
-    out.get_ref().sync_all().map_err(|e| format!("写入校准镜像失败：{e}"))?;
+    out.flush().map_err(unwritten(path))?;
+    out.get_ref().sync_all().map_err(unwritten(path))?;
     Ok(())
 }
 

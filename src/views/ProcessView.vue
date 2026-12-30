@@ -62,9 +62,9 @@
         </div>
         <div class="bar"><i :style="{ width: `${p.percent ?? 0}%` }" /></div>
 
-        <div v-if="p.status === 'failed'" class="notice error">
-          <UiIcon :path="mdiAlertOctagonOutline" />
-          <div class="selectable">{{ p.failure }}</div>
+        <div v-if="p.status === 'failed'" class="notice" :class="p.stopped ? 'info' : 'error'">
+          <UiIcon :path="p.stopped ? mdiInformationOutline : mdiAlertOctagonOutline" />
+          <UiMessage class="selectable" :text="p.failure" />
         </div>
         <div v-if="p.status === 'failed' && imapiError" class="actions-inline">
           <UiButton variant="ghost" external :data-tooltip="IMAPI_CODES_URL" @click="openImapiCodes">{{ t('burn.errorCodes') }}</UiButton>
@@ -76,7 +76,7 @@
           </div>
           <div v-if="sizeUnknown(s.drive)" class="notice warn">
             <UiIcon :path="mdiAlertOutline" />
-            <div>{{ t('burn.warnNoSize') }}</div>
+            <div>{{ t('drive.noSize') }}</div>
           </div>
         </div>
         <div v-if="confirmStop" class="notice warn">
@@ -146,13 +146,14 @@ import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
 import UiDialog from '../components/UiDialog.vue'
 import UiIcon from '../components/UiIcon.vue'
+import UiMessage from '../components/UiMessage.vue'
 import UiSelect from '../components/UiSelect.vue'
 import UiSwitch from '../components/UiSwitch.vue'
 import VersionMark from '../components/VersionMark.vue'
 import { openInBrowser } from '../api'
 import { fitsHere, optionOf, pickReason } from '../calibrationOptions'
 import { certainOf, nameOf, ratingUrl } from '../catalog'
-import { burnSpeeds, canBurn, settledSpeed, sizeUnknown } from '../disc'
+import { burnSpeeds, burnTrouble, canBurn, settledSpeed, sizeUnknown } from '../disc'
 import { openDiagnosticsReport } from '../diag'
 import { notifyError } from '../notices'
 import { say, t } from '../i18n'
@@ -183,7 +184,7 @@ async function rate(score: number) {
   try {
     await openInBrowser(ratingUrl(rating.value!, score, p.burnRecord))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -194,7 +195,7 @@ async function openImapiCodes() {
   try {
     await openInBrowser(IMAPI_CODES_URL)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -205,7 +206,7 @@ async function reportIssue() {
   try {
     await openDiagnosticsReport(appVersion.value, s.drive)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     reporting.value = false
   }
@@ -233,18 +234,10 @@ const minutes = computed(() => Math.ceil(p.totalSeconds / 60))
 const usable = computed(() => canBurn(s.drive) && !sizeUnknown(s.drive) && speedOptions.value.length > 0)
 /** The first thing that stops the burn, or else what it will wipe. */
 const warning = computed(() => {
-  const d = s.drive
-  if (!d) return t(s.driveStuck ? 'drive.stuck' : s.driveBusy ? 'drive.busy' : 'burn.warnNoDrive')
-  if (d.probing) return t('drive.probing')
-  switch (d.disc) {
-    case 'none': return t('burn.warnNoDisc')
-    case 'unsupported': return t('drive.unsupported', { type: d.mediaType })
-    case 'written': return t('burn.warnNotBlank')
-  }
-  if (sizeUnknown(d)) return t('burn.warnNoSize')
-  if (!speedOptions.value.length) return t('burn.warnNoSpeed')
+  const trouble = burnTrouble(s)
+  if (trouble) return trouble
   if (r.value?.usesCalibration && !s.preset) return pickReason(s)
-  return d.disc === 'erasable' ? t('burn.warnErase') : ''
+  return s.drive?.disc === 'erasable' ? t('burn.warnErase') : ''
 })
 
 const speedOptions = computed(() => {
@@ -280,10 +273,10 @@ function stop() {
 }
 function stepState(i: number) {
   if (i < p.stepIndex || p.status === 'done') return 'past'
-  return i === p.stepIndex ? (p.status === 'failed' ? 'failed' : 'current') : ''
+  return i === p.stepIndex ? (p.status !== 'failed' ? 'current' : p.stopped ? 'stopped' : 'failed') : ''
 }
 function stepIcon(i: number) {
-  return { past: mdiCheck, current: mdiProgressClock, failed: mdiClose, '': mdiCircleOutline }[stepState(i)]!
+  return { past: mdiCheck, current: mdiProgressClock, failed: mdiClose, stopped: mdiClose, '': mdiCircleOutline }[stepState(i)]!
 }
 </script>
 
@@ -300,7 +293,7 @@ function stepIcon(i: number) {
 .steps .past svg { color: var(--oc-fg-success); }
 .steps .current { color: var(--oc-fg-default); }
 .steps .current svg { color: var(--oc-fg-primary); }
-.steps .failed { color: var(--oc-fg-default); }
+.steps .failed, .steps .stopped { color: var(--oc-fg-default); }
 .steps .failed svg { color: var(--oc-fg-error); }
 .figure { font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -0.03em; color: var(--oc-fg-strong); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--oc-space-sm); margin-top: var(--oc-space-sm); }

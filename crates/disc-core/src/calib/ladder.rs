@@ -11,6 +11,8 @@ use crate::media::{LadderShape, Media, SlowerRead};
 use crate::preset::DiscGeometryPreset;
 use crate::rng::SplitMix64;
 use crate::spiral::Spiral;
+use crate::say;
+use crate::words::{because, cancelled, detail, CANCELLED};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,8 +85,10 @@ const SLOWER_PATIENCE: usize = 12;
 /// the drive can still overrun it.
 const FALLBACK_TOTAL_BUDGET: Duration = Duration::from_secs(240);
 const TIMING_CHECK_LIMITS_S: [u64; 4] = [1, 2, 3, 6];
-const FALLBACK_SETTLE_TIMEOUT: &str = "备用读取方式测量超过时间上限";
-const CACHED_READS: &str = "光驱返回数据过快，有效计时样本不足";
+const FALLBACK_SETTLE_TIMEOUT: &str = "the fallback ran out of time";
+const CACHED_READS: &str = "the cache answered the reads";
+/// A spot measured over and over without a clean block.
+const SKIPPED: &str = "no clean block at this spot";
 /// Failed reads in a row that mean a read burst rather than a one-off error.
 const READ_FAILURE_STREAK: usize = 4;
 /// Failed reads tolerated while filling one sampling block.
@@ -163,11 +167,11 @@ enum BlockIssue {
 impl BlockIssue {
     fn reason(self) -> &'static str {
         match self {
-            Self::HostTick => "周期接近主机调度节拍",
-            Self::LowCoherence => "参考周期相干度不足",
-            Self::PeriodDrift => "周期偏离稳定值过多",
-            Self::PhaseScatter => "目标相位散布过大",
-            Self::FewSamples => "有效样本不足",
+            Self::HostTick => "the period is the host's tick",
+            Self::LowCoherence => "low coherence",
+            Self::PeriodDrift => "the period drifted",
+            Self::PhaseScatter => "the phase scatters",
+            Self::FewSamples => "few samples",
         }
     }
 }
@@ -236,7 +240,7 @@ impl ReadFailures {
         self.streak += 1;
         self.total += 1;
         if self.streak >= READ_FAILURE_STREAK || self.total >= READ_FAILURE_TOTAL {
-            return Err(format!("{context}时读取失败（连续 {} 次，累计 {} 次）：{why}", self.streak, self.total));
+            return Err(because(why, format_args!("{context}: {} failed in a row, {} in all", self.streak, self.total)));
         }
         Ok(())
     }
@@ -497,7 +501,7 @@ pub struct Measurement {
 impl Session<'_> {
     fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
-            Err("已取消".into())
+            cancelled()
         } else {
             Ok(())
         }
@@ -579,7 +583,7 @@ impl Session<'_> {
                 Ok(None)
             }
             Ok(t) => Ok(Some(t)),
-            Err(e) if e == "已取消" => Err(e),
+            Err(e) if e == CANCELLED => Err(e),
             Err(e) => {
                 failures.failed(context, &e)?;
                 Ok(None)
@@ -601,7 +605,7 @@ impl Session<'_> {
             let mut failures = ReadFailures::default();
             let mut read_error = None;
             while refs.len() < reps {
-                let r = match self.sampled_read(reference, 2 * reps, &mut failures, "测量参考位置") {
+                let r = match self.sampled_read(reference, 2 * reps, &mut failures, "reference") {
                     Ok(Some(t)) => t,
                     Ok(None) => continue,
                     Err(e) => {
@@ -609,7 +613,7 @@ impl Session<'_> {
                         break;
                     }
                 };
-                let t = match self.sampled_read(target, 2 * reps, &mut failures, "测量目标位置") {
+                let t = match self.sampled_read(target, 2 * reps, &mut failures, "target") {
                     Ok(Some(t)) => t,
                     Ok(None) => continue,
                     Err(e) => {
@@ -663,7 +667,7 @@ impl Session<'_> {
             self.period_ns = fit.period_ns;
             return Ok(Measurement { stats, period_ns: fit.period_ns });
         }
-        let error = "该位置读取不稳定，已跳过".to_string();
+        let error = SKIPPED.to_string();
         let mut ev = CalibDiagEvent::new(CalibDiagKind::MeasureFailed);
         ev.lba = Some(target);
         ev.attempt = Some(MEASURE_ATTEMPTS);
@@ -684,7 +688,7 @@ impl Session<'_> {
         self.last_probe_elapsed_ns.reserve(SETTLE_READS);
         let mut failures = ReadFailures::default();
         while ts.len() < SETTLE_READS {
-            if let Some(t) = self.sampled_read(lba, SETTLE_READS, &mut failures, "探测转速")? {
+            if let Some(t) = self.sampled_read(lba, SETTLE_READS, &mut failures, "spindle probe")? {
                 ts.push(t.t_end_ns);
                 self.last_probe_elapsed_ns.push(t.elapsed_ns);
                 failures.succeeded();
@@ -693,7 +697,7 @@ impl Session<'_> {
         let fit = estimate_period(&ts, self.shape.rpm.0, self.shape.rpm.1);
         if fit.coherence >= settle_coherence_floor() && host_tick_artifact(fit.period_ns) {
             return Err(format!(
-                "探测到的周期 {:.2} ms 接近主机 64 Hz 调度节拍，判定为计时伪影",
+                "a period of {:.2} ms is the host's 64 Hz tick",
                 fit.period_ns / 1e6
             ));
         }
@@ -707,13 +711,13 @@ impl Session<'_> {
         match self.probe_period(probe_lba) {
             Ok(fit) => {
                 let (profile, reason) = if fit.coherence < settle_coherence_floor() {
-                    (SpeedProfile::Uncertain, Some(format!("探测相干度 {:.3} 不足，无法判断转速模式", fit.coherence)))
+                    (SpeedProfile::Uncertain, Some(format!("coherence {:.3}", fit.coherence)))
                 } else {
                     let probe_radius = nominal_radius_mm(self.media, probe_lba);
                     let reference_radius = nominal_radius_mm(self.media, reference);
                     let profile = classify_speed_profile(fit.period_ns, reference_period_ns, probe_radius, reference_radius);
                     let reason = match profile {
-                        SpeedProfile::Uncertain => Some("探测周期比既不符合恒定角速度也不符合恒定线速度".to_string()),
+                        SpeedProfile::Uncertain => Some("neither CAV nor CLV".to_string()),
                         _ => None,
                     };
                     (profile, reason)
@@ -728,7 +732,7 @@ impl Session<'_> {
                 self.emit(ev);
                 Ok(profile)
             }
-            Err(e) if e == "已取消" => Err(e),
+            Err(e) if e == CANCELLED => Err(e),
             Err(e) => {
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::ClvProbe);
                 ev.lba = Some(probe_lba);
@@ -765,7 +769,7 @@ impl Session<'_> {
         ev.attempt = Some(attempt);
         ev.woke = Some(woke);
         self.emit(ev);
-        on_status("等待光驱转速稳定");
+        on_status(&say!("cal.spinUp"));
         self.settle(reference, None).map_err(SettleFailure::message)?;
         Ok(woke)
     }
@@ -855,7 +859,7 @@ impl Session<'_> {
                 }
                 if fast_incoherent_rounds >= EARLY_FUA_CACHE_ROUNDS {
                     let error = format!(
-                        "FUA 读取命令持续快于 {FAST_COMMAND_MS:.1} ms 且没有稳定周期，相位未从完成时间中测出；改用其他读取方式。"
+                        "FUA reads stay under {FAST_COMMAND_MS:.1} ms and show no period"
                     );
                     let mut failed = self.strategy_event(CalibDiagKind::SettleFailed);
                     failed.lba = Some(lba);
@@ -897,9 +901,9 @@ impl Session<'_> {
         ev.used_reads = Some(last_used_reads);
         ev.total_reads = Some(SETTLE_READS);
         self.emit(ev);
-        let error = format!(
-            "光驱转速无法稳定（{rounds_done} 轮，最后相干度 {last_coherence:.3}，周期 {:.2} ms），标定中止。可重试，或更换光驱。",
-            last_period_ns / 1e6
+        let error = because(
+            say!("cal.noTiming"),
+            format_args!("{rounds_done} rounds, coherence {last_coherence:.3}, period {:.2} ms", last_period_ns / 1e6),
         );
         if ever_accepted { Err(SettleFailure::Unstable(error)) } else { Err(SettleFailure::NoCoherence(error)) }
     }
@@ -940,7 +944,7 @@ impl Session<'_> {
                             if Instant::now() >= deadline { break 'samples; }
                             match self.drive.read_timed(far, false) {
                                 Ok(_) => {}
-                                Err(e) if e == "已取消" => return Err(e),
+                                Err(e) if e == CANCELLED => return Err(e),
                                 Err(_) => continue 'samples,
                             }
                         }
@@ -950,7 +954,7 @@ impl Session<'_> {
                 if Instant::now() >= deadline { break; }
                 match self.drive.read_timed(lba, fua) {
                     Ok(read) => samples.push(read.elapsed_ns),
-                    Err(e) if e == "已取消" => return Err(e),
+                    Err(e) if e == CANCELLED => return Err(e),
                     Err(_) => {}
                 }
             }
@@ -1062,13 +1066,13 @@ impl Session<'_> {
                     switched.lba = Some(lba);
                     switched.error = tried.last().cloned();
                     self.emit(switched);
-                    on_status(if patience_floor > 0 {
+                    on_status(&say!(if patience_floor > 0 {
                         "cal.speedFallback"
                     } else if attempt.eviction_reads > 1 {
                         "cal.cacheFallbackEscalate"
                     } else {
                         "cal.cacheFallback"
-                    });
+                    }));
                 }
                 done.push(index);
                 let settled = self.settle(lba, Some(attempt.patience.max(patience_floor)));
@@ -1087,7 +1091,7 @@ impl Session<'_> {
                     Err(SettleFailure::NoCoherence(_)) => tried.push(entry),
                     // The drive took the command in the trial, so losing it here says nothing
                     // about the disc: a disc that cannot be read fails the next attempt too.
-                    Err(SettleFailure::Probe(e)) if attempt.strategy == ReadStrategy::CacheDrop && e != "已取消" => tried.push(entry + " failed"),
+                    Err(SettleFailure::Probe(e)) if attempt.strategy == ReadStrategy::CacheDrop && e != CANCELLED => tried.push(entry + " failed"),
                     Err(SettleFailure::Probe(e)) => return Err(e),
                     Err(SettleFailure::Unstable(_)) => {
                         tried.push(entry + " unstable");
@@ -1117,7 +1121,7 @@ impl Session<'_> {
         ev.read_speed_set = self.read_speed_set;
         ev.error = Some(tried.join("; "));
         self.emit(ev);
-        Err(format!("无法从光盘读取完成时间中测得稳定的转动相位；计时对照：{timing_check}。请尝试其他光驱，或提交诊断报告。"))
+        Err(because(say!("cal.noTiming"), timing_check))
     }
 }
 
@@ -1211,14 +1215,14 @@ fn run_ladder_inner(
     start.range_pct = Some(cfg.range_pct);
     (on_diag)(&start);
     if total < shape.min_sectors {
-        return Err(format!("这张光盘只有 {total} 个扇区，无法标定，先刻入校准镜像"));
+        return Err(because(say!("cal.tooSmall"), format_args!("{total} sectors")));
     }
     let lo = align((total as f64 * cfg.range_pct.0) as u32);
     let hi = align((total as f64 * cfg.range_pct.1) as u32);
     let reference = align((total as f64 * 0.49) as u32);
     let n_ref = completion_bit(reference);
 
-    on_status("等待光驱转速稳定");
+    on_status(&say!("cal.spinUp"));
     // Auto speed changes ruin the timing, so a refused speed has to be visible.
     let mut speed_ev = CalibDiagEvent::new(CalibDiagKind::ReadSpeed);
     speed_ev.kbps = Some(shape.read_speed_kbps);
@@ -1228,7 +1232,7 @@ fn run_ladder_inner(
             true
         }
         Err(e) => {
-            on_status(&format!("读速没有设上，测量可能不稳定：{e}"));
+            on_status(&say!("cal.speedRefused"));
             speed_ev.ok = Some(false);
             speed_ev.error = Some(e);
             false
@@ -1265,8 +1269,8 @@ fn run_ladder_inner(
                     break;
                 }
 
-                Err(e) if e == "已取消" => return Err(e),
-                Err(e) => warmup_failures.failed("预热读取", &e)?,
+                Err(e) if e == CANCELLED => return Err(e),
+                Err(e) => warmup_failures.failed("warm-up", &e)?,
             }
         }
     }
@@ -1279,7 +1283,7 @@ fn run_ladder_inner(
     let mut clv_seen = false;
     if can_probe_clv && s.detect_speed_profile(reference, s.period_ns, inner_probe)? == SpeedProfile::ConstantLinear {
         clv_seen = true;
-        on_status("检测到恒定线速度，正在切换为恒定转速");
+        on_status(&say!("cal.toCav"));
         s.wake_cav(reference, 1, on_status)?;
     }
     let mut cav_period_ns = s.period_ns;
@@ -1311,20 +1315,15 @@ fn run_ladder_inner(
             let Some(l) = pick_next(&grid, &points, &rejected, model.as_ref(), reference, media) else { break };
             l
         };
-        if rejected.is_empty() {
-            on_status(&format!("第 {} / {} 阶", rows.len() + 1, cfg.max_targets));
+        let n = rows.len() + 1;
+        on_status(&if rejected.is_empty() {
+            say!("cal.rung", n = n, of = cfg.max_targets)
         } else {
-            on_status(&format!(
-                "第 {} / {} 阶（已跳过 {} / {} 处）",
-                rows.len() + 1,
-                cfg.max_targets,
-                rejected.len(),
-                cfg.max_targets,
-            ));
-        }
+            say!("cal.rungSkipped", n = n, of = cfg.max_targets, skipped = rejected.len())
+        });
         let m = match s.measure(reference, lba, cfg.reps) {
             Ok(m) => m,
-            Err(e) if e == "已取消" => return Err(e),
+            Err(e) if e == CANCELLED => return Err(e),
             Err(e) => {
                 if can_probe_clv && cav_wakeups < 2 {
                     let slipped = (s.period_ns / cav_period_ns - 1.0).abs() > 0.15
@@ -1332,7 +1331,7 @@ fn run_ladder_inner(
                     if slipped {
                         clv_seen = true;
                         cav_wakeups += 1;
-                        on_status("光驱已降速，正在重新切换为恒定转速");
+                        on_status(&say!("cal.toCav"));
                         let woke = s.wake_cav(reference, cav_wakeups + 1, on_status)?;
                         cav_period_ns = s.period_ns;
                         if woke {
@@ -1340,7 +1339,7 @@ fn run_ladder_inner(
                         }
                     }
                 }
-                on_status(&e);
+                on_status(&say!("cal.skipping"));
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::RungRejected);
                 ev.lba = Some(lba);
                 ev.rejected_count = Some(rejected.len() + 1);
@@ -1350,9 +1349,9 @@ fn run_ladder_inner(
                 failures_in_a_row += 1;
                 if failures_in_a_row >= GIVE_UP_AFTER_FAILURES {
                     let error = if clv_seen {
-                        "此光驱以恒定线速度读盘，且无法切换为恒定转速，不能用于标定。请更换光驱。".to_string()
+                        say!("cal.noCav")
                     } else {
-                        format!("连续 {GIVE_UP_AFTER_FAILURES} 处无法测量，光驱读取这张光盘不稳定，标定中止。可重试，或更换光驱。")
+                        because(say!("cal.unstable"), format_args!("{GIVE_UP_AFTER_FAILURES} spots in a row, {}", detail(&e)))
                     };
                     let mut ev = CalibDiagEvent::new(CalibDiagKind::GiveUp);
                     ev.lba = Some(lba);
@@ -1364,7 +1363,7 @@ fn run_ladder_inner(
                     return Err(error);
                 }
                 if rejected.len() > cfg.max_targets {
-                    let error = "跳过的阶梯过多，光驱读取这张光盘不稳定，标定中止".to_string();
+                    let error = because(say!("cal.unstable"), format_args!("{} spots skipped", rejected.len()));
                     let mut ev = CalibDiagEvent::new(CalibDiagKind::GiveUp);
                     ev.lba = Some(lba);
                     ev.failures_in_a_row = Some(failures_in_a_row);
@@ -1397,14 +1396,14 @@ fn run_ladder_inner(
         if residual.abs() > 45.0 && points.len() > 4 {
             points.pop();
             rejected.push(lba);
-            on_status("跳过一个不可靠的测量点");
+            on_status(&say!("cal.skipping"));
             let mut ev = CalibDiagEvent::new(CalibDiagKind::PointRejected);
             ev.lba = Some(lba);
             ev.residual_deg = Some(residual);
             ev.rejected_count = Some(rejected.len());
             s.emit(ev);
             if rejected.len() > cfg.max_targets {
-                let error = "跳过的阶梯过多，光驱读取这张光盘不稳定，标定中止".to_string();
+                let error = because(say!("cal.unstable"), format_args!("{} spots skipped", rejected.len()));
                 let mut ev = CalibDiagEvent::new(CalibDiagKind::GiveUp);
                 ev.lba = Some(lba);
                 ev.failures_in_a_row = Some(failures_in_a_row);
@@ -1438,9 +1437,9 @@ fn run_ladder_inner(
     }
 
     if points.len() < 12 {
-        return Err(format!("只测到 {} 阶，不足以拟合", points.len()));
+        return Err(because(say!("cal.unstable"), format_args!("{} spots measured", points.len())));
     }
-    on_status("拟合三次轨距");
+    on_status(&say!("cal.fitting"));
     let fin = finish_fit(&mut points, n_ref, (u, v), total, media)?;
     let (c, cubic) = (&fin.constant, &fin.cubic);
     let noise = fin.noise_deg;
@@ -1829,7 +1828,7 @@ mod tests {
         let mut d = SimDrive::new(reference_preset().spiral_params(), 1);
         let cfg = LadderConfig::default();
         let e = run_ladder(&mut d, &cfg, &AtomicBool::new(true), &mut |_| {}, &mut |_| {}).unwrap_err();
-        assert_eq!(e, "已取消");
+        assert_eq!(e, CANCELLED);
     }
 
     struct ClvUntilWakeDrive {
@@ -1934,10 +1933,10 @@ mod tests {
         d.wake_works = false;
         let mut skipped = 0;
         let e = run_ladder(&mut d, &LadderConfig::default(), &AtomicBool::new(false), &mut |_| {}, &mut |m| {
-            skipped += usize::from(m == "该位置读取不稳定，已跳过");
+            skipped += usize::from(m == say!("cal.skipping"));
         })
         .unwrap_err();
-        assert!(e.contains("恒定线速度"), "{e}");
+        assert!(e == say!("cal.noCav"), "{e}");
         assert_eq!(skipped, GIVE_UP_AFTER_FAILURES);
     }
 
@@ -2033,7 +2032,7 @@ mod tests {
             &mut |e| diag.push(e.clone()),
         )
         .unwrap_err();
-        assert!(err.contains("无法从光盘读取完成时间中测得稳定的转动相位"), "{err}");
+        assert!(err.starts_with(&say!("cal.noTiming")), "{err}");
         assert!(err.contains("fua="), "{err}");
         assert!(err.contains("afterFar="), "{err}");
         let failed = diag.iter().find(|e| e.kind == CalibDiagKind::SettleFailed).expect("settle failed event");
@@ -2080,7 +2079,7 @@ mod tests {
             &mut |_| {},
             &mut |event| diag.push(event.clone()),
         ).unwrap_err();
-        assert!(error.contains("无法从光盘读取完成时间中测得稳定的转动相位"));
+        assert!(error.starts_with(&say!("cal.noTiming")));
         assert!(diag.iter().any(|event| event.kind == CalibDiagKind::SettleRound
             && event.strategy == Some(ReadStrategy::EvictBeforeWait)
             && event.accepted == Some(false)));
@@ -2197,8 +2196,8 @@ mod tests {
         assert_eq!(summary.strategy, Some(ReadStrategy::EvictAfterWait));
         assert_eq!(summary.eviction_reads, Some(1));
         assert_eq!(summary.fallback_used, Some(true));
-        assert!(statuses.contains(&"cal.cacheFallback".to_string()));
-        assert!(!statuses.contains(&"cal.cacheFallbackEscalate".to_string()));
+        assert!(statuses.contains(&say!("cal.cacheFallback")));
+        assert!(!statuses.contains(&say!("cal.cacheFallbackEscalate")));
         let fua_round = diag.iter().find(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::Fua)).unwrap();
         let evicted_round = diag.iter().find(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait)).unwrap();
         assert!(fua_round.median_command_ms.unwrap() < 2.0, "{fua_round:?}");
@@ -2232,8 +2231,8 @@ mod tests {
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleFailed && e.eviction_reads == Some(1) && e.rounds == Some(0) && e.error.as_deref() == Some(CACHED_READS)));
         assert!(diag.iter().any(|e| e.kind == CalibDiagKind::SettleRound && e.strategy == Some(ReadStrategy::EvictAfterWait) && e.eviction_reads == Some(FAR_EVICT_READS) && e.accepted == Some(true)));
         assert_eq!(diag.iter().find(|e| e.kind == CalibDiagKind::StrategySummary).unwrap().eviction_reads, Some(FAR_EVICT_READS));
-        assert!(statuses.contains(&"cal.cacheFallback".to_string()));
-        assert!(statuses.contains(&"cal.cacheFallbackEscalate".to_string()));
+        assert!(statuses.contains(&say!("cal.cacheFallback")));
+        assert!(statuses.contains(&say!("cal.cacheFallbackEscalate")));
         let initial = 4 + EARLY_FUA_CACHE_ROUNDS * SETTLE_READS;
         let one_read_pass = SETTLE_READS * 2;
         let fallback_start = initial + one_read_pass;
@@ -2266,7 +2265,7 @@ mod tests {
             },
         ).unwrap_err();
         assert!(switched);
-        assert_eq!(error, "已取消");
+        assert_eq!(error, CANCELLED);
     }
 
     /// A drive that answers FUA reads from its cache, like the HP GUD0N in disc-probe's
@@ -2360,7 +2359,7 @@ mod tests {
             let cancel = AtomicBool::new(false);
             let mut drive = CancelOnDrop(CachingDrive::new(cache_drop), &cancel);
             let error = run_ladder(&mut drive, &LadderConfig::default(), &cancel, &mut |_| {}, &mut |_| {}).unwrap_err();
-            assert_eq!(error, "已取消");
+            assert_eq!(error, CANCELLED);
             assert_eq!(drive.0.drops, 1);
         }
     }
@@ -2435,7 +2434,7 @@ mod tests {
         fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> { self.inner.read_sector(lba, buf) }
         fn supports_fua(&self) -> bool { true }
         fn set_read_speed(&mut self, kbps: u16) -> Result<(), String> {
-            if self.refuse_slow && kbps == 3324 { return Err("光驱拒绝了命令".into()); }
+            if self.refuse_slow && kbps == 3324 { return Err("refused".into()); }
             self.speeds.push(kbps);
             Ok(())
         }
@@ -2523,7 +2522,7 @@ mod tests {
             let mut drive = SlowOnlyDrive::new(reference_preset().spiral_params(), full, 24.99e6);
             drive.refuse_slow = true;
             let (result, diag) = run_with_diag(&mut drive, &LadderConfig::default());
-            assert!(result.unwrap_err().contains("计时对照"));
+            assert!(result.unwrap_err().contains("fua="));
             assert_eq!(drive.speeds, [5540]);
             assert!(diag.iter().any(|e| e.kind == CalibDiagKind::ReadSpeed && e.kbps == Some(3324) && e.ok == Some(false)));
             let check = diag.iter().find(|e| e.kind == CalibDiagKind::TimingCheck).unwrap();
@@ -2536,9 +2535,9 @@ mod tests {
         let mut drive = SlowOnlyDrive::new(reference_preset().spiral_params(), AtFullSpeed::Noise, 24.99e6);
         let cancel = AtomicBool::new(false);
         let error = run_ladder(&mut drive, &LadderConfig::default(), &cancel, &mut |_| {}, &mut |status| {
-            if status == "cal.speedFallback" { cancel.store(true, Ordering::Relaxed); }
+            if status == say!("cal.speedFallback") { cancel.store(true, Ordering::Relaxed); }
         }).unwrap_err();
-        assert_eq!(error, "已取消");
+        assert_eq!(error, CANCELLED);
         assert_eq!(drive.speeds, [5540, 3324]);
     }
 
@@ -2564,7 +2563,7 @@ mod tests {
             self.calls += 1;
             if self.every > 0 && self.calls % self.every == 0 {
                 self.failed += 1;
-                return Err("临时读取错误".into());
+                return Err("a stray error".into());
             }
             self.inner.read_timed(lba, fua)
         }
@@ -2612,7 +2611,7 @@ mod tests {
         fn read_timed(&mut self, lba: u32, fua: bool) -> Result<crate::drive::TimedRead, String> {
             self.calls += 1;
             if self.calls > self.start_after && self.calls <= self.start_after + self.burst {
-                return Err("读取突发错误".into());
+                return Err("a burst of errors".into());
             }
             self.inner.read_timed(lba, fua)
         }
@@ -2652,7 +2651,7 @@ mod tests {
             &mut |e| diag.push(e.clone()),
         )
         .unwrap_err();
-        assert!(err.contains("读取失败") && err.contains("探测转速"), "{err}");
+        assert!(err.starts_with("a burst of errors\nspindle probe"), "{err}");
         let failed = diag.iter().find(|e| e.kind == CalibDiagKind::SettleFailed).expect("settle failed event");
         assert_eq!(failed.error.as_deref(), Some(err.as_str()));
     }
@@ -2692,7 +2691,7 @@ mod tests {
                 Err(e) => e,
             };
         }
-        assert!(err.contains("读取失败") && err.contains("测量参考位置"), "{err}");
+        assert!(err.starts_with("a burst of errors\nreference"), "{err}");
         let failed = diag.iter().find(|e| e.kind == CalibDiagKind::MeasureFailed).expect("measure failed event");
         assert_eq!(failed.error.as_deref(), Some(err.as_str()));
         assert_eq!(failed.ref_period_ms, Some(period_ns / 1e6));
@@ -2768,8 +2767,8 @@ mod tests {
             Ok(_) => panic!("mid-run settle should fail with the injected phase noise"),
             Err(error) => error,
         };
-        assert!(error.contains("光驱转速无法稳定"), "{error}");
-        assert!(!error.contains("无法从光盘读取完成时间中测得稳定的转动相位"));
+        assert!(error.starts_with(&say!("cal.noTiming")) && error.contains(" rounds, "), "{error}");
+        assert!(!error.contains("fua="));
         assert!(!diag.iter().any(|event| event.kind == CalibDiagKind::TimingCheck));
         assert_eq!(drive.calls, 16 * 2 + SETTLE_ROUNDS * SETTLE_READS);
     }
@@ -2828,11 +2827,11 @@ mod tests {
             &mut |e| diag.push(e.clone()),
         )
         .unwrap_err();
-        assert!(err.contains("无法测量") || err.contains("不稳定"), "{err}");
+        assert!(err.starts_with(&say!("cal.unstable")), "{err}");
         let retries: Vec<&CalibDiagEvent> = diag.iter().filter(|e| e.kind == CalibDiagKind::MeasureRetry).collect();
         assert!(!retries.is_empty());
         assert!(
-            retries.iter().any(|e| e.error.as_deref() == Some("目标相位散布过大")),
+            retries.iter().any(|e| e.error.as_deref() == Some(BlockIssue::PhaseScatter.reason())),
             "{:?}",
             retries.iter().map(|e| e.error.clone()).collect::<Vec<_>>()
         );

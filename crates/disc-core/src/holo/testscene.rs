@@ -9,6 +9,7 @@
 
 use super::design::{self, ViewSpec};
 use crate::preset::DiscGeometryPreset;
+use crate::words::{internal, unwritten};
 use image::{Rgba, RgbaImage};
 use std::path::Path;
 
@@ -147,14 +148,14 @@ pub fn write_head_motion_views(
     size: u32,
     outer_radius_mm: f64,
 ) -> Result<Vec<ViewSpec>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(unwritten(dir))?;
     let mut views = Vec::with_capacity(n);
     for (k, (mut view, img)) in generate_head_motion_views(n, distance_mm, tilt_deg, half_span_mm, light_mm, size, outer_radius_mm)
         .into_iter()
         .enumerate()
     {
         let path = dir.join(format!("view-{k}.png"));
-        img.save(&path).map_err(|e| format!("无法写入测试图 {}：{e}", path.display()))?;
+        img.save(&path).map_err(|e| internal(format_args!("{}: {e}", path.display())))?;
         view.image_path = path.to_string_lossy().into_owned();
         views.push(view);
     }

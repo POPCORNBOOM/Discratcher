@@ -3,6 +3,7 @@
 //! this version does not understand is written back as it was, and a file broken as a whole is
 //! put aside under another name once what could be read of it is saved again.
 
+use disc_core::words::{internal, unwritten};
 use serde::de::{DeserializeOwned, DeserializeSeed, SeqAccess, Visitor};
 use serde_json::Value;
 use std::io::Write;
@@ -35,7 +36,7 @@ impl<T: DeserializeOwned + serde::Serialize> List<T> {
         }
         if !whole {
             let aside = free_name(path);
-            std::fs::rename(path, &aside).map_err(|e| e.to_string())?;
+            std::fs::rename(path, &aside).map_err(unwritten(path))?;
             list.write(path)?;
             list.aside = Some(aside);
         }
@@ -43,9 +44,9 @@ impl<T: DeserializeOwned + serde::Serialize> List<T> {
     }
 
     pub fn write(&self, path: &Path) -> Result<(), String> {
-        let mut all = self.items.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let mut all = self.items.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(internal)?;
         all.extend(self.foreign.iter().cloned());
-        write_atomic(path, &serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?)
+        write_atomic(path, &serde_json::to_vec_pretty(&all).map_err(internal)?)
     }
 }
 
@@ -53,10 +54,10 @@ impl<T: DeserializeOwned + serde::Serialize> List<T> {
 /// not cost hours of measuring.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(|e| e.to_string())?;
+    let mut f = std::fs::File::create(&tmp).map_err(unwritten(path))?;
+    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(unwritten(path))?;
     drop(f);
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, path).map_err(unwritten(path))
 }
 
 fn free_name(path: &Path) -> PathBuf {

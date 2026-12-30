@@ -13,6 +13,7 @@
 
 use crate::preset::DiscGeometryPreset;
 use crate::spiral::Spiral;
+use crate::say;
 
 /// The narrowest kernel: wide enough to average a few rungs (about 0.6 mm apart at the
 /// default 56), narrow enough to follow a ripple 7 mm long. Fitting one calibration and testing on another, 0.8 mm left
@@ -119,7 +120,7 @@ pub fn check(knots: &[[f64; 2]]) -> Result<(), String> {
     let sane = knots.len() <= MAX_KNOTS
         && knots.iter().all(|k| k[0].is_finite() && k[0] > 0.0 && k[1].is_finite() && k[1].abs() <= MAX_DEG)
         && knots.windows(2).all(|w| w[1][0] > w[0][0]);
-    if sane { Ok(()) } else { Err("角度修正数据无效".into()) }
+    if sane { Ok(()) } else { Err(say!("import.badCorrection")) }
 }
 
 /// The correction at radius `r`, degrees: linear between knots, the end values beyond them.

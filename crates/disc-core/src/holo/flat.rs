@@ -9,6 +9,7 @@ use super::model3d::{Crop, CropMode, CropSide, Item, MaskChannel, Position, Scen
 use super::turntable::turn;
 use crate::artwork::{Composition, Layer, Picture as ArtworkPicture};
 use crate::preset::DiscGeometryPreset;
+use crate::words::internal;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -188,7 +189,7 @@ fn mask_picture(path: &str, max_edge: Option<u32>) -> Result<Arc<ArtworkPicture>
     const KEEP: usize = 64;
     static CACHE: Mutex<Vec<(String, Arc<ArtworkPicture>)>> = Mutex::new(Vec::new());
     let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    let key = serde_json::to_string(&(path, &modified, max_edge)).map_err(|e| e.to_string())?;
+    let key = serde_json::to_string(&(path, &modified, max_edge)).map_err(internal)?;
     if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key) {
         return Ok(c.1.clone());
     }
@@ -293,7 +294,7 @@ impl Flat {
             .pictures
             .iter()
             .map(|(id, _)| {
-                let image = scene.pictures().find(|i| &i.id == id).ok_or("图片已不在设计里")?;
+                let image = scene.pictures().find(|i| &i.id == id).ok_or_else(|| internal(format_args!("no picture {id}")))?;
                 composition(std::slice::from_ref(&image.layer), max_edge)
             })
             .collect::<Result<_, String>>()?;
@@ -332,7 +333,7 @@ fn composition(layers: &[Layer], max_edge: Option<u32>) -> Result<Arc<Compositio
     const KEEP: usize = 64;
     static CACHE: Mutex<Vec<(String, Arc<Composition>)>> = Mutex::new(Vec::new());
     let modified: Vec<_> = layers.iter().map(|l| std::fs::metadata(&l.path).and_then(|m| m.modified()).ok()).collect();
-    let key = serde_json::to_string(&(layers, &modified, max_edge)).map_err(|e| e.to_string())?;
+    let key = serde_json::to_string(&(layers, &modified, max_edge)).map_err(internal)?;
     if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.0 == key) {
         return Ok(c.1.clone());
     }

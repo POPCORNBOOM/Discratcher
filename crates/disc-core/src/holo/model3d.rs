@@ -23,6 +23,8 @@ use super::testscene::{
     DEFAULT_TILT_DEG, DEFAULT_VIEWS,
 };
 use crate::preset::DiscGeometryPreset;
+use crate::say;
+use crate::words::{because, internal, name_of, unread, unwritten};
 use base64::Engine as _;
 use image::{imageops::FilterType, DynamicImage, ImageFormat, Rgba, RgbaImage};
 use rayon::prelude::*;
@@ -302,11 +304,11 @@ pub fn prepare_mesh(
     distance_mm: f64,
     tilt_deg: f64,
 ) -> Result<Mesh, String> {
-    let (lo, hi) = mesh.bounds().ok_or_else(|| "模型不包含有效三角形".to_string())?;
+    let (lo, hi) = mesh.bounds().ok_or_else(|| internal("a mesh without triangles"))?;
     let center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
     let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
     if extent <= 1e-12 || !extent.is_finite() {
-        return Err("模型尺寸为零，无法归一化".into());
+        return Err(internal("a mesh of no size"));
     }
     let scale = params.scale_mm.clamp(2.0, 120.0);
     let depth = params.depth_mm.clamp(-80.0, 80.0);
@@ -960,11 +962,11 @@ pub fn radial_mask(x_mm: f64, y_mm: f64, inner_radius_mm: f64, outer_radius_mm: 
 
 /// Normalize `mesh` so its bounding-box centre sits at `(0, 0, 0)` and its longest edge is `1.0`.
 pub fn normalize_mesh(mesh: &Mesh) -> Result<Mesh, String> {
-    let (lo, hi) = mesh.bounds().ok_or_else(|| "模型不包含有效三角形".to_string())?;
+    let (lo, hi) = mesh.bounds().ok_or_else(|| internal("a mesh without triangles"))?;
     let center = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
     let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
     if extent <= 1e-12 || !extent.is_finite() {
-        return Err("模型尺寸为零，无法归一化".into());
+        return Err(internal("a mesh of no size"));
     }
     let inv = 1.0 / extent;
     let tris = mesh
@@ -997,13 +999,9 @@ pub fn load_mesh_or_builtin(path: &str) -> Result<Arc<Mesh>, String> {
         return load_obj_str(BUILTIN_STAR_OBJ).map(Arc::new);
     }
     let p = Path::new(path);
-    let meta = std::fs::metadata(p).map_err(|e| format!("无法读取模型 {path}：{e}"))?;
+    let meta = std::fs::metadata(p).map_err(unread(p))?;
     if meta.len() > MAX_MODEL_FILE_BYTES {
-        return Err(format!(
-            "模型文件过大（{:.0} MB，上限 {} MB）",
-            meta.len() as f64 / (1024.0 * 1024.0),
-            MAX_MODEL_FILE_BYTES / (1024 * 1024)
-        ));
+        return Err(say!("model.tooBig", name = name_of(p), size = meta.len() >> 20, max = MAX_MODEL_FILE_BYTES >> 20));
     }
     let key: Key = (path.to_string(), meta.len(), meta.modified().ok());
     if let Some((_, m)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
@@ -1583,7 +1581,7 @@ pub fn write_scene_views(
     opts: &SceneViewOptions,
 ) -> Result<ModelViewsOutput, String> {
     if scene.version != SCENE_VERSION {
-        return Err(format!("不支持的场景版本：{}", scene.version));
+        return Err(internal(format_args!("scene version {}", scene.version)));
     }
     let mut cache: std::collections::HashMap<String, Arc<Mesh>> = std::collections::HashMap::new();
     let mut placed: Vec<Mesh> = Vec::new();
@@ -1606,7 +1604,7 @@ pub fn write_scene_views(
     }
 
     if placed.is_empty() {
-        return Err("场景中没有可见模型".into());
+        return Err(say!("holo.previewEmpty"));
     }
 
     let views_spec = scene_head_motion_views(opts);
@@ -1623,12 +1621,12 @@ pub fn write_scene_views(
         .map(|(img, v)| (v, img))
         .collect();
 
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(unwritten(dir))?;
     let mut views = Vec::with_capacity(rendered.len());
     let mut thumbnails = Vec::with_capacity(rendered.len());
     for (k, (mut view, img)) in rendered.into_iter().enumerate() {
         let path = dir.join(format!("view-{k}.png"));
-        img.save(&path).map_err(|e| format!("无法写入场景视角图 {}：{e}", path.display()))?;
+        img.save(&path).map_err(|e| internal(format_args!("{}: {e}", path.display())))?;
         thumbnails.push(thumbnail_data_url(&img, THUMBNAIL_SIZE)?);
         view.image_path = path.to_string_lossy().into_owned();
         views.push(view);
@@ -1641,7 +1639,7 @@ fn thumbnail_data_url(img: &RgbaImage, thumb_size: u32) -> Result<String, String
     let mut buf = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(small)
         .write_to(&mut buf, ImageFormat::Png)
-        .map_err(|e| crate::internal(format_args!("无法编码缩略图：{e}")))?;
+        .map_err(internal)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
     Ok(format!("data:image/png;base64,{b64}"))
 }
@@ -1692,12 +1690,12 @@ pub fn write_model_views(
         DEFAULT_TEST3D_LAMP_MM,
         DEFAULT_TARGET_SIZE,
     )?;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir).map_err(unwritten(dir))?;
     let mut views = Vec::with_capacity(rendered.len());
     let mut thumbnails = Vec::with_capacity(rendered.len());
     for (k, (mut view, img)) in rendered.into_iter().enumerate() {
         let path = dir.join(format!("view-{k}.png"));
-        img.save(&path).map_err(|e| format!("无法写入模型视角图 {}：{e}", path.display()))?;
+        img.save(&path).map_err(|e| internal(format_args!("{}: {e}", path.display())))?;
         thumbnails.push(thumbnail_data_url(&img, THUMBNAIL_SIZE)?);
         view.image_path = path.to_string_lossy().into_owned();
         views.push(view);
@@ -1709,40 +1707,29 @@ pub fn write_model_views(
 // Pure-Rust OBJ & glTF / GLB loaders
 // ---------------------------------------------------------------------------
 
-/// Load an OBJ, glTF, or GLB mesh from disk.
+/// Load an OBJ, glTF, or GLB mesh from disk: by its name's ending, or by its content when that
+/// says nothing.
 pub fn load_mesh(path: &Path) -> Result<Mesh, String> {
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    match ext.as_str() {
-        "obj" => load_obj(path),
-        "glb" => {
-            let bytes = std::fs::read(path).map_err(|e| format!("无法读取模型 {}：{e}", path.display()))?;
-            load_glb_bytes(&bytes)
-        }
-        "gltf" => load_gltf(path),
-        _ => {
-            let bytes = std::fs::read(path).map_err(|e| format!("无法读取模型 {}：{e}", path.display()))?;
-            if bytes.starts_with(b"glTF") {
-                load_glb_bytes(&bytes)
-            } else {
-                let text = String::from_utf8(bytes).map_err(|_| "不支持的 3D 模型格式，请使用 OBJ、glTF 或 GLB".to_string())?;
-                if text.trim_start().starts_with('{') {
-                    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("glTF JSON 解析失败：{e}"))?;
-                    load_gltf_json(&json, path.parent(), None)
-                } else {
-                    load_obj_with_dir(&text, path.parent())
-                }
-            }
-        }
-    }
+    let bytes = std::fs::read(path).map_err(unread(path))?;
+    let ext = path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+    parse_mesh(&ext, bytes, path.parent()).and_then(|mesh| match mesh.bounds() {
+        Some((lo, hi)) if (0..3).any(|i| hi[i] - lo[i] > 1e-12) && (0..3).all(|i| (hi[i] - lo[i]).is_finite()) => Ok(mesh),
+        _ => Err("no size".into()),
+    })
+    // A file beside it that is missing says so itself; anything else is this file's.
+    .map_err(|e| if e.contains('\n') { e } else { because(say!("model.broken", name = name_of(path)), e) })
 }
 
-pub fn load_obj(path: &Path) -> Result<Mesh, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("无法读取 OBJ 文件 {}：{e}", path.display()))?;
-    load_obj_with_dir(&text, path.parent())
+fn parse_mesh(ext: &str, bytes: Vec<u8>, dir: Option<&Path>) -> Result<Mesh, String> {
+    if ext == "glb" || (!matches!(ext, "obj" | "gltf") && bytes.starts_with(b"glTF")) {
+        return load_glb_bytes(&bytes);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "not text".to_string())?;
+    if ext == "gltf" || (ext != "obj" && text.trim_start().starts_with('{')) {
+        let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("JSON: {e}"))?;
+        return load_gltf_json(&json, dir, None);
+    }
+    load_obj_with_dir(&text, dir)
 }
 
 fn resolve_obj_index(idx: isize, len: usize) -> Option<usize> {
@@ -1988,7 +1975,7 @@ fn load_obj_with_dir(src: &str, dir: Option<&Path>) -> Result<Mesh, String> {
     }
 
     if tris.is_empty() {
-        return Err("OBJ 文件中没有找到有效三角形面".into());
+        return Err("no triangles".into());
     }
     Ok(Mesh { tris, materials })
 }
@@ -2108,19 +2095,13 @@ fn node_local_matrix(node: &serde_json::Value) -> M4 {
     ]
 }
 
-pub fn load_gltf(path: &Path) -> Result<Mesh, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("无法读取 glTF 文件 {}：{e}", path.display()))?;
-    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("glTF JSON 解析失败：{e}"))?;
-    load_gltf_json(&json, path.parent(), None)
-}
-
 pub fn load_glb_bytes(bytes: &[u8]) -> Result<Mesh, String> {
     if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
-        return Err("不是有效的 GLB 文件（缺少 glTF 文件头）".into());
+        return Err("no GLB header".into());
     }
     let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
     if version != 2 {
-        return Err(format!("不支持的 GLB 版本：{version}（仅支持 glTF 2.0）"));
+        return Err(format!("GLB version {version}"));
     }
     let total_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
     let end = total_len.min(bytes.len());
@@ -2132,7 +2113,7 @@ pub fn load_glb_bytes(bytes: &[u8]) -> Result<Mesh, String> {
         let chunk_type = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
         off += 8;
         if off + chunk_len > end {
-            return Err("GLB 数据块超出文件长度".into());
+            return Err("a GLB chunk past the end".into());
         }
         let data = &bytes[off..off + chunk_len];
         match chunk_type {
@@ -2142,8 +2123,8 @@ pub fn load_glb_bytes(bytes: &[u8]) -> Result<Mesh, String> {
         }
         off += chunk_len;
     }
-    let json_raw = json_bytes.ok_or_else(|| "GLB 文件缺少 JSON 块".to_string())?;
-    let json: serde_json::Value = serde_json::from_slice(json_raw).map_err(|e| format!("GLB JSON 解析失败：{e}"))?;
+    let json_raw = json_bytes.ok_or_else(|| "no JSON chunk".to_string())?;
+    let json: serde_json::Value = serde_json::from_slice(json_raw).map_err(|e| format!("JSON: {e}"))?;
     load_gltf_json(&json, None, bin_bytes)
 }
 
@@ -2247,19 +2228,19 @@ fn load_gltf_json(
                 if let Some(comma) = uri.strip_prefix("data:").and_then(|rest| rest.find(',').map(|i| &rest[i + 1..])) {
                     let decoded = base64::engine::general_purpose::STANDARD
                         .decode(comma.trim())
-                        .map_err(|e| format!("glTF 内嵌 buffer[{bi}] base64 解码失败：{e}"))?;
+                        .map_err(|e| format!("buffer {bi}: {e}"))?;
                     buffers.push(decoded);
                 } else {
-                    let dir = base_dir.ok_or_else(|| format!("glTF 外部 buffer `{uri}` 缺少基准目录"))?;
+                    let dir = base_dir.ok_or_else(|| format!("buffer {uri} outside a GLB"))?;
                     let buf_path = dir.join(uri);
-                    let data = std::fs::read(&buf_path).map_err(|e| format!("无法读取 glTF buffer {}：{e}", buf_path.display()))?;
+                    let data = std::fs::read(&buf_path).map_err(unread(&buf_path))?;
                     buffers.push(data);
                 }
             } else if bi == 0 {
-                let bin = bin_chunk.ok_or_else(|| "glTF buffer[0] 缺少 URI 且没有 GLB BIN 数据块".to_string())?;
+                let bin = bin_chunk.ok_or_else(|| "buffer 0 has no data".to_string())?;
                 buffers.push(bin.to_vec());
             } else {
-                return Err(format!("glTF buffer[{bi}] 缺少 URI"));
+                return Err(format!("buffer {bi} has no data"));
             }
         }
     }
@@ -2270,19 +2251,19 @@ fn load_gltf_json(
     let nodes = json.get("nodes").and_then(|v| v.as_array()).map(|v| v.as_slice()).unwrap_or(&[]);
 
     let read_accessor_slice = |acc_idx: usize| -> Result<(&[u8], usize, usize, u64), String> {
-        let acc = accessors.get(acc_idx).ok_or_else(|| format!("glTF accessor[{acc_idx}] 不存在"))?;
+        let acc = accessors.get(acc_idx).ok_or_else(|| format!("no accessor {acc_idx}"))?;
         let bv_idx = acc
             .get("bufferView")
             .and_then(|v| v.as_u64())
-            .ok_or_else(|| format!("glTF accessor[{acc_idx}] 缺少 bufferView"))? as usize;
-        let bv = buffer_views.get(bv_idx).ok_or_else(|| format!("glTF bufferView[{bv_idx}] 不存在"))?;
+            .ok_or_else(|| format!("accessor {acc_idx} has no bufferView"))? as usize;
+        let bv = buffer_views.get(bv_idx).ok_or_else(|| format!("no bufferView {bv_idx}"))?;
         let buf_idx = bv.get("buffer").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let buf = buffers.get(buf_idx).ok_or_else(|| format!("glTF buffer[{buf_idx}] 不存在"))?;
+        let buf = buffers.get(buf_idx).ok_or_else(|| format!("no buffer {buf_idx}"))?;
         let bv_off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let acc_off = acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let start = bv_off + acc_off;
         if start > buf.len() {
-            return Err(format!("glTF accessor[{acc_idx}] 偏移越界"));
+            return Err(format!("accessor {acc_idx} starts past the end"));
         }
         let count = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
         let stride = bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -2293,14 +2274,14 @@ fn load_gltf_json(
     let read_vec3 = |acc_idx: usize| -> Result<Vec<V3>, String> {
         let (data, count, stride, comp) = read_accessor_slice(acc_idx)?;
         if comp != 5126 {
-            return Err(format!("glTF VEC3 accessor[{acc_idx}] 仅支持 FLOAT (5126)，实际为 {comp}"));
+            return Err(format!("accessor {acc_idx} holds type {comp}, not floats"));
         }
         let step = if stride == 0 { 12 } else { stride };
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let o = i * step;
             if o + 12 > data.len() {
-                return Err(format!("glTF accessor[{acc_idx}] 数据截断"));
+                return Err(format!("accessor {acc_idx} is cut short"));
             }
             let x = f32::from_le_bytes(data[o..o + 4].try_into().unwrap()) as f64;
             let y = f32::from_le_bytes(data[o + 4..o + 8].try_into().unwrap()) as f64;
@@ -2316,14 +2297,14 @@ fn load_gltf_json(
             5121 => 1usize, // UNSIGNED_BYTE
             5123 => 2usize, // UNSIGNED_SHORT
             5125 => 4usize, // UNSIGNED_INT
-            _ => return Err(format!("不支持的 glTF 索引类型：{comp}")),
+            _ => return Err(format!("indices of type {comp}")),
         };
         let step = if stride == 0 { elem } else { stride };
         let mut out = Vec::with_capacity(count);
         for i in 0..count {
             let o = i * step;
             if o + elem > data.len() {
-                return Err(format!("glTF 索引 accessor[{acc_idx}] 数据截断"));
+                return Err(format!("accessor {acc_idx} is cut short"));
             }
             let val = match comp {
                 5121 => data[o] as usize,
@@ -2525,7 +2506,7 @@ fn load_gltf_json(
     }
 
     if tris.is_empty() {
-        return Err("glTF/GLB 文件中没有找到有效三角形网格".into());
+        return Err("no triangles".into());
     }
     Ok(Mesh { tris, materials: textures.mesh_materials() })
 }
@@ -2765,7 +2746,7 @@ mod tests {
             "mtllib mat.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl red\nf 1/1 2/2 3/3 4/4\n",
         )
         .unwrap();
-        let m = load_obj(&obj_path).unwrap();
+        let m = load_mesh(&obj_path).unwrap();
         assert_eq!(m.materials.len(), 1);
         assert!(m.materials[0].texture.is_some());
         assert_eq!(m.tris.len(), 2);

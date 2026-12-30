@@ -37,14 +37,15 @@ import { call, CANCELLED, isMock, mockDev, on } from '../api'
 import { calibrationSeconds, CalibrationPlan, CD_MEASURE_FACTOR, isCd, REFERENCE_SHARE } from '../etaModel'
 import { driveScope, learnedSeconds } from '../timings'
 import { captureDrive, recordDiag, recordFailure } from '../diag'
-import { driveModelOf } from '../disc'
+import { driveModelOf, driveTrouble } from '../disc'
 import { t } from '../i18n'
 import DrivePicker from '../components/DrivePicker.vue'
 import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
 import UiSegmented from '../components/UiSegmented.vue'
 import UiSlider from '../components/UiSlider.vue'
-import { notifyError } from '../notices'
+import { notifyError, notifyWarning } from '../notices'
+import { worded } from '../messages'
 import { useProcess, type ProcessStep, type StepContext } from '../stores/process'
 import { useStudio } from '../stores/studio'
 import type { CalibRungEvent, CalibrationRecord, CalibrationResult, CalibrationRungRecord, DiscCheck, DiscGeometryPreset, DiscKind, OpticalDriveInfo } from '../types'
@@ -80,7 +81,7 @@ async function record(entry: Omit<CalibrationRecord, 'id' | 'durationSeconds' | 
     await call('add_calibration_record', { record: full })
   } catch (e) {
     // The log only feeds the time estimate; the calibration itself is saved either way.
-    console.warn(t('cal.logFail', { e: String(e) }))
+    console.warn('the run was not logged', e)
     recordFailure('calibrate', e, { phase: 'record', rungs: rungs.value, reads: reads.value, rangePct: range.value })
   }
 }
@@ -144,9 +145,9 @@ const ready = computed(() => ['burn', 'erase', 'measure'].includes(action.value)
 function say(a: Action, d: OpticalDriveInfo | null): string {
   const type = d?.mediaType ?? ''
   switch (a) {
-    case 'none': return t(!d ? (s.driveStuck ? 'drive.stuck' : s.driveBusy ? 'drive.busy' : 'drive.none') : 'cal.hintNoDisc')
-    case 'probing': return t('drive.probing')
-    case 'unsupported': return t('drive.unsupported', { type })
+    case 'none':
+    case 'probing':
+    case 'unsupported': return driveTrouble({ drive: d, driveStuck: s.driveStuck, driveBusy: s.driveBusy })
     case 'checking': return t('cal.checking')
     case 'burn': return t('cal.willBurn', { type, n: Math.ceil(burnJobSeconds(false) / 60) })
     case 'erase': return t('cal.willErase', { type, n: Math.ceil(burnJobSeconds(true) / 60) })
@@ -258,7 +259,7 @@ async function begin() {
   try {
     await decide()
   } catch (e) {
-    if (e !== CANCELLED) notifyError(String(e))
+    if (e !== CANCELLED) notifyError(e)
   } finally {
     deciding.value = false
   }
@@ -271,7 +272,7 @@ async function decide() {
   else if (a === 'measure') measureCalibration()
   else {
     recordDiag('calibrate', 'refused', { action: a, found: k ?? 'none', drive: captureDrive(d) })
-    notifyError(say(a, d))
+    notifyWarning(say(a, d))
   }
 }
 
@@ -302,13 +303,13 @@ async function measure(step: StepContext) {
     r = await call<CalibrationResult>('start_calibration', { driveKey: s.driveKey, maxTargets: rungs.value, reps: reads.value, rangePct: range.value })
   } catch (e) {
     const cancelled = e === CANCELLED
-    await record({ ...about, status: cancelled ? 'cancelled' : 'failed', message: cancelled ? '' : String(e), rmsDeg: null, preset: null }, began)
+    await record({ ...about, status: cancelled ? 'cancelled' : 'failed', message: cancelled ? '' : worded(e), rmsDeg: null, preset: null }, began)
     if (cancelled) recordDiag('calibrate', 'cancelled', { ...config, durationSeconds: elapsed() })
     else recordFailure('calibrate', e, { ...config, durationSeconds: elapsed() })
     throw e
   }
   if (r.suspect) {
-    await record({ ...about, status: 'suspect', message: t('cal.suspectMsg'), rmsDeg: r.cubicRmsDeg, preset: null }, began)
+    await record({ ...about, status: 'suspect', message: t('cal.suspectErr'), rmsDeg: r.cubicRmsDeg, preset: null }, began)
     recordFailure('calibrate', t('cal.suspectErr'), {
       ...config,
       reason: 'suspect',
@@ -375,6 +376,7 @@ s.calibration = {
   burn: burnCalibration,
   measure: measureCalibration,
   setLevel: (l) => (level.value = l),
+  found: () => found.value,
 }
 
 onMounted(() => {
@@ -384,12 +386,7 @@ onMounted(() => {
     rungClock = clock
     if (plan) ctx?.report(plan.rungDone(e.lba, referenceLba))
   })
-  on<string>('calib://status', (m) => {
-    if (m === 'cal.cacheFallback') ctx?.report(null, () => t('cal.cacheFallback'))
-    else if (m === 'cal.cacheFallbackEscalate') ctx?.report(null, () => t('cal.cacheFallbackEscalate'))
-    else if (m === 'cal.speedFallback') ctx?.report(null, () => t('cal.speedFallback'))
-    else ctx?.report(null, m)
-  })
+  on<string>('calib://status', (m) => ctx?.report(null, m))
   on<number>('calib://check', (percent) => checkCtx?.report(percent))
   on<Record<string, unknown>>('calib://diag', (payload) => {
     recordDiag('calibrate', 'diag', payload && typeof payload === 'object' ? payload : { reason: String(payload ?? '') })

@@ -81,10 +81,12 @@ export const locales = computed(() => [
   ...Object.entries(userDictionaries.value).map(([code, d]) => ({ code, name: d._name ?? code.replace(/\.json$/, '') })),
 ])
 
+/** Every string in the language in use, for what is said outside the page (`words` in disc-core). */
+export const words = computed(() => ({ ...builtins[SOURCE], ...(builtins[locale.value] ?? userDictionaries.value[locale.value]) }))
+
 /** Looks a string up by key; `{name}` in the text is filled from `params`. */
 export function t(key: string, params?: Record<string, string | number>): string {
-  const code = locale.value
-  const text = (builtins[code] ?? userDictionaries.value[code])?.[key] ?? builtins[SOURCE]?.[key] ?? key
+  const text = words.value[key] ?? key
   return params ? text.replace(/\{(\w+)\}/g, (whole, name) => (name in params ? String(params[name]) : whole)) : text
 }
 

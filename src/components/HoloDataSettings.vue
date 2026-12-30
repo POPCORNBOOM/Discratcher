@@ -23,7 +23,7 @@
     </div>
     <div v-if="ring.dataError.value" class="notice error">
       <UiIcon :path="mdiAlertOutline" />
-      <div class="grow">{{ ring.dataError.value }}</div>
+      <UiMessage class="grow" :text="ring.dataError.value" />
     </div>
     <UiSwitch :model-value="scene.data?.roomBytes == null" @update:model-value="ring.setDataAuto">{{ t('holo.dataAuto') }}</UiSwitch>
     <UiSlider v-if="summary && scene.data?.roomBytes != null" :model-value="Math.min(Math.max(scene.data.roomBytes, summary.bytes), summary.maxBytes)" :label="t('holo.dataRoom')" :min="summary.bytes" :max="summary.maxBytes" :step="2 ** 20" :format="bytesText" @pointerdown="$emit('edit')" @update:model-value="ring.setDataRoom" />
@@ -44,6 +44,7 @@ import { t } from '../i18n'
 import { fileName } from '../layers'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
+import UiMessage from './UiMessage.vue'
 import UiSection from './UiSection.vue'
 import UiSlider from './UiSlider.vue'
 import UiSwitch from './UiSwitch.vue'

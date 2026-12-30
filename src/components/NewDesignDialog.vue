@@ -118,7 +118,7 @@
           <p class="small muted">{{ t('wizard.downloadHint') }}</p>
           <div v-if="error" class="notice error">
             <UiIcon :path="mdiAlertCircleOutline" />
-            <div>{{ error }}</div>
+            <UiMessage :text="error" />
           </div>
         </div>
         <div v-else class="form">
@@ -142,7 +142,7 @@
           </UiAdvanced>
           <div v-if="error" class="notice error">
             <UiIcon :path="mdiAlertCircleOutline" />
-            <div>{{ error }}</div>
+            <UiMessage :text="error" />
           </div>
         </div>
       </div>
@@ -174,12 +174,14 @@ import { communityThumb, fetchCommunity, profileOf, TEMPLATES_REPOSITORY_URL, ty
 import { designNameError, joinFolderPath, type DesignFolderState } from '../holo/designFolder'
 import type { LocalTemplate } from '../holo/templates'
 import { t } from '../i18n'
+import { worded } from '../messages'
 import { useStudio } from '../stores/studio'
 import DiscMark from './DiscMark.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
+import UiMessage from './UiMessage.vue'
 import UiLoading, { type Loading } from './UiLoading.vue'
 
 /** Where a new design starts from. A template keeps its own lamp; a blank design starts under the default one. */
@@ -326,7 +328,7 @@ async function removeTemplate() {
   try {
     await call('design_template_delete', { name: n })
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
   }
   await loadLocal()
 }
@@ -377,7 +379,7 @@ async function create() {
   try {
     const state = await call<DesignFolderState>('design_folder_state', { dir: target.dir })
     if (state !== 'missing' && state !== 'empty') {
-      error.value = t('wizard.folderTaken')
+      error.value = t('holo.folderOccupied')
       return
     }
     const start: DesignStart = c.local
@@ -387,7 +389,7 @@ async function create() {
         : { kind: 'blank' }
     await props.create(start, target)
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
   } finally {
     busy.value = false
   }
@@ -403,7 +405,7 @@ async function download(template: CommunityTemplate) {
     await loadLocal()
     picked.value = `local:${name}`
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
   } finally {
     busy.value = false
   }

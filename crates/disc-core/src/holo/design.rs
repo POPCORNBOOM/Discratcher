@@ -32,6 +32,8 @@ use crate::ecma130;
 use crate::ecma267::*;
 use crate::media::Media;
 use crate::preset::DiscGeometryPreset;
+use crate::say;
+use crate::words::{internal, unwritten};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -857,7 +859,7 @@ impl ViewGeom {
 
 pub fn solve(input: &DesignInput, resp: &Responses, preset: &DiscGeometryPreset) -> Result<Solved, String> {
     if input.views.is_empty() {
-        return Err("至少需要一张图".into());
+        return Err(internal("no views"));
     }
     let n = input.grid.clamp(16, 1024);
     let targets: Vec<Target> = input.views.iter().map(|v| load_target(&v.image_path, n, input.exposure)).collect::<Result<_, _>>()?;
@@ -1012,7 +1014,7 @@ pub fn background_entry(cb: &Codebook) -> Option<usize> {
 /// is dark for every lamp and eye whose `|g_t|` stays below 0.5, all round the disc.
 pub fn uniform_background(solved: &mut Solved, input: &DesignInput, cb: &Codebook) -> Result<(), String> {
     let Some(bg) = background_entry(cb) else {
-        return Err(crate::internal("码本里没有背景序列"));
+        return Err(internal("no background in the codebook"));
     };
     let (n, k) = (solved.grid, solved.options);
     let targets: Vec<Target> = input.views.iter().map(|v| load_target(&v.image_path, n, 1.0)).collect::<Result<_, _>>()?;
@@ -1273,24 +1275,24 @@ pub fn build_iso(
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<DesignSummary, String> {
     if preset.media != cb.media {
-        return Err(crate::internal("码本与光盘类型不匹配"));
+        return Err(internal("the codebook is for the other kind of disc"));
     }
     let total = image_sectors;
     if total == 0 || preset.media.align(total) != total {
-        return Err(format!("总扇区数必须是 {} 的倍数", preset.media.block()));
+        return Err(internal(format_args!("{total} sectors, not a multiple of {}", preset.media.block())));
     }
     let plain = cb.entries.len();
     let k = solved.options;
     if k != plain + 1 {
-        return Err(crate::internal(format_args!("码本条目数 {plain}，求解选项数 {k}")));
+        return Err(internal(format_args!("{plain} codebook entries, {k} options")));
     }
     if solved.weights.len() != solved.grid * solved.grid * k {
-        return Err(crate::internal("求解权重尺寸不匹配"));
+        return Err(internal("the solve is of another size"));
     }
     let spiral = preset.spiral()?;
     let data_end = data.map_or(0, |d| d.end_sector);
     if data_end > total {
-        return Err("数据超出光盘容量".into());
+        return Err(say!("data.tooMuch"));
     }
     // One bar for both passes, each by the bytes it handles: the picture fills the disc, the
     // files are copied after it.
@@ -1338,7 +1340,7 @@ pub fn build_iso(
             return Err(e);
         }
     }
-    map.flush().map_err(|e| e.to_string())?;
+    map.flush().map_err(unwritten(path))?;
     let all: u64 = usage.iter().map(|u| u.load(Ordering::Relaxed)).sum();
     Ok(DesignSummary {
         output_iso_path: output_iso_path.into(),

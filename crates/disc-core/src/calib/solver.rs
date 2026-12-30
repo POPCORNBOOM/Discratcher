@@ -3,6 +3,8 @@
 //! The constant-pitch model and `completion_bit` follow discprobe `calib.py` and `geo.py`.
 
 use crate::spiral::{Spiral, SpiralParams};
+use crate::say;
+use crate::words::because;
 use std::f64::consts::{PI, TAU};
 
 /// One unwrapped measurement, relative to the reference.
@@ -199,7 +201,7 @@ pub fn fit_constant(
     priors: Option<(Prior, Prior)>,
 ) -> Result<ConstFit, String> {
     if points.is_empty() || (points.len() < 3 && priors.is_none()) {
-        return Err("点数不足，无法拟合".into());
+        return Err(because(say!("cal.unstable"), format_args!("{} points to fit", points.len())));
     }
     let residual = |x: &[f64]| -> Vec<f64> {
         let base = theta_const_deg(n_ref, x[0], x[1]);

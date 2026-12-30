@@ -96,7 +96,7 @@ impl TimedDrive for SimDrive {
     fn drop_cached(&mut self, _lba: u32) -> Result<(), String> {
         self.now_ns += 0.5e6;
         match self.cache_drop {
-            CacheDrop::Refused => return Err("光驱拒绝了命令".into()),
+            CacheDrop::Refused => return Err("refused".into()),
             CacheDrop::Ignored => {}
             CacheDrop::Works => self.cached_block = None,
         }
@@ -111,7 +111,7 @@ impl TimedDrive for SimDrive {
     fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> {
         let total = self.spiral.params.total_sectors;
         if lba >= total {
-            return Err(format!("LBA {lba} 超出光盘"));
+            return Err(format!("LBA {lba} is past the end"));
         }
         crate::iso9660::calibration_sector(lba, total, buf);
         Ok(())

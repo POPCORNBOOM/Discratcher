@@ -3,6 +3,7 @@ import type { CatalogEntry } from './catalog'
 import { DEFAULT_DISTANCE_MM, DEFAULT_HEAD_SPAN_MM, DEFAULT_TILT_DEG, LAMP_HELD_MM, REFERENCE_BYTES_PER_R2 } from './holo/constants'
 import { buildMockGemBuffer, buildSampleStarBuffer } from './holo/sampleMesh'
 import { sceneToDiscVec3, viewerEyeDiscMm } from './holo/scene'
+import { t } from './i18n'
 import type { DiscGeometryPreset } from './types'
 const handlers = new Map<string, Set<(p: unknown) => void>>()
 const emit = (e: string, p: unknown) => handlers.get(e)?.forEach((h) => h(p))
@@ -67,14 +68,14 @@ function mockDrives() {
 }
 /** Nothing but the disc the page showed is written or erased. */
 function agreedDisc(id: string | undefined) {
-  if (mockDrives()[0]?.discId !== id) throw '光驱里的光盘已更换，请重新确认要刻录的光盘'
+  if (mockDrives()[0]?.discId !== id) throw t('disc.replaced')
 }
 const mockLook = () => ({ drives: mockDrives(), trouble: media() === 'stuck' || media() === 'busy' ? media() : null })
 /** As disc-core does it: on once the drive knows its disc, an empty tray an answer after `emptySeconds`. */
 async function mockSettle(emptySeconds = 0) {
   stop = false
   for (let waited = 0; ; waited += 0.1) {
-    if (stop) throw '已取消'
+    if (stop) throw 'cancelled'
     const m = media()
     const seen = m === 'nodrive' ? 'gone' : m === 'probing' ? 'settling' : m === 'none' ? 'empty' : m === 'stuck' || m === 'busy' ? m : 'ready'
     if (seen === 'ready' || (seen === 'empty' && waited >= emptySeconds)) {
@@ -246,8 +247,8 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     ]
     case 'complete_preset': {
       const p = a.preset
-      if (![p.innerRadiusMm, p.outerRadiusMm, p.channelBitLengthNm, p.pitchLinear, p.pitchQuadratic, p.pitchCubic].every(Number.isFinite) || !(p.totalSectors > 0)) throw '参数不完整，请填写全部数值'
-      if (!(p.outerRadiusMm > p.innerRadiusMm)) throw '参数无法构成有效的螺旋轨道，请检查半径和轨距系数'
+      if (![p.innerRadiusMm, p.outerRadiusMm, p.channelBitLengthNm, p.pitchLinear, p.pitchQuadratic, p.pitchCubic].every(Number.isFinite) || !(p.totalSectors > 0)) throw t('import.incomplete')
+      if (!(p.outerRadiusMm > p.innerRadiusMm)) throw t('import.impossible')
       return { ...p, basePitchUm: p.basePitchUm || 0.74 }
     }
     case 'text_picture_save': {
@@ -261,7 +262,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return path
     }
     case 'read_video':
-      if (!globalThis.__mockVideo) throw '无法读取文件'
+      if (!globalThis.__mockVideo) throw t('file.missing', { name: 'video.mp4' })
       return globalThis.__mockVideo
     case 'picture_url': return keptPictures[a.imagePath] ?? disc(1024, 30)
     case 'render_folder': return `${a.parent ?? '/cache/renders'}/${a.name}`
@@ -270,7 +271,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'depth_model_install':
       stop = false
       for (let p = 0; p <= 100; p += 10) {
-        if (stop) { stop = false; throw '已取消' }
+        if (stop) { stop = false; throw 'cancelled' }
         emit('job://progress', p)
         await wait(80)
       }
@@ -296,11 +297,11 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       const rungs = []
       stop = false
       for (let i = 0; i < a.maxTargets; i++) {
-        if (stop) { stop = false; throw '已取消' }
-        if (globalThis.__mockCalibrationFails && i === 3) throw '主轴不稳定'
+        if (stop) { stop = false; throw 'cancelled' }
+        if (globalThis.__mockCalibrationFails && i === 3) throw `${t('cal.noTiming')}\n16 rounds, coherence 0.213, period 21.40 ms`
         const x = i / (a.maxTargets - 1)
         const e = { rungIndex: i, totalRungs: a.maxTargets, lba: 45888 + x * 2157000 | 0, radiusMm: 25.3 + 31.6 * x, phaseDeg: i * 37 % 360, sigmaDeg: 0.2, unwrappedTurns: i * 300, constPitchResidualDeg: Math.sin(x * 6) * 1.1, cubicPitchResidualDeg: null as number | null, spindlePeriodMs: 25.474 + Math.sin(i) * 0.004, chi2PerDof: 1 }
-        rungs.push(e); emit('calib://rung-progress', e); emit('calib://status', `第 ${i + 1} / ${a.maxTargets} 阶`); await wait(40)
+        rungs.push(e); emit('calib://rung-progress', e); emit('calib://status', t('cal.rung', { n: i + 1, of: a.maxTargets })); await wait(40)
       }
       rungs.forEach((r, i) => (r.cubicPitchResidualDeg = Math.sin(i * 2.1) * 0.35))
       return { preset: { ...demo, id: '' }, rungs, constantRmsDeg: 0.715, cubicRmsDeg: 0.402, spindlePeriodMs: 25.474, suspect: false }
@@ -310,7 +311,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'holo_load_mesh': {
       const p = String(a.path ?? '')
       if (p.includes('missing') || p.includes('nonexistent')) {
-        throw `找不到模型文件：${p}`
+        throw t('file.missing', { name: p })
       }
       await wait(25)
       return p.toLowerCase().includes('gem') ? buildMockGemBuffer() : buildSampleStarBuffer()
@@ -330,7 +331,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'holo_build_scene_iso': {
       await wait(300)
       const sectors = a.image === 'file' ? 2295104 : a.image?.disc
-      if (!sectors) throw '光驱里没有可以刻录的空白光盘'
+      if (!sectors) throw t('drive.noDisc')
       return { outputIsoPath: a.outputIsoPath, totalSectors: sectors, usage: [] }
     }
     case 'design_recents':
@@ -340,7 +341,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return listRecents()
     case 'design_relocate_recent': {
       const dir = normalizeDir(String(a.dir ?? ''))
-      if (!holoScenes.has(dir)) throw '这个文件夹不是设计'
+      if (!holoScenes.has(dir)) throw t('design.none')
       const at = recentDesigns.find((r) => r.dir === a.old)
       recentDesigns = recentDesigns.filter((r) => r.dir !== dir || r === at)
       if (at) at.dir = dir
@@ -361,11 +362,11 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'design_rename': {
       const dir = normalizeDir(String(a.dir ?? ''))
       const name = String(a.name ?? '').trim()
-      if (!name) throw '名称不能为空'
-      if (!holoScenes.has(dir)) throw '这个文件夹不是设计'
+      if (!name) throw t('holo.nameEmpty')
+      if (!holoScenes.has(dir)) throw t('design.none')
       const next = `${dir.slice(0, dir.lastIndexOf('/'))}/${name}`
       if (next === dir) return dir
-      if (holoScenes.has(next)) throw '同名文件夹已存在'
+      if (holoScenes.has(next)) throw t('holo.folderOccupied')
       holoScenes.set(next, holoScenes.get(dir)!)
       holoScenes.delete(dir)
       for (const r of recentDesigns) if (r.dir === dir) r.dir = next
@@ -375,16 +376,16 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'design_templates':
       return [...templates].map(([name, json]) => ({ name, description: JSON.parse(json).description ?? null, source: templateSources.get(name) ?? null })).sort((x, y) => x.name.toLowerCase().localeCompare(y.name.toLowerCase()))
     case 'design_template_save':
-      if (templateSources.has(String(a.name))) throw '该名称已被模板库中的模板使用'
+      if (templateSources.has(String(a.name))) throw t('holo.templateNameTaken')
       templates.set(String(a.name), JSON.stringify(a.scene))
       return null
     case 'design_template_delete':
-      if (!templates.delete(String(a.name))) throw '找不到这个模板'
+      if (!templates.delete(String(a.name))) throw t('holo.templateGone')
       templateSources.delete(String(a.name))
       return null
     case 'design_template_open': {
       const raw = templates.get(String(a.name))
-      if (!raw) throw '找不到这个模板'
+      if (!raw) throw t('holo.templateGone')
       return { scene: JSON.parse(raw), dir: null }
     }
     case 'community_index':
@@ -437,7 +438,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
           dir: null,
         }
       }
-      throw '这个文件夹不是设计'
+      throw t('design.none')
     }
     case 'cache_iso_path': return `/cache/${a.name}`
     case 'temp_dir_info':
@@ -454,7 +455,7 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
           stop = false
           // A disc written in part takes no other burn, unless it can be erased.
           if (p) setMockDisc(rewritable ? 'rw' : 'other')
-          throw '已取消'
+          throw 'cancelled'
         }
         emit('burn://progress', { percent: p, message: '正在写入' })
         await wait(250)

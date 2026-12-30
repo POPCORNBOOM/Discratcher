@@ -15,12 +15,9 @@ pub mod preset;
 pub mod rng;
 pub mod spiral;
 pub mod trace;
+pub mod words;
 
-/// A failure nobody but a developer can do anything about: one sentence for the user, who can
-/// report it, and `what` went wrong for the report.
-pub fn internal(what: impl std::fmt::Display) -> String {
-    format!("程序内部出错，请反馈这个问题（{what}）")
-}
+pub use words::internal;
 
 /// The sibling discprobe checkout holds the real burned-image and real-run oracles.
 /// Those tests skip themselves when it is not on this machine; the home directory is

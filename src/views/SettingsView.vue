@@ -157,7 +157,7 @@
               <div class="setting-label">
                 <span>{{ t('settings.mcp') }}</span>
                 <span class="small muted">{{ t('settings.mcpHint') }}</span>
-                <span v-if="mcp?.enabled && mcp.trouble" class="small danger-text selectable">{{ t('settings.mcpTrouble', { why: mcp.trouble }) }}</span>
+                <UiMessage v-if="mcp?.enabled && mcp.trouble" class="small danger-text selectable" :text="because(t('settings.mcpTrouble'), mcp.trouble)" />
               </div>
               <div class="setting-control">
                 <UiCopyButton v-if="mcp?.running" :icon="mdiMessageTextOutline" :text="t('settings.mcpPrompt', { url: mcp.url })" @copied="notifySuccess(t('settings.mcpCopied'))">{{ t('settings.mcpCopyPrompt') }}</UiCopyButton>
@@ -263,6 +263,7 @@ import UiButton from '../components/UiButton.vue'
 import UiCopyButton from '../components/UiCopyButton.vue'
 import UiColorPicker from '../components/UiColorPicker.vue'
 import UiIcon from '../components/UiIcon.vue'
+import UiMessage from '../components/UiMessage.vue'
 import UiSegmented from '../components/UiSegmented.vue'
 import UiSelect from '../components/UiSelect.vue'
 import UiSlider from '../components/UiSlider.vue'
@@ -270,6 +271,7 @@ import UiSwitch from '../components/UiSwitch.vue'
 import VersionMark from '../components/VersionMark.vue'
 import { poseTuner } from '../discPose'
 import { locales, missingLocale, preference, setLocale, SYSTEM, t } from '../i18n'
+import { because } from '../messages'
 import { DEPTH_MODEL_MB, depthModel, installDepthModel, readDepthModel, removeDepthModel } from '../depthModel'
 import { mcpAllow, mcpEnable, mcpNow as mcp, mcpPort, mcpState, type McpAllow } from '../mcp'
 import { notifyError, notifySuccess } from '../notices'
@@ -322,7 +324,7 @@ async function changeTempDir(path: string | null) {
   try {
     temp.value = await setTempDir(path)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -336,7 +338,7 @@ async function setMcp(on: boolean) {
   try {
     mcp.value = await mcpEnable(on)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 const abilities = computed(() => {
@@ -361,14 +363,14 @@ async function allow(id: keyof McpAllow, on: boolean) {
     await mcpAllow(mcp.value.allow)
   } catch (e) {
     mcp.value = await mcpState().catch(() => was)
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 async function setPort(port: number) {
   try {
     mcp.value = await mcpPort(port)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 async function typePort(input: HTMLInputElement) {
@@ -379,7 +381,7 @@ async function typePort(input: HTMLInputElement) {
   input.value = String(mcp.value?.port ?? '')
 }
 
-const browse = (url: string) => openInBrowser(url).catch((e) => notifyError(String(e)))
+const browse = (url: string) => openInBrowser(url).catch((e) => notifyError(e))
 
 async function depthFromFile() {
   const file = await pickDepthModel()
@@ -389,7 +391,7 @@ async function dropDepthModel() {
   try {
     await removeDepthModel()
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 

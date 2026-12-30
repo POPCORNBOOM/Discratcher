@@ -1,6 +1,8 @@
 //! Linux: enumerate drives through sysfs and use SG_IO to probe discs and read sectors.
 
 use super::{derive_write_speeds, mmc, OpticalDriveInfo, TimedDrive, TimedRead};
+use crate::say;
+use crate::words::because;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::atomic::AtomicBool;
@@ -30,9 +32,9 @@ impl SgError {
 
     fn text(&self, op: u8) -> String {
         match *self {
-            Self::Io(ref e) => super::command_failure(op, super::DRIVE_LOST, &format!("SG_IO：{e}")),
+            Self::Io(ref e) => super::command_failure(op, "drive.noAnswer", &format!("SG_IO: {e}")),
             Self::Scsi { status, sense_key, asc, ascq } => super::sense_failure(op, status, sense_key, asc, ascq),
-            Self::Transport { host, driver } => super::command_failure(op, super::DRIVE_LOST, &format!("host {host}，driver {driver}")),
+            Self::Transport { host, driver } => super::command_failure(op, "drive.noAnswer", &format!("host {host}, driver {driver}")),
         }
     }
 }
@@ -191,7 +193,10 @@ impl TimedDrive for LinuxDrive {
 }
 
 pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
-    let file = std::fs::File::open(id).map_err(|e| format!("打不开 {id}：{e}"))?;
+    let file = std::fs::File::open(id).map_err(|e| {
+        let key = if e.kind() == std::io::ErrorKind::PermissionDenied { "drive.noAccessLinux" } else { "drive.inUse" };
+        because(say!(key), format_args!("{id}: {e}"))
+    })?;
     let mut drive = LinuxDrive { file, epoch: Instant::now() };
     super::wait_ready(
         || match drive.transfer_once(&[0; 6], None, 5_000) {
@@ -207,8 +212,8 @@ pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
 pub fn eject(id: &str) -> Result<(), String> {
     match std::process::Command::new("eject").arg(id).status() {
         Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err("光驱没有弹出，可能有别的程序正在使用这张光盘".into()),
-        Err(e) => Err(format!("eject 运行不了：{e}")),
+        Ok(_) => Err(say!("drive.notEjected")),
+        Err(e) => Err(because(say!("drive.notEjected"), format_args!("eject: {e}"))),
     }
 }
 
@@ -504,12 +509,11 @@ mod tests {
         let busy = SgError::Scsi { status: 0x02, sense_key: 0x02, asc: 0x04, ascq: 0x01 };
         assert!(!busy.retryable());
         assert!(busy.in_progress());
-        assert!(busy.text(0xA8).starts_with("读取光盘失败："));
+        assert!(busy.text(0xA8).starts_with(&say!("drive.notReady")));
 
         let transport = SgError::Transport { host: 7, driver: 0 };
         assert!(!transport.retryable());
         let s = transport.text(0x25);
-        assert!(s.starts_with("读取光盘容量失败：光驱没有响应"), "{s}");
-        assert!(s.ends_with("（READ CAPACITY，host 7，driver 0）"), "{s}");
+        assert_eq!(s, format!("{}\nREAD CAPACITY, host 7, driver 0", say!("drive.noAnswer")));
     }
 }

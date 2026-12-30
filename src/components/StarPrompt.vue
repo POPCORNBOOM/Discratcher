@@ -26,7 +26,7 @@ async function go() {
   } catch (e) {
     // No page was opened, so it may be asked again.
     answerStar(false)
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 </script>

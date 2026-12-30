@@ -6,6 +6,8 @@
 
 use crate::ecma267::{ECC_BLOCK_SECTORS, SECTOR_BYTES};
 use crate::iso9660::{SYSTEM_HEAD_SECTORS, SYSTEM_TAIL_SECTORS};
+use crate::say;
+use crate::words::{cancelled, internal, unread};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -186,19 +188,13 @@ pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
 
     for src in sources {
         let path = Path::new(&src.path);
-        let sym_meta = fs::symlink_metadata(path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                format!("找不到文件：{}", src.path)
-            } else {
-                format!("无法读取文件信息：{}（{e}）", src.path)
-            }
-        })?;
+        let sym_meta = fs::symlink_metadata(path).map_err(unread(path))?;
 
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
-            .ok_or_else(|| format!("无效的路径：{}", src.path))?;
+            .ok_or_else(|| internal(format_args!("no file name in {}", src.path)))?;
 
         if name.starts_with('.') {
             continue;
@@ -206,13 +202,7 @@ pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
 
         let is_symlink = sym_meta.file_type().is_symlink();
         let target_meta = if is_symlink {
-            fs::metadata(path).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("找不到文件：{}", src.path)
-                } else {
-                    format!("无法读取文件信息：{}（{e}）", src.path)
-                }
-            })?
+            fs::metadata(path).map_err(unread(path))?
         } else {
             sym_meta
         };
@@ -229,7 +219,7 @@ pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
         } else if target_meta.is_file() {
             let size = target_meta.len();
             if size >= MAX_FILE_BYTES {
-                return Err(format!("单个文件不能超过 4 GB：{name}"));
+                return Err(say!("data.fileTooBig", name = name));
             }
             entries.push(DataEntry { disc_path: name, source: path.to_path_buf(), size });
         }
@@ -253,12 +243,11 @@ fn free_name(name: String, folder: bool, taken: &mut HashSet<String>) -> String 
 }
 
 fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<DataEntry>) -> Result<(), String> {
-    let read_dir = fs::read_dir(dir)
-        .map_err(|e| format!("无法读取目录：{}（{e}）", dir.display()))?;
+    let read_dir = fs::read_dir(dir).map_err(unread(dir))?;
 
     let mut children = Vec::new();
     for item in read_dir {
-        let item = item.map_err(|e| format!("读取目录失败：{}（{e}）", dir.display()))?;
+        let item = item.map_err(unread(dir))?;
         let name = item.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
@@ -268,14 +257,13 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<DataEntry>) -> Result<(), St
     children.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, path) in children {
-        let sym_meta = fs::symlink_metadata(&path)
-            .map_err(|e| format!("无法读取文件信息：{}（{e}）", path.display()))?;
+        let sym_meta = fs::symlink_metadata(&path).map_err(unread(&path))?;
         let is_symlink = sym_meta.file_type().is_symlink();
         let meta = if is_symlink {
             match fs::metadata(&path) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(format!("无法读取文件信息：{}（{e}）", path.display())),
+                Err(e) => return Err(unread(&path)(e)),
             }
         } else {
             sym_meta
@@ -289,7 +277,7 @@ fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<DataEntry>) -> Result<(), St
         } else if meta.is_file() {
             let size = meta.len();
             if size >= MAX_FILE_BYTES {
-                return Err(format!("单个文件不能超过 4 GB：{name}"));
+                return Err(say!("data.fileTooBig", name = name));
             }
             out.push(DataEntry { disc_path, source: path, size });
         }
@@ -310,7 +298,7 @@ impl RawDir {
     }
 }
 
-/// Lay the volume out. `total_sectors` is the whole disc's sector count (written as the volume space size, as write_volume does). Errors in Chinese if end_sector() > total_sectors - iso9660::SYSTEM_TAIL_SECTORS ("数据超出光盘容量").
+/// Lay the volume out. `total_sectors` is the whole disc's sector count (written as the volume space size, as write_volume does). Refused if end_sector() > total_sectors - iso9660::SYSTEM_TAIL_SECTORS.
 pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<DataLayout, String> {
     let volume_time = IsoDateTime::now();
     let mut raw_dirs = vec![RawDir::new()];
@@ -320,12 +308,12 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
     for entry in entries {
         if entry.size >= MAX_FILE_BYTES {
             let name = entry.disc_path.rsplit('/').next().unwrap_or(&entry.disc_path);
-            return Err(format!("单个文件不能超过 4 GB：{name}"));
+            return Err(say!("data.fileTooBig", name = name));
         }
 
         let parts: Vec<&str> = entry.disc_path.split('/').filter(|s| !s.is_empty()).collect();
         if parts.is_empty() {
-            return Err("无效的文件路径".into());
+            return Err(internal("an empty path on the disc"));
         }
 
         let mut dir_idx = 0usize;
@@ -343,7 +331,7 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
 
         let file_name = parts[parts.len() - 1].to_string();
         if raw_dirs[dir_idx].subdir_lookup.contains_key(&file_name) {
-            return Err(format!("文件路径与目录冲突：{}", entry.disc_path));
+            return Err(say!("data.clash", name = entry.disc_path));
         }
 
         let mtime = fs::metadata(&entry.source)
@@ -354,7 +342,7 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
         let file_idx = planned_files.len();
         content_bytes = content_bytes
             .checked_add(entry.size)
-            .ok_or_else(|| "数据超出光盘容量".to_string())?;
+            .ok_or_else(|| say!("data.tooMuch"))?;
         planned_files.push(PlannedFile {
             disc_path: entry.disc_path,
             source: entry.source,
@@ -369,7 +357,7 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
     for dir in &raw_dirs {
         for (fname, fidx) in &dir.files {
             if dir.subdir_lookup.contains_key(fname) {
-                return Err(format!("文件路径与目录冲突：{}", planned_files[*fidx].disc_path));
+                return Err(say!("data.clash", name = planned_files[*fidx].disc_path));
             }
         }
     }
@@ -408,7 +396,7 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
             file.lba = checked_u32(cursor)?;
             cursor = cursor
                 .checked_add(file.size.div_ceil(SECTOR_BYTES as u64))
-                .ok_or_else(|| "数据超出光盘容量".to_string())?;
+                .ok_or_else(|| say!("data.tooMuch"))?;
         }
     }
 
@@ -417,11 +405,11 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
     let end_sector_u64 = raw_end
         .checked_add(ecc - 1)
         .map(|v| (v / ecc) * ecc)
-        .ok_or_else(|| "数据超出光盘容量".to_string())?;
+        .ok_or_else(|| say!("data.tooMuch"))?;
 
     let max_end = (total_sectors as u64).saturating_sub(SYSTEM_TAIL_SECTORS as u64);
     if end_sector_u64 > max_end || end_sector_u64 > u32::MAX as u64 {
-        return Err("数据超出光盘容量".into());
+        return Err(say!("data.tooMuch"));
     }
 
     Ok(DataLayout {
@@ -437,12 +425,12 @@ pub fn plan(entries: Vec<DataEntry>, label: &str, total_sectors: u32) -> Result<
 }
 
 fn checked_u32(v: u64) -> Result<u32, String> {
-    u32::try_from(v).map_err(|_| "数据超出光盘容量".to_string())
+    u32::try_from(v).map_err(|_| say!("data.tooMuch"))
 }
 
 fn build_encoded_tree(raw_dirs: &[RawDir], is_joliet: bool) -> Result<EncodedTree, String> {
     if raw_dirs.len() > u16::MAX as usize {
-        return Err("目录数量超出光盘格式限制".into());
+        return Err(say!("data.tooManyFolders"));
     }
 
     let mut dirs: Vec<EncodedDir> = (0..raw_dirs.len())
@@ -538,7 +526,7 @@ fn compute_dir_sectors(children: &[EncodedChild]) -> u32 {
     sectors
 }
 
-/// Fill `image[0 .. end_sector*2048]` (image is the start of the disc image, at least that long; zero it first in that range) with the volume descriptors, path tables, directories and file contents read from disk. `cancel` checked between files/chunks returns Err("已取消"). `progress(bytes_done, bytes_total)` called now and then.
+/// Fill `image[0 .. end_sector*2048]` (image is the start of the disc image, at least that long; zero it first in that range) with the volume descriptors, path tables, directories and file contents read from disk. `cancel` checked between files/chunks returns `CANCELLED`. `progress(bytes_done, bytes_total)` called now and then.
 pub fn write(
     layout: &DataLayout,
     image: &mut [u8],
@@ -547,14 +535,14 @@ pub fn write(
 ) -> Result<(), String> {
     let end_bytes = (layout.end_sector as usize)
         .checked_mul(SECTOR_BYTES)
-        .ok_or_else(|| "镜像缓冲区太小".to_string())?;
+        .ok_or_else(|| internal("the image is shorter than its data"))?;
     if image.len() < end_bytes {
-        return Err("镜像缓冲区太小".into());
+        return Err(internal("the image is shorter than its data"));
     }
 
     let check_cancel = || -> Result<(), String> {
         if cancel.load(Ordering::Relaxed) {
-            Err("已取消".into())
+            cancelled()
         } else {
             Ok(())
         }
@@ -589,8 +577,7 @@ pub fn write(
         if file.size == 0 {
             continue;
         }
-        let mut src = File::open(&file.source)
-            .map_err(|e| format!("无法打开文件：{}（{e}）", file.disc_path))?;
+        let mut src = File::open(&file.source).map_err(unread(&file.source))?;
         let base_offset = file.lba as usize * SECTOR_BYTES;
         let mut written = 0usize;
         let total = file.size as usize;
@@ -600,10 +587,9 @@ pub fn write(
             let want = (total - written).min(READ_CHUNK_BYTES);
             let dst = &mut image[base_offset + written..base_offset + written + want];
             let n = src
-                .read(dst)
-                .map_err(|e| format!("读取文件失败：{}（{e}）", file.disc_path))?;
+                .read(dst).map_err(unread(&file.source))?;
             if n == 0 {
-                return Err(format!("读取文件失败（文件大小已变化）：{}", file.disc_path));
+                return Err(say!("data.changed", name = file.disc_path));
             }
             written += n;
             bytes_done += n as u64;
@@ -1453,7 +1439,7 @@ mod tests {
     fn collect_rejects_missing_path() {
         let err = collect(&[DataSource { path: "/nonexistent/path/for/discratcher_test.bin".into() }])
             .unwrap_err();
-        assert!(err.contains("找不到文件"), "unexpected error: {err}");
+        assert!(err.starts_with(&say!("file.missing", name = "discratcher_test.bin")), "unexpected error: {err}");
     }
 
     #[test]
@@ -1465,7 +1451,7 @@ mod tests {
         drop(f);
 
         let err = collect(&[DataSource { path: huge.to_string_lossy().into_owned() }]).unwrap_err();
-        assert!(err.contains("不能超过 4 GB"), "unexpected error: {err}");
+        assert!(err == say!("data.fileTooBig", name = "huge.bin"), "unexpected error: {err}");
     }
 
     #[test]
@@ -1477,7 +1463,7 @@ mod tests {
 
         // 512 head + 32 file = 544 end_sector; with 272 tail, total must be >= 816.
         let err = plan(entries.clone(), "TEST", 800).unwrap_err();
-        assert_eq!(err, "数据超出光盘容量");
+        assert_eq!(err, say!("data.tooMuch"));
 
         let ok = plan(entries, "TEST", 816).unwrap();
         assert_eq!(ok.end_sector(), 544);
@@ -1493,7 +1479,7 @@ mod tests {
         let mut image = vec![0u8; layout.end_sector() as usize * SECTOR_BYTES];
         let cancel = AtomicBool::new(true);
         let err = write(&layout, &mut image, &cancel, &|_, _| {}).unwrap_err();
-        assert_eq!(err, "已取消");
+        assert_eq!(err, crate::words::CANCELLED);
     }
 
     #[cfg(unix)]

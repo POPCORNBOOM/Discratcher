@@ -17,7 +17,7 @@
     </div>
     <div v-if="error" class="notice error">
       <UiIcon :path="mdiAlertOctagonOutline" />
-      <div class="grow">{{ error }}</div>
+      <UiMessage class="grow" :text="error" />
     </div>
     <template #actions>
       <UiButton variant="ghost" :disabled="busy" @click="close">{{ t('common.cancel') }}</UiButton>
@@ -40,9 +40,11 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { call, pickFolder } from '../api'
 import { designNameError, joinFolderPath, type DesignFolderState } from '../holo/designFolder'
 import { t } from '../i18n'
+import { worded } from '../messages'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
+import UiMessage from './UiMessage.vue'
 
 const props = defineProps<{
   asNew: boolean
@@ -97,7 +99,7 @@ async function submit() {
     else if (state === 'design') overwrite.value = true
     else await saveHere()
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
   } finally {
     busy.value = false
   }

@@ -4,6 +4,8 @@
 use crate::ecma130;
 use crate::ecma267::*;
 use crate::spiral::Spiral;
+use crate::say;
+use crate::words::{cancelled, unwritten};
 use memmap2::MmapMut;
 use rayon::prelude::*;
 use std::fs::OpenOptions;
@@ -112,7 +114,7 @@ fn free_space(path: &Path) -> Option<u64> {
 pub(crate) fn create_sized(path: &Path, bytes: u64) -> Result<std::fs::File, String> {
     if let Some(free) = free_space(path) {
         if free < bytes {
-            return Err(format!("磁盘空间不足：需要 {:.2} GB，只剩 {:.2} GB", bytes as f64 / 1e9, free as f64 / 1e9));
+            return Err(say!("file.noRoom", need = format_args!("{:.1}", bytes as f64 / 1e9), free = format_args!("{:.1}", free as f64 / 1e9)));
         }
     }
     let f = OpenOptions::new()
@@ -121,8 +123,8 @@ pub(crate) fn create_sized(path: &Path, bytes: u64) -> Result<std::fs::File, Str
         .create(true)
         .truncate(true)
         .open(path)
-        .map_err(|e| format!("无法创建 {}：{e}", path.display()))?;
-    f.set_len(bytes).map_err(|e| e.to_string())?;
+        .map_err(unwritten(path))?;
+    f.set_len(bytes).map_err(unwritten(path))?;
     Ok(f)
 }
 
@@ -130,7 +132,7 @@ pub(crate) fn create_sized(path: &Path, bytes: u64) -> Result<std::fs::File, Str
 /// disk through a mapping would kill the process.
 pub(crate) fn create_mapped(path: &Path, bytes: u64) -> Result<MmapMut, String> {
     let f = create_sized(path, bytes)?;
-    unsafe { MmapMut::map_mut(&f) }.map_err(|e| e.to_string())
+    unsafe { MmapMut::map_mut(&f) }.map_err(unwritten(path))
 }
 
 /// Makes an image at `path`, `fill` writing `chunk` sectors at a time from the LBA it is handed,
@@ -162,7 +164,7 @@ pub(crate) fn fill_image(
     if run.is_err() {
         drop(map);
         let _ = std::fs::remove_file(path);
-        return Err("已取消".into());
+        return cancelled();
     }
     Ok(map)
 }

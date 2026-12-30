@@ -13,7 +13,9 @@ use disc_core::drive::session::{self, Drives, Seen, Session};
 use disc_core::iso9660;
 use disc_core::media::Media;
 use disc_core::preset::DiscGeometryPreset;
+use disc_core::say;
 use disc_core::spiral::Spiral;
+use disc_core::words::{self, detail, internal, unread, unwritten};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,9 +27,15 @@ struct Studio {
     cancel: Arc<AtomicBool>,
 }
 
+/// The page's language, for what is said from here: sent when it opens and when it changes.
+#[tauri::command]
+fn set_words(all: std::collections::HashMap<String, String>) {
+    words::set(all);
+}
+
 fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = app.path().app_data_dir().map_err(internal)?;
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     Ok(dir.join(name))
 }
 
@@ -148,7 +156,7 @@ fn save_preset(app: AppHandle, preset: DiscGeometryPreset) -> Result<(), String>
 /// One calibration, written where the user points, so it can be carried to another machine.
 #[tauri::command]
 fn export_preset(path: String, preset: DiscGeometryPreset) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(&preset).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(&preset).map_err(internal)?;
     store::write_atomic(Path::new(&path), &text)
 }
 
@@ -164,8 +172,9 @@ fn export_dis_preset(path: String, preset: DiscGeometryPreset, name: String) -> 
 /// Calibrations in a JSON file from Discratcher or DiscImageStudio, not saved yet.
 #[tauri::command]
 fn read_preset_file(path: String) -> Result<Vec<disc_core::preset::ImportedPreset>, String> {
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("无法读取文件：{e}"))?;
-    disc_core::preset::parse_imported(&text)
+    // A file that is not text holds no calibration either, and is told so.
+    let bytes = std::fs::read(&path).map_err(unread(&path))?;
+    disc_core::preset::parse_imported(&String::from_utf8_lossy(&bytes))
 }
 
 /// Typed geometry, checked and with its base pitch worked out.
@@ -252,12 +261,12 @@ fn release_then_exit(app: &AppHandle) -> bool {
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(f).await.map_err(internal)?
 }
 
 fn iso_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = cache_root(app)?.join("burn");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     Ok(dir)
 }
 
@@ -267,7 +276,7 @@ const TEMP_SUBDIR: &str = "Discratcher";
 
 /// The system's folder for the app's working files.
 fn default_cache(app: &AppHandle) -> Result<PathBuf, String> {
-    app.path().app_cache_dir().map_err(|e| e.to_string())
+    app.path().app_cache_dir().map_err(internal)
 }
 
 /// The folder chosen in settings, if any.
@@ -321,17 +330,17 @@ fn set_temp_dir(app: AppHandle, path: Option<String>) -> Result<TempDirInfo, Str
         Some(p) => {
             let chosen = PathBuf::from(&p);
             if !chosen.is_dir() {
-                return Err("所选文件夹不存在".into());
+                return Err(unread(&chosen)(std::io::ErrorKind::NotFound.into()));
             }
             let ours = chosen.join(TEMP_SUBDIR);
-            std::fs::create_dir_all(&ours).map_err(|e| format!("所选文件夹无法写入：{e}"))?;
+            std::fs::create_dir_all(&ours).map_err(unwritten(&chosen))?;
             let probe = ours.join(".write-test");
-            std::fs::write(&probe, b"").map_err(|e| format!("所选文件夹无法写入：{e}"))?;
+            std::fs::write(&probe, b"").map_err(unwritten(&chosen))?;
             let _ = std::fs::remove_file(probe);
-            store::write_atomic(&file, &serde_json::to_vec_pretty(&serde_json::json!({ "path": p })).map_err(|e| e.to_string())?)?;
+            store::write_atomic(&file, &serde_json::to_vec_pretty(&serde_json::json!({ "path": p })).map_err(internal)?)?;
         }
         None => match std::fs::remove_file(&file) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(unwritten(&file)(e)),
             _ => {}
         },
     }
@@ -341,7 +350,7 @@ fn set_temp_dir(app: AppHandle, path: Option<String>) -> Result<TempDirInfo, Str
 /// Where a full-disc image lives between composing and burning.
 #[tauri::command]
 fn cache_iso_path(app: AppHandle, name: String) -> Result<String, String> {
-    let file = Path::new(&name).file_name().ok_or("镜像文件名无效")?;
+    let file = Path::new(&name).file_name().ok_or_else(|| internal(&name))?;
     Ok(iso_cache_dir(&app)?.join(file).to_string_lossy().into_owned())
 }
 
@@ -352,10 +361,10 @@ fn remove_cached_iso(app: AppHandle, path: String) -> Result<(), String> {
     // An image made before the folder was changed is still ours to remove.
     let ours = [iso_cache_dir(&app)?, default_cache(&app)?.join("burn")];
     if !path.parent().is_some_and(|d| ours.iter().any(|o| o == d)) {
-        return Err("只能删除缓存目录里的镜像".into());
+        return Err(internal(path.display()));
     }
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(unwritten(&path)(e)),
         _ => Ok(()),
     }
 }
@@ -364,7 +373,7 @@ fn remove_cached_iso(app: AppHandle, path: String) -> Result<(), String> {
 async fn generate_calibration_iso(app: AppHandle, output_path: String, total_sectors: u32) -> Result<(), String> {
     // The size comes from the blank disc in the drive (`OpticalDriveInfo::image_sectors`).
     if total_sectors == 0 {
-        return Err("光驱里没有可以刻录的空白光盘".into());
+        return Err(say!("drive.noDisc"));
     }
     blocking(move || {
         iso9660::generate_calibration_iso(Path::new(&output_path), total_sectors, &|p| {
@@ -377,7 +386,7 @@ async fn generate_calibration_iso(app: AppHandle, output_path: String, total_sec
 /// The disc family, as the drive settled on it.
 fn media_of(s: &Session) -> Result<Media, String> {
     let media_type = &s.drive.media_type;
-    Media::of_type(media_type).ok_or_else(|| if s.drive.media_present { format!("目前只支持 DVD 和 CD 光盘，这张是 {media_type}") } else { "光驱里没有光盘".into() })
+    Media::of_type(media_type).ok_or_else(|| if s.drive.media_present { say!("drive.unsupported", type = media_type) } else { say!("drive.noDisc") })
 }
 
 #[tauri::command]
@@ -497,15 +506,15 @@ const LOCALE_TEMPLATE: &str = "_template.json";
 
 #[tauri::command]
 fn user_locales(app: AppHandle, template: String) -> Result<UserLocales, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("locales");
+    let dir = app.path().app_data_dir().map_err(internal)?.join("locales");
     // Made at once, so there is a folder to open and drop files into.
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     let mut problems = Vec::new();
     if let Err(e) = store::write_atomic(&dir.join(LOCALE_TEMPLATE), template.as_bytes()) {
-        problems.push(format!("{LOCALE_TEMPLATE}: {e}"));
+        problems.push(format!("{LOCALE_TEMPLATE}: {}", detail(&e)));
     }
     let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|e| e.to_string())?
+        .map_err(unread(&dir))?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .filter_map(|e| e.file_name().into_string().ok())
@@ -594,7 +603,7 @@ fn solved_scene(
     static LAST: Mutex<Option<(String, turntable::Solution)>> = Mutex::new(None);
     // A cache hit here bypasses the per-asset modification checks in the solver.
     let modified: Vec<_> = scene.paths().map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok()).collect();
-    let key = serde_json::to_string(&(scene, options, preset, modified)).map_err(|e| e.to_string())?;
+    let key = serde_json::to_string(&(scene, options, preset, modified)).map_err(internal)?;
     if let Some((k, v)) = LAST.lock().unwrap().as_ref() {
         if *k == key {
             return Ok(v.clone());
@@ -849,15 +858,15 @@ fn picture_of(data_url: &str) -> Result<(Vec<u8>, &'static str), String> {
     let (b64, ext) = [("data:image/png;base64,", "png"), ("data:image/jpeg;base64,", "jpg")]
         .iter()
         .find_map(|(head, ext)| Some((data_url.strip_prefix(head)?, *ext)))
-        .ok_or("图片数据无效")?;
-    Ok((base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?, ext))
+        .ok_or_else(|| internal("not a picture data URL"))?;
+    Ok((base64::engine::general_purpose::STANDARD.decode(b64).map_err(internal)?, ext))
 }
 
 /// A PNG data URL's bytes.
 fn png_of(data_url: &str) -> Result<Vec<u8>, String> {
     match picture_of(data_url)? {
         (bytes, "png") => Ok(bytes),
-        _ => Err("图片数据无效".into()),
+        _ => Err(internal("not a PNG")),
     }
 }
 
@@ -889,10 +898,10 @@ struct ThanksKit {
 async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
     let dir = cache_root(&app)?.join("thanks");
     blocking(move || {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
         let put = |name: &str, bytes: &[u8]| -> Result<String, String> {
             let at = dir.join(name);
-            std::fs::write(&at, bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&at, bytes).map_err(unwritten(&at))?;
             Ok(at.to_string_lossy().into_owned())
         };
         Ok(ThanksKit { picture: put("contributors.png", &png_of(&png)?)?, lotus: put("lotus.obj", THANKS_LOTUS)?, leaf: put("lotus-leaf.obj", THANKS_LEAF)? })
@@ -905,7 +914,7 @@ async fn thanks_kit(app: AppHandle, png: String) -> Result<ThanksKit, String> {
 pub(crate) fn kept_dir(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     const KEEP: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
     let dir = cache_root(app)?.join(name);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if old.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > KEEP)) {
             let _ = std::fs::remove_file(old.path());
@@ -922,7 +931,7 @@ fn keep_picture(app: &AppHandle, folder: &str, stem: &str, data_url: &str) -> Re
     let mut name = std::hash::DefaultHasher::new();
     bytes.hash(&mut name);
     let at = kept_dir(app, folder)?.join(format!("{stem}-{:016x}.{ext}", name.finish()));
-    std::fs::write(&at, bytes).map_err(|e| e.to_string())?;
+    std::fs::write(&at, bytes).map_err(unwritten(&at))?;
     Ok(at.to_string_lossy().into_owned())
 }
 
@@ -944,11 +953,11 @@ const MAX_VIDEO: u64 = 1 << 30;
 #[tauri::command]
 async fn read_video(path: String) -> Result<tauri::ipc::Response, String> {
     blocking(move || {
-        let bytes = std::fs::metadata(&path).map_err(|e| format!("无法读取文件：{e}"))?.len();
+        let bytes = std::fs::metadata(&path).map_err(unread(&path))?.len();
         if bytes > MAX_VIDEO {
-            return Err("视频超过 1 GB，请先截取需要的片段".into());
+            return Err(say!("video.tooBig"));
         }
-        std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("无法读取文件：{e}"))
+        std::fs::read(&path).map(tauri::ipc::Response::new).map_err(unread(&path))
     })
     .await
 }
@@ -969,7 +978,7 @@ async fn picture_url(image_path: String, edge: u32) -> Result<String, String> {
 /// Write a rendered picture, a PNG data URL, to the file the user picked.
 #[tauri::command]
 async fn render_save(path: String, png: String) -> Result<(), String> {
-    blocking(move || std::fs::write(&path, png_of(&png)?).map_err(|e| e.to_string())).await
+    blocking(move || std::fs::write(&path, png_of(&png)?).map_err(unwritten(&path))).await
 }
 
 /// A new folder for a render's frames, inside `parent` or, without one, among the app's working
@@ -981,7 +990,7 @@ async fn render_folder(app: AppHandle, parent: Option<String>, name: String) -> 
             Some(p) => PathBuf::from(p),
             None => cache_root(&app)?.join("renders"),
         };
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&root).map_err(unwritten(&root))?;
         fresh_folder(&root, &name).map(|p| p.to_string_lossy().into_owned())
     })
     .await
@@ -995,10 +1004,10 @@ fn fresh_folder(root: &Path, name: &str) -> Result<PathBuf, String> {
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(unwritten(&dir)(e)),
         }
     }
-    Err("无法新建文件夹".into())
+    Err(internal(format_args!("no free name for {plain}")))
 }
 
 #[cfg(test)]
@@ -1016,10 +1025,10 @@ fn a_render_never_lands_in_an_earlier_ones_folder() {
 async fn dev_image_save(app: AppHandle, png: String) -> Result<String, String> {
     let dir = cache_root(&app)?.join("dev");
     blocking(move || {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let out = dir.join(format!("design-{stamp}.png"));
-        std::fs::write(&out, png_of(&png)?).map_err(|e| e.to_string())?;
+        std::fs::write(&out, png_of(&png)?).map_err(unwritten(&out))?;
         Ok(out.to_string_lossy().into_owned())
     })
     .await
@@ -1071,6 +1080,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_words,
             list_optical_drives,
             settle_drive,
             get_presets,

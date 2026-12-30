@@ -23,11 +23,11 @@
     <div class="right">
       <div class="notice-host" @pointerenter="noticePanel = notices.length > 0" @pointerleave="noticePanel = false">
         <div v-if="latest" :key="latest.id" class="flash" :class="[latest.tone, { faded }]" role="status" aria-live="polite">
-          <UiIcon :path="latest.icon" /><span class="ellipsis">{{ latest.message }}</span>
+          <UiIcon :path="latest.icon" /><span class="ellipsis">{{ headlineOf(latest.message) }}</span>
         </div>
         <section v-if="noticePanel" class="panel history selectable" :aria-label="t('titlebar.history')" data-tauri-drag-region="false">
           <div v-for="n in [...notices].reverse()" :key="n.id" class="line small" :class="n.tone">
-            <UiIcon :path="n.icon" /><span class="grow">{{ n.message }}</span>
+            <UiIcon :path="n.icon" /><UiMessage class="grow" :text="n.message" />
             <button v-if="n.report" type="button" class="report" :aria-label="t('diag.report')" :data-tooltip="t('diag.reportTip')" @click.stop="openIssue()">
               <UiIcon :path="mdiMessageAlertOutline" :size="14" /><UiIcon :path="mdiOpenInNew" :size="12" />
             </button>
@@ -92,6 +92,7 @@ import { DOT_LOOKS, playDots, showDots, startMockHoloBurn, startMockJob, startMo
 import { openDiagnosticsReport } from '../diag'
 import { poseTuner } from '../discPose'
 import { locale, t } from '../i18n'
+import { headlineOf } from '../messages'
 import { notices, notifyError, notifySuccess } from '../notices'
 import { useProcess } from '../stores/process'
 import { useStudio, type HoloCommands } from '../stores/studio'
@@ -104,6 +105,7 @@ import ContributeDialog from './ContributeDialog.vue'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiIcon from './UiIcon.vue'
+import UiMessage from './UiMessage.vue'
 import UiMenubar, { type Menu } from './UiMenubar.vue'
 import UiSelect from './UiSelect.vue'
 import VersionMark from './VersionMark.vue'
@@ -151,7 +153,7 @@ async function removePreset() {
     await s.refreshPresets()
     notifySuccess(t('presets.deleted'))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -160,7 +162,7 @@ async function eject() {
   try {
     await s.eject()
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -217,7 +219,7 @@ async function openIssue() {
   try {
     await openDiagnosticsReport(appVersion.value, s.drive)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     openingReport = false
   }

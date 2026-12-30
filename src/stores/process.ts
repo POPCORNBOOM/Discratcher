@@ -14,7 +14,7 @@ import { removeTask, setTask } from '../tasks'
 import type { BurnProgress, BurnRecord, DiscGeometryPreset, Drives, OpticalDriveInfo, Seen } from '../types'
 import type { HoloMode } from '../holo/scene'
 import type { Vec3 } from '../holo/constants'
-import { burnSpeeds, canBurn, driveModelOf, midMismatch, settledSpeed, sizeUnknown } from '../disc'
+import { burnSpeeds, burnTrouble, canBurn, driveModelOf, midMismatch, settledSpeed, sizeUnknown } from '../disc'
 import { useStudio } from './studio'
 
 const TASK_KEY = 'process'
@@ -153,6 +153,8 @@ export const useProcess = defineStore('process', () => {
   const failure = computed(() => say(failureText.value))
   /** The failure is worth an issue: not a stop the user asked for, nor theirs to put right. */
   const canReport = ref(false)
+  /** The job ended because the user said so, which is no failure. */
+  const stopped = ref(false)
   const stopping = ref(false)
   /** The finished job really wrote a disc: a test burn or the virtual drive does not count. */
   const burned = ref(false)
@@ -295,6 +297,11 @@ export const useProcess = defineStore('process', () => {
     const goOn = () => {
       if (stopping.value) throw CANCELLED
     }
+    /** The user would not burn on this disc. */
+    const decline = () => {
+      stopped.value = true
+      return CANCELLED
+    }
     /** The family of the calibration the image is made with, whatever is selected later. */
     let presetFamily = selectedFamily()
     /** A disc of the other family than its calibration is refused; a calibration image is made for any. */
@@ -307,16 +314,15 @@ export const useProcess = defineStore('process', () => {
     /** The drive in use, settled with a disc that this job may write to. */
     const rightDisc = async (): Promise<OpticalDriveInfo> => {
       const d = await s.settle(REREAD_SECONDS)
-      if (!d) throw t('drive.none')
-      if (!canBurn(d)) throw t(d.disc === 'written' ? 'burn.warnNotBlank' : 'drive.noDisc')
+      if (!d || !canBurn(d)) throw burnTrouble(s)
       const wrong = wrongDisc()
       if (wrong) throw wrong
       if (d.discId !== agreed.disc) {
         // A blank one the drive only now named was not swapped for anything the user saw.
-        if ((agreed.disc || d.disc === 'erasable') && !(await ask(t(d.disc === 'erasable' ? 'process.discReplacedErase' : 'process.discReplaced'), t('burn.continue')))) throw t('burn.midDeclined')
+        if ((agreed.disc || d.disc === 'erasable') && !(await ask(t(d.disc === 'erasable' ? 'process.discReplacedErase' : 'process.discReplaced'), t('burn.continue')))) throw decline()
         Object.assign(agreed, { disc: d.discId, erased: false })
       }
-      if (!(await confirmMid(plan.mid, d.mediaId))) throw t('burn.midDeclined')
+      if (!(await confirmMid(plan.mid, d.mediaId))) throw decline()
       goOn()
       return d
     }
@@ -331,7 +337,7 @@ export const useProcess = defineStore('process', () => {
     const imageReady = () => image.sectors > 0 && image.sectors === s.drive?.imageSectors
     const makeImage = async (ctx: StepContext) => {
       const d = await clearDisc()
-      if (!d.imageSectors) throw t('burn.warnNoSize')
+      if (!d.imageSectors) throw t('drive.noSize')
       if (imageReady()) return d
       image.path ||= await call<string>('cache_iso_path', { name: plan.fileName })
       image.sectors = 0
@@ -401,7 +407,8 @@ export const useProcess = defineStore('process', () => {
     // Starts again with the image kept: it is made anew only if it does not fit the disc now in.
     const redo: ProcessRedo = {
       label: () => t(s.drive?.eraseFirst ? 'burn.retry' : 'burn.retryPlain'),
-      note: () => (s.drive?.rewritable ? t('burn.retryNote') : ''),
+      // What a stopped burn says of the disc covers it.
+      note: () => (s.drive?.rewritable && !stopped.value ? t('burn.retryNote') : ''),
       writes: true,
       run: () => {
         burned.value = false
@@ -479,7 +486,7 @@ export const useProcess = defineStore('process', () => {
       }
       confirmed = takeUp() && (await rightDisc()) && (await confirmMid(request.value?.mid, s.drive?.mediaId, switches)) && takeUp()
     } catch (e) {
-      if (e !== CANCELLED) notifyError(String(e))
+      if (e !== CANCELLED) notifyError(e)
       return
     } finally {
       starting = false
@@ -487,7 +494,7 @@ export const useProcess = defineStore('process', () => {
     // Declined before anything started: stay on the burn page with its buttons.
     if (!confirmed || !request.value) return
     status.value = 'running'
-    stopping.value = false
+    stopping.value = stopped.value = false
     failureText.value = ''
     const req = request.value
     const began = Date.now()
@@ -575,8 +582,9 @@ export const useProcess = defineStore('process', () => {
       // A tool may report 100% on its way out of a failed write: the figure would claim a finished step.
       percent.value = null
       const terminated = rewritable ? 'process.terminatedRw' : 'process.terminatedBad'
-      failureText.value = stopping.value ? () => t(terminated) : s.error
-      canReport.value = !stopping.value && reportable(s.error)
+      failureText.value = stopping.value ? () => t(terminated) : stopped.value ? () => t('burn.midDeclined') : s.error
+      stopped.value ||= stopping.value
+      canReport.value = !stopped.value && reportable(s.error)
       status.value = 'failed'
       const stepAtFail = req.steps[stepIndex.value]
       const context = {
@@ -590,7 +598,7 @@ export const useProcess = defineStore('process', () => {
         reason: terminated,
         drive: captureDrive(s.drive),
       }
-      if (stopping.value) recordDiag('process', 'stopped', context)
+      if (stopped.value) recordDiag('process', 'stopped', context)
       else recordFailure('process', s.error || say(failureText.value), context)
     }
     stopping.value = false
@@ -633,7 +641,7 @@ export const useProcess = defineStore('process', () => {
     if (seen === 'busy') return 'drive.busy'
     if (seen === 'settling') return 'drive.probing'
     // Only a disc gone for longer than a drive takes to find it again was really let out.
-    return seen === 'empty' && seconds > EJECTED_SECONDS ? 'cal.reinsert' : 'cal.waitDisc'
+    return seen === 'empty' && seconds > EJECTED_SECONDS ? 'disc.putBack' : 'cal.waitDisc'
   }
 
   function listen() {
@@ -650,5 +658,5 @@ export const useProcess = defineStore('process', () => {
     })
   }
 
-  return { request, burned, burnRecord, written, status, stepIndex, percent, message, failure, canReport, stopping, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, openErase, start, redo, stop, close, listen, pendingAsk, answerAsk }
+  return { request, burned, burnRecord, written, status, stepIndex, percent, message, failure, canReport, stopping, stopped, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, openErase, start, redo, stop, close, listen, pendingAsk, answerAsk }
 })

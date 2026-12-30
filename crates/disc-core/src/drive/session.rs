@@ -8,6 +8,8 @@
 use super::{burner, image_fits, native_list, DiscUse, OpticalDriveInfo, TimedDrive};
 use crate::calib::disc_check::{self, DiscKind};
 use crate::media::Media;
+use crate::say;
+use crate::words::{because, cancelled, CANCELLED};
 use serde::Serialize;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -30,8 +32,6 @@ const REGISTER: Duration = Duration::from_secs(20);
 const MISREAD: Duration = Duration::from_secs(90);
 /// Answers in a row without a drive before the page is told it is gone.
 const MISSES: u32 = 3;
-
-pub const STUCK_MESSAGE: &str = "系统的光驱服务没有响应。重新插拔光驱，还不行就重启电脑";
 
 /// Where a drive is on the way to being usable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -238,7 +238,7 @@ impl Session {
     /// Waits its turn at the drive `key`, asking the drive nothing yet.
     pub fn claim(key: &str, cancel: &AtomicBool) -> Result<Self, String> {
         let working = Working::new();
-        let turn = turn(&|| cancel.load(Ordering::Relaxed)).ok_or("已取消")?;
+        let turn = turn(&|| cancel.load(Ordering::Relaxed)).ok_or(CANCELLED)?;
         let known = held(&KNOWN);
         let drive = known.drives.iter().find(|d| d.key == key).cloned();
         let alone = known.drives.len() == 1;
@@ -318,15 +318,15 @@ impl Session {
     pub fn erase(&mut self, disc_id: Option<&str>, cancel: &AtomicBool, on_wait: OnWait) -> Result<(), String> {
         check_disc(&self.drive, disc_id)?;
         if !self.drive.erase_first {
-            return Err(if self.drive.disc == DiscUse::Blank { "这张光盘是空白的，不需要擦除" } else { "这个平台不能单独擦除光盘，刻录时会直接覆盖" }.into());
+            return Err(say!(if self.drive.disc == DiscUse::Blank { "disc.alreadyBlank" } else { "disc.noErase" }));
         }
         let was = self.drive.clone();
         self.doing(Did::Erased);
         super::erase(&self.drive.id, cancel)?;
         self.settle(REREAD, cancel, on_wait)?;
         match self.drive.disc {
-            DiscUse::None => Err("擦除后光驱里没有光盘，可能已被弹出。请放回光盘再试".into()),
-            _ if !still(&was, &self.drive, Did::Erased, true) => Err(REPLACED.into()),
+            DiscUse::None => Err(say!("disc.putBack")),
+            _ if !still(&was, &self.drive, Did::Erased, true) => Err(say!("disc.replaced")),
             _ => Ok(()),
         }
     }
@@ -344,11 +344,11 @@ impl Session {
     ) -> Result<(), String> {
         let d = &self.drive;
         check_disc(d, disc_id)?;
-        let image = std::fs::metadata(iso).map_err(|e| format!("读不到镜像：{e}"))?.len().div_ceil(2048);
+        let image = std::fs::metadata(iso).map_err(|e| because(say!("burn.noImage"), e))?.len().div_ceil(2048);
         let room = Media::of_type(&d.media_type).map_or(0, |m| d.total_sectors.saturating_sub(super::burner_overhead(m)));
         image_fits(image, room as u64)?;
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return cancelled();
         }
         self.doing(Did::Burned);
         #[cfg(target_os = "windows")]
@@ -359,8 +359,6 @@ impl Session {
         burner::burn(&burner::burn_command(&d.id, iso, speed, verify, d.disc)?, &cancel, &mut |p| on_progress(p))
     }
 }
-
-const REPLACED: &str = "光驱里的光盘已更换，请重新确认要刻录的光盘";
 
 fn seen(drive: Option<&OpticalDriveInfo>, stuck: bool, busy: bool) -> Seen {
     match drive {
@@ -386,7 +384,7 @@ fn settled(
     let mut waited = [Duration::ZERO; 6];
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return cancelled();
         }
         let asked = clock();
         let (now, drive) = ask();
@@ -398,14 +396,14 @@ fn settled(
                 return Ok(d);
             }
             (Seen::Empty, Some(d)) => (empty, Ok(d)),
-            (Seen::Stuck, _) => (STUCK, Err(STUCK_MESSAGE)),
-            (Seen::Busy, _) => (READING, Err("光驱一直没有响应，可能读不动这张光盘。请取出光盘，或重新插拔光驱")),
-            (Seen::Settling, _) => (READING, Err("系统一直没有读出这张光盘。请重新放入，或换一张盘")),
-            _ => (GONE, Err("找不到光驱，连接可能已断开。请重新插拔光驱")),
+            (Seen::Stuck, _) => (STUCK, Err("drive.stuck")),
+            (Seen::Busy, _) => (READING, Err("drive.busyLong")),
+            (Seen::Settling, _) => (READING, Err("drive.probingLong")),
+            _ => (GONE, Err("drive.lost")),
         };
         let so_far = &mut waited[now as usize];
         if *so_far >= patience {
-            return over.map_err(String::from);
+            return over.map_err(|key| say!(key));
         }
         on_wait(now, *so_far);
         spoken = true;
@@ -417,17 +415,17 @@ fn settled(
 /// `disc_id` is the disc the user agreed to; another one needs their word first.
 fn check_disc(d: &OpticalDriveInfo, disc_id: Option<&str>) -> Result<(), String> {
     match d.disc {
-        DiscUse::None => return Err("光驱里没有光盘".into()),
-        DiscUse::Unsupported => return Err(format!("目前只支持 DVD 和 CD 光盘，这张是 {}", d.media_type)),
-        DiscUse::Written => return Err("这张盘已经刻过，不能再写。请换一张空白光盘".into()),
+        DiscUse::None => return Err(say!("drive.noDisc")),
+        DiscUse::Unsupported => return Err(say!("drive.unsupported", type = d.media_type)),
+        DiscUse::Written => return Err(say!("drive.written")),
         DiscUse::Blank | DiscUse::Erasable => {}
     }
     if cfg!(target_os = "linux") && Media::of_type(&d.media_type) == Some(Media::Cd) {
-        return Err("Linux 暂不支持刻录 CD 光盘，目前仅支持 DVD".into());
+        return Err(say!("disc.linuxCd"));
     }
     // What is written on a disc is only given up when that very disc was agreed to.
     if d.disc == DiscUse::Erasable && !d.erase_first && d.disc_id.is_none() {
-        return Err("无法取得光盘的换盘序号，不能安全地覆盖这张光盘".into());
+        return Err(say!("disc.unidentified"));
     }
     let another = match (d.disc_id.as_deref(), disc_id) {
         (Some(now), Some(agreed)) => now != agreed,
@@ -435,7 +433,7 @@ fn check_disc(d: &OpticalDriveInfo, disc_id: Option<&str>) -> Result<(), String>
         (None, _) => false,
     };
     if another {
-        return Err(REPLACED.into());
+        return Err(say!("disc.replaced"));
     }
     Ok(())
 }
@@ -485,7 +483,7 @@ mod tests {
         }
         let (back_and_forth, _) = run(&(0..400).map(|i| (if i % 2 == 0 { Seen::Gone } else { Seen::Settling }, None)).collect::<Vec<_>>(), 0, None);
         assert!(back_and_forth.is_err());
-        assert_eq!(run(&[(Seen::Settling, None)], 0, Some(4)), (Err("已取消".into()), 4));
+        assert_eq!(run(&[(Seen::Settling, None)], 0, Some(4)), (cancelled(), 4));
     }
 
     #[test]
@@ -553,16 +551,16 @@ mod tests {
         let blank = drive("a", DiscUse::Blank);
         assert!(check_disc(&id(blank.clone(), Some("1")), Some("1")).is_ok());
         // Of the same size and kind, and still another disc.
-        assert!(check_disc(&id(blank.clone(), Some("2")), Some("1")).unwrap_err().contains("更换"));
+        assert!(check_disc(&id(blank.clone(), Some("2")), Some("1")).unwrap_err().eq(&say!("disc.replaced")));
         // A system that gives discs no names still burns blank ones.
         assert!(check_disc(&id(blank, None), None).is_ok());
         let written = OpticalDriveInfo { erase_first: true, ..drive("a", DiscUse::Erasable) };
         assert!(check_disc(&id(written.clone(), Some("1")), Some("1")).is_ok());
-        assert!(check_disc(&id(written, Some("1")), None).unwrap_err().contains("更换"));
+        assert!(check_disc(&id(written, Some("1")), None).unwrap_err().eq(&say!("disc.replaced")));
         let in_place = drive("a", DiscUse::Erasable);
-        assert!(check_disc(&id(in_place, None), None).unwrap_err().contains("换盘序号"));
-        assert!(check_disc(&drive("a", DiscUse::None), None).unwrap_err().contains("没有光盘"));
-        assert!(check_disc(&drive("a", DiscUse::Written), None).unwrap_err().contains("已经刻过"));
+        assert!(check_disc(&id(in_place, None), None).unwrap_err().eq(&say!("disc.unidentified")));
+        assert!(check_disc(&drive("a", DiscUse::None), None).unwrap_err().eq(&say!("drive.noDisc")));
+        assert!(check_disc(&drive("a", DiscUse::Written), None).unwrap_err().eq(&say!("drive.written")));
         assert!(check_disc(&OpticalDriveInfo { media_type: "BD-R".into(), ..drive("a", DiscUse::Unsupported) }, None).unwrap_err().contains("BD-R"));
     }
 }

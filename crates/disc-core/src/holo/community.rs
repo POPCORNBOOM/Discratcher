@@ -7,6 +7,8 @@
 
 use super::model3d::Scene;
 use super::project::{self, ASSETS_DIR, DESIGN_FILE};
+use crate::say;
+use crate::words::{because, internal, unread, unwritten};
 use sha2::{Digest, Sha256};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -91,9 +93,9 @@ pub struct Index {
 impl Index {
     /// The index as published, without anything withdrawn or unreadable by this app.
     pub fn parse(bytes: &[u8]) -> Result<Index, String> {
-        let mut index: Index = serde_json::from_slice(bytes).map_err(|e| format!("模板索引无法读取：{e}"))?;
+        let mut index: Index = serde_json::from_slice(bytes).map_err(|e| because(say!("wizard.communityFailed"), e))?;
         if index.format != FORMAT {
-            return Err(format!("不支持的模板索引格式：{}", index.format));
+            return Err(because(say!("design.newer"), format_args!("index format {}", index.format)));
         }
         let blocked = index.blocked.clone();
         index.templates.retain(|t| !blocked.contains(&t.id) && t.files.iter().all(|f| safe_path(&f.path)));
@@ -117,12 +119,12 @@ fn safe_path(path: &str) -> bool {
 pub fn export(scene: &Scene, name: &str, description: &str, thumb_png: &[u8], app: &str, out: &Path) -> Result<u64, String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
-        return Err("模板名称需要 1 到 60 个字".into());
+        return Err(say!("holo.submitName"));
     }
-    let lamp_mm = scene.lamp_mm.ok_or("设计没有记录灯光位置")?;
+    let lamp_mm = scene.lamp_mm.ok_or_else(|| internal("the design has no lamp"))?;
     let distance_mm = scene.distance_mm.unwrap_or(350.0);
     if !thumb_png.starts_with(b"\x89PNG") {
-        return Err(crate::internal("缩略图不是 PNG"));
+        return Err(internal("the thumbnail is not a PNG"));
     }
     let staging = std::env::temp_dir().join(format!("discratcher-submit-{}-{}", std::process::id(), sha256_hex(out.to_string_lossy().as_bytes()).get(..8).unwrap_or("x")));
     let _ = std::fs::remove_dir_all(&staging);
@@ -132,17 +134,17 @@ pub fn export(scene: &Scene, name: &str, description: &str, thumb_png: &[u8], ap
         scene.data = None;
         scene.description = Some(description.trim().to_string()).filter(|d| !d.is_empty());
         project::save(&staging, &scene)?;
-        let mut files: Vec<(String, Vec<u8>)> = vec![(DESIGN_FILE.into(), std::fs::read(staging.join(DESIGN_FILE)).map_err(|e| e.to_string())?)];
-        let mut assets: Vec<_> = std::fs::read_dir(staging.join(ASSETS_DIR)).map_err(|e| e.to_string())?.flatten().filter(|e| e.path().is_file()).collect();
+        let mut files: Vec<(String, Vec<u8>)> = vec![(DESIGN_FILE.into(), std::fs::read(staging.join(DESIGN_FILE)).map_err(unread(&staging))?)];
+        let mut assets: Vec<_> = std::fs::read_dir(staging.join(ASSETS_DIR)).map_err(unread(&staging))?.flatten().filter(|e| e.path().is_file()).collect();
         assets.sort_by_key(|e| e.file_name());
         for e in assets {
             let rel = format!("{ASSETS_DIR}/{}", e.file_name().to_string_lossy());
-            files.push((rel, std::fs::read(e.path()).map_err(|e| e.to_string())?));
+            files.push((rel, std::fs::read(e.path()).map_err(unread(e.path()))?));
         }
         files.push((THUMB_FILE.into(), thumb_png.to_vec()));
         let total: u64 = files.iter().map(|(_, b)| b.len() as u64).sum();
         if total > MAX_PACKAGE_BYTES {
-            return Err(format!("投稿包有 {:.1} MB，超过了 {} MB 的上限：请换用小一些的图片或模型", total as f64 / 1048576.0, MAX_PACKAGE_BYTES >> 20));
+            return Err(say!("holo.submitTooBig", size = format_args!("{:.1}", total as f64 / 1048576.0), max = MAX_PACKAGE_BYTES >> 20));
         }
         let manifest = Manifest {
             format: FORMAT,
@@ -154,16 +156,16 @@ pub fn export(scene: &Scene, name: &str, description: &str, thumb_png: &[u8], ap
             files: files.iter().map(|(path, b)| FileEntry { path: path.clone(), size: b.len() as u64, sha256: sha256_hex(b) }).collect(),
         };
         let tmp = out.with_extension("zip.tmp");
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&tmp).map_err(|e| format!("无法写入投稿包：{e}"))?);
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&tmp).map_err(unwritten(out))?);
         // Pictures and models are compressed already; stored entries open anywhere.
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(internal)?;
         for (path, bytes) in std::iter::once((MANIFEST_FILE.to_string(), manifest_bytes)).chain(files) {
-            zip.start_file(path, opts).map_err(|e| e.to_string())?;
-            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            zip.start_file(path, opts).map_err(internal)?;
+            zip.write_all(&bytes).map_err(unwritten(out))?;
         }
-        zip.finish().map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, out).map_err(|e| format!("无法写入投稿包：{e}"))?;
+        zip.finish().map_err(internal)?;
+        std::fs::rename(&tmp, out).map_err(unwritten(out))?;
         Ok(std::fs::metadata(out).map(|m| m.len()).unwrap_or(total))
     })();
     let _ = std::fs::remove_dir_all(&staging);
@@ -190,11 +192,11 @@ pub fn install(root: &Path, t: &Template, fetch: &mut dyn FnMut(&str) -> Result<
     if dir.join(DESIGN_FILE).is_file() {
         return match source_of(&dir) {
             Some(s) if s.id == t.id && s.version == t.version => Ok(dir),
-            _ => Err("已存在同名模板".into()),
+            _ => Err(say!("holo.folderOccupied")),
         };
     }
     if !t.files.iter().any(|f| f.path == DESIGN_FILE) || !t.files.iter().all(|f| safe_path(&f.path)) {
-        return Err("模板的文件列表不完整".into());
+        return Err(because(say!("wizard.badDownload"), format_args!("the file list of {}", t.id)));
     }
     let tmp = dir.with_extension("part");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -202,17 +204,17 @@ pub fn install(root: &Path, t: &Template, fetch: &mut dyn FnMut(&str) -> Result<
         for f in &t.files {
             let bytes = fetch(&f.path)?;
             if bytes.len() as u64 != f.size || sha256_hex(&bytes) != f.sha256.to_ascii_lowercase() {
-                return Err(format!("文件 {} 校验失败，已丢弃", f.path));
+                return Err(because(say!("wizard.badDownload"), &f.path));
             }
             let at = tmp.join(&f.path);
             if let Some(parent) = at.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(parent).map_err(unwritten(parent))?;
             }
-            std::fs::write(&at, bytes).map_err(|e| e.to_string())?;
+            std::fs::write(&at, bytes).map_err(unwritten(&at))?;
         }
-        std::fs::create_dir_all(tmp.join(ASSETS_DIR)).map_err(|e| e.to_string())?;
-        std::fs::write(tmp.join(SOURCE_FILE), serde_json::to_vec_pretty(t).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &dir).map_err(|e| format!("无法保存模板：{e}"))?;
+        std::fs::create_dir_all(tmp.join(ASSETS_DIR)).map_err(unwritten(&tmp))?;
+        std::fs::write(tmp.join(SOURCE_FILE), serde_json::to_vec_pretty(t).map_err(internal)?).map_err(unwritten(&tmp))?;
+        std::fs::rename(&tmp, &dir).map_err(unwritten(&dir))?;
         Ok(dir.clone())
     })();
     if result.is_err() {

@@ -4,6 +4,8 @@
 
 use base64::Engine;
 use disc_core::holo::community::{self, Index, Template};
+use disc_core::say;
+use disc_core::words::{because, internal, unwritten};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -23,8 +25,8 @@ fn mirrors(reference: &str, path: &str) -> [String; 2] {
 }
 
 fn root(app: &AppHandle) -> Result<PathBuf, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("community");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = app.path().app_data_dir().map_err(internal)?.join("community");
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     Ok(dir)
 }
 
@@ -35,7 +37,7 @@ fn client() -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(6))
         .timeout(Duration::from_secs(60))
         .build()
-        .map_err(|e| e.to_string())
+        .map_err(internal)
 }
 
 /// `path` at `reference`, from the mirror that answered last, then the others.
@@ -60,7 +62,7 @@ async fn fetch(client: &reqwest::Client, reference: &str, path: &str) -> Result<
             Err(e) => last = e,
         }
     }
-    Err(format!("无法连接模板库：{last}"))
+    Err(because(say!("wizard.communityFailed"), last))
 }
 
 #[derive(serde::Serialize)]
@@ -84,7 +86,7 @@ async fn dist_now(client: &reqwest::Client) -> Result<String, String> {
     }
     let sha = r.text().await.map_err(|e| e.to_string())?;
     let sha = sha.trim();
-    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(sha.into()) } else { Err("无法读取模板库版本".into()) }
+    if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(sha.into()) } else { Err("not a commit".into()) }
 }
 
 /// The library's templates: fresh when a mirror answers, else as kept from last time. `latest`,
@@ -117,7 +119,7 @@ pub async fn community_index(app: AppHandle, latest: Option<bool>) -> Result<Lis
 #[tauri::command]
 pub async fn community_thumb(app: AppHandle, path: String) -> Result<String, String> {
     if !path.starts_with("thumbs/") || path.contains("..") || path.contains('\\') {
-        return Err(disc_core::internal("缩略图路径无效"));
+        return Err(internal(path));
     }
     let kept = root(&app)?.join(&path);
     let bytes = match std::fs::read(&kept) {
@@ -150,19 +152,19 @@ pub async fn community_template_download(app: AppHandle, template: Template) -> 
         }
         let t = template.clone();
         let root = root.clone();
-        crate::blocking(move || community::install(&root, &t, &mut |p| files.remove(p).ok_or_else(|| format!("模板文件缺失：{p}"))).map(|_| ())).await?;
+        crate::blocking(move || community::install(&root, &t, &mut |p| files.remove(p).ok_or_else(|| internal(p))).map(|_| ())).await?;
     }
-    installed.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| "模板路径无效".into())
+    installed.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or_else(|| internal("the template folder has no name"))
 }
 
 /// Write a submission package for `scene` in the app's cache, for the user to drop into the
 /// submission form; `thumb` is a PNG data URL. Returns where it is.
 #[tauri::command]
 pub async fn community_export(app: AppHandle, scene: disc_core::holo::model3d::Scene, name: String, description: String, thumb: String) -> Result<String, String> {
-    let png = thumb.split_once("base64,").map(|(_, b)| b).ok_or_else(|| disc_core::internal("缩略图不是数据网址"))?;
-    let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| e.to_string())?;
+    let png = thumb.split_once("base64,").map(|(_, b)| b).ok_or_else(|| internal("the thumbnail is not a data URL"))?;
+    let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(internal)?;
     let dir = crate::cache_root(&app)?.join("submissions");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(unwritten(&dir))?;
     let file: String = name.trim().chars().map(|c| if r#"/\:*?"<>|"#.contains(c) || c.is_control() { '_' } else { c }).collect();
     let out = dir.join(format!("{}.zip", if file.is_empty() { "template".into() } else { file }));
     crate::blocking(move || {

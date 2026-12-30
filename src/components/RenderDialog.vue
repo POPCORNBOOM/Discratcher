@@ -2,7 +2,7 @@
   <UiDialog :title="t('render.title')" @close="$emit('close')">
     <div class="shot">
       <img v-if="shown" :src="shown" alt="" />
-      <span v-else-if="error" class="small muted">{{ error }}</span>
+      <UiMessage v-else-if="error" class="small muted" :text="error" />
       <span v-else class="small muted">{{ t('holo.previewSolve') }}</span>
     </div>
     <UiSegmented v-model="look" :options="looks" :aria-label="t('render.look')" />
@@ -29,7 +29,9 @@ import { mdiExportVariant } from '@mdi/js'
 import { computed, ref, watch } from 'vue'
 import type { RenderLook } from '../holo/renders'
 import { t } from '../i18n'
+import { worded } from '../messages'
 import UiButton from './UiButton.vue'
+import UiMessage from './UiMessage.vue'
 import UiDialog from './UiDialog.vue'
 import UiSegmented from './UiSegmented.vue'
 import UiSlider from './UiSlider.vue'
@@ -66,7 +68,7 @@ watch(look, async (want) => {
   } catch (e) {
     if (look.value !== want) return
     shown.value = ''
-    error.value = String(e)
+    error.value = worded(e)
   }
 }, { immediate: true })
 </script>

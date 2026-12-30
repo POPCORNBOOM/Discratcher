@@ -87,7 +87,7 @@ async function readFile() {
     file.value = path
     chosen.value = '0'
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     reading.value = false
   }
@@ -129,7 +129,7 @@ async function save() {
     notifySuccess(t('import.saved'))
     emit('close')
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     saving.value = false
   }

@@ -9,6 +9,7 @@
 <script setup lang="ts">
 import { mdiInformationOutline } from '@mdi/js'
 import { computed } from 'vue'
+import { driveTrouble } from '../disc'
 import { t } from '../i18n'
 import { useStudio } from '../stores/studio'
 import type { OpticalDriveInfo } from '../types'
@@ -35,18 +36,7 @@ const options = computed(() =>
 )
 // The disc names itself; the drive only says what it can see of it.
 const mid = computed(() => s.drive?.mediaId ?? '')
-const status = computed(() => {
-  const d = s.drive
-  if (!d) return t(s.driveStuck ? 'drive.stuck' : s.driveBusy ? 'drive.busy' : 'drive.none')
-  if (d.probing) return t('drive.probing')
-  switch (d.disc) {
-    case 'none': return t('drive.noDisc')
-    case 'unsupported': return t('drive.unsupported', { type: d.mediaType })
-    case 'blank': return t('drive.blank')
-    case 'erasable': return t('drive.rewritable')
-    default: return t('drive.written')
-  }
-})
+const status = computed(() => driveTrouble(s) || t({ blank: 'drive.blank', erasable: 'drive.rewritable' }[s.drive!.disc as string] ?? 'drive.written'))
 </script>
 
 <style scoped>

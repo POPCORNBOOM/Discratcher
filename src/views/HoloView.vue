@@ -19,7 +19,7 @@
 
         <div v-if="loadError" class="notice error">
           <UiIcon :path="mdiAlertOctagonOutline" />
-          <div class="grow">{{ loadError }}</div>
+          <UiMessage class="grow" :text="loadError" />
           <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="loadError = ''" />
         </div>
 
@@ -225,6 +225,7 @@ import UiAccordion from '../components/UiAccordion.vue'
 import UiAdvanced from '../components/UiAdvanced.vue'
 import UiButton from '../components/UiButton.vue'
 import UiIcon from '../components/UiIcon.vue'
+import UiMessage from '../components/UiMessage.vue'
 import UiSection from '../components/UiSection.vue'
 import UiSegmented from '../components/UiSegmented.vue'
 import UiSwitch from '../components/UiSwitch.vue'
@@ -288,7 +289,8 @@ import { hasActiveCrop } from '../holo/cropGlsl'
 import { pickReason } from '../calibrationOptions'
 import { issueOf, mediaOf, sizeCm } from '../catalog'
 import { t } from '../i18n'
-import { notifyError, notifySuccess } from '../notices'
+import { worded } from '../messages'
+import { notifyError, notifySuccess, notifyWarning } from '../notices'
 import { useProcess, type BurnPlan, type DiscPicture, type StepContext, type ViewingSetup } from '../stores/process'
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio } from '../stores/studio'
@@ -562,7 +564,7 @@ async function addModelPath(path: string, displayName?: string) {
     selectItems([obj.id])
     tab.value = 'edit'
   } catch (e) {
-    loadError.value = String(e)
+    loadError.value = worded(e)
   } finally {
     loadingMesh.value = false
   }
@@ -675,7 +677,7 @@ async function addMaskCrop() {
     const [a] = await readPictures([file])
     addCrop(makeMaskCrop(file, a))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -694,7 +696,7 @@ async function replaceSelectedMaskImage() {
     c.channel = a.hasAlpha ? 'alpha' : 'luma'
     syncPickedCrops()
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -846,7 +848,7 @@ async function addImagePaths(files: string[]) {
     selectItems([q.items[0].id])
     tab.value = 'edit'
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -903,7 +905,7 @@ const { reliefOf, makeRelief, changeRelief, reliefBusy } = useRelief({
   find: (id) => scenePictures.value.find((i) => i.id === id),
   read: readPictures,
   step: pushHistory,
-  failed: (e) => notifyError(String(e)),
+  failed: (e) => notifyError(e),
 })
 /** The picture waiting for the depth model to be installed. */
 const depthFor = ref('')
@@ -915,7 +917,7 @@ async function giveDepth(id: string) {
   try {
     await makeRelief(id, DEFAULT_RELIEF)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 function installForDepth(from: string | null) {
@@ -943,7 +945,7 @@ async function addText() {
     selectItems([img.id])
     tab.value = 'edit'
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -970,7 +972,7 @@ async function changeText(change: Partial<DiscText>, step: boolean) {
     Object.assign(img, drawn, { name: now.text.text, text: now.text })
     layText(img, now.text, place, across)
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     if (drawing === now) drawing = null
   }
@@ -1041,7 +1043,7 @@ async function setPicturesColour(colour: boolean) {
       const img = scenePictures.value.find((x) => x.id === i.id)
       if (img?.colour === colour) Object.assign(img, drawn)
     } catch (e) {
-      notifyError(String(e))
+      notifyError(e)
     }
   }
 }
@@ -1084,7 +1086,7 @@ async function addFrames(img: HoloImage) {
     setFrames(img, [...rows, ...picked.map((path, k) => ({ ...last, id: crypto.randomUUID(), path, name: fileName(path), width: read[k].width, height: read[k].height }))])
     expandedId.value = img.id
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -1301,7 +1303,7 @@ async function renameDesign(name: string) {
     void loadRecents()
     notifySuccess(t('holo.renamed', { name: fileName(next) }))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -1327,7 +1329,7 @@ async function saveAsTemplate(overwrite = false) {
     await call('design_template_save', { name, scene: cloneScene(scene.value) })
     notifySuccess(t('holo.templateSaved', { name }))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -1355,7 +1357,7 @@ async function submitTemplate() {
     await openInBrowser(submissionUrl(name, description))
     notifySuccess(t('holo.submitReady'))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -1439,7 +1441,7 @@ async function saveRender({ look, px, frames }: RenderChoice) {
     renderOpen.value = false
     notifySuccess(t('render.saved', { name: fileName(out) }))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   } finally {
     renderBusy.value = false
   }
@@ -1506,7 +1508,7 @@ async function devThumb() {
     if (!png) return
     await revealPath(await call<string>('dev_image_save', { png }))
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 
@@ -1541,7 +1543,7 @@ async function commitSaveDesign(dir: string, rememberLocation?: string): Promise
     }
     return true
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
     return false
   }
 }
@@ -1588,7 +1590,7 @@ async function openDesignAt(path: string) {
       if (opened.dir && !opened.thumbsCurrent && !missingFiles.value.length) void refreshThumbs(opened.dir)
     } catch (e) {
       home.value = from
-      notifyError(String(e))
+      notifyError(e)
       void loadRecents()
     }
   })
@@ -1793,7 +1795,7 @@ async function solveScene() {
     }
   } catch (e) {
     solvedVersion = sceneVersion
-    solveError = String(e)
+    solveError = worded(e)
     notifyError(solveError)
   } finally {
     solving = false
@@ -1848,7 +1850,7 @@ const BURN_PICTURE_PX = 1024
 /** The design's burn with the calibration selected now; null, having said why, when it cannot be. */
 function burnPlan(): BurnPlan | null {
   if (burnReason.value) {
-    notifyError(burnReason.value)
+    notifyWarning(burnReason.value)
     return null
   }
   const { note, build } = discImage()
@@ -1874,7 +1876,7 @@ function burnDesign() {
 /** The design's image written to a file the user picks; nothing touches a disc. */
 async function exportDesignIso() {
   if (burnReason.value) {
-    notifyError(burnReason.value)
+    notifyWarning(burnReason.value)
     return
   }
   const out = await pickSavePath(`${designName.value}.iso`)

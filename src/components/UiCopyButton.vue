@@ -15,7 +15,7 @@ async function copy() {
     await navigator.clipboard.writeText(props.text)
     emit('copied')
   } catch (e) {
-    notifyError(String(e))
+    notifyError(e)
   }
 }
 </script>

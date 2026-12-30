@@ -6,6 +6,8 @@
 //! 0x200, called every half second while writing), and .NET cannot implement one by hand,
 //! which is why this lives here in Rust rather than in a helper script.
 
+use crate::say;
+use crate::words::{because, cancelled, internal};
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +78,7 @@ impl Variant {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let b = unsafe { SysAllocString(wide.as_ptr()) };
         if b.is_null() {
-            return Err("无法分配字符串".into());
+            return Err(internal("SysAllocString"));
         }
         let mut out = Variant::empty();
         out.vt = VT_BSTR;
@@ -263,7 +265,7 @@ impl Object {
     }
 
     fn number(&self, name: &str) -> Result<i64, String> {
-        self.get(name)?.as_i64().ok_or_else(|| format!("{name} 不是数字"))
+        self.get(name)?.as_i64().ok_or_else(|| internal(format_args!("IMAPI {name} is not a number")))
     }
 
     fn put(&self, name: &str, value: Variant) -> Result<(), String> {
@@ -429,10 +431,10 @@ fn set_verification(format: &Object, verify: bool) -> Result<i32, String> {
         let read = (vt.get_level)(v as *mut c_void, &mut now);
         (vt.release)(v as *mut c_void);
         if hr < 0 {
-            return Err(format!("设置刻录后校验失败 (0x{:08X})", hr as u32));
+            return Err(format!("not set, 0x{:08X}", hr as u32));
         }
         if read >= 0 && now != level {
-            return Err(format!("刻录后校验级别为 {now}，应为 {level}"));
+            return Err(format!("level {now} instead of {level}"));
         }
         Ok(level)
     }
@@ -472,7 +474,7 @@ impl TrayLock {
         let mut sense = [0u8; 18];
         let hr = unsafe { ((*(*self.0).vtbl).send_command_no_data)(self.0 as *mut c_void, cdb.as_ptr(), cdb.len() as u32, sense.as_mut_ptr(), 10) };
         if hr < 0 {
-            return Err(format!("无法锁定托盘 (0x{:08X})", hr as u32));
+            return Err(format!("not locked, 0x{:08X}", hr as u32));
         }
         Ok(())
     }
@@ -521,7 +523,7 @@ impl Fault {
 /// Windows' own burning component failing before the drive is even asked: which call it was
 /// only matters to a report, so it stays behind the words with the code.
 fn component_failure(call: &str, hr: HResult) -> String {
-    format!("Windows 的刻录组件无法正常工作，请重启电脑后重试；仍失败可能是系统组件缺失或损坏（{call}，0x{:08X}）", hr as u32)
+    because(say!("drive.component"), format_args!("{call}, 0x{:08X}", hr as u32))
 }
 
 unsafe fn read_bstr(b: BStr) -> String {
@@ -537,15 +539,15 @@ unsafe fn read_bstr(b: BStr) -> String {
 /// IMAPI_FORMAT2_DATA_WRITE_ACTION, from imapi2.idl.
 fn phase_name(action: i64) -> &'static str {
     match action {
-        0 => "校验介质",
-        1 => "格式化介质",
-        2 => "初始化光驱",
-        3 => "校准激光功率",
-        4 => "写入数据",
-        5 => "封盘",
-        6 => "写入完成",
-        7 => "校验刻录结果",
-        _ => "写入中",
+        0 => "validating the disc",
+        1 => "formatting",
+        2 => "preparing the drive",
+        3 => "calibrating the laser",
+        4 => "writing",
+        5 => "finalizing",
+        6 => "written",
+        7 => "verifying",
+        _ => "working",
     }
 }
 
@@ -677,7 +679,7 @@ unsafe extern "system" fn sink_invoke(
     trace(&format!("event: total={total}"));
     // CurrentAction is IMAPI_FORMAT2_DATA_WRITE_ACTION, an integer, not a string.
     let action_code = progress.number("CurrentAction").ok();
-    let action = action_code.map(phase_name).unwrap_or("写入中");
+    let action = action_code.map(phase_name).unwrap_or("working");
     if let Some(code) = action_code {
         sink.reached.action.fetch_max(code, Ordering::SeqCst);
     }
@@ -747,7 +749,7 @@ fn when_ready<T>(cancel: &AtomicBool, mut ask: impl FnMut() -> Result<T, String>
             answer => return answer,
         }
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return cancelled();
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
@@ -779,7 +781,7 @@ fn find_recorder(drive: &str) -> Result<Object, String> {
             }
         }
     }
-    Err(format!("找不到 {drive} 对应的刻录机"))
+    Err(because(say!("drive.lost"), format_args!("no IMAPI recorder at {drive}")))
 }
 
 /// Burn an image to a drive. The callback runs on IMAPI's own thread, up to twice a second,
@@ -811,10 +813,10 @@ pub fn burn(
     trace(&format!("verification: {verification:?}"));
 
     if !bool_of(format.call("IsRecorderSupported", vec![Variant::from_unknown(recorder.0)])?)? {
-        return Err("这台刻录机不受 Windows 刻录接口支持".into());
+        return Err(because(say!("drive.refused"), "IsRecorderSupported"));
     }
     if !bool_of(when_ready(&cancel, || format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)]))?)? {
-        return Err("这张光盘不能写入".into());
+        return Err(because(say!("disc.notWritable"), "IsCurrentMediaSupported"));
     }
     if speed > 0 {
         // Rotation is left to the drive: asking for pure CAV makes some drives refuse the
@@ -824,7 +826,7 @@ pub fn burn(
             trace(&format!("speed: left to the drive: {e}"));
         }
         if let Ok(current) = format.number("CurrentWriteSpeed") {
-            reporter(0.0, &format!("写入速度 {current} 扇区/秒"));
+            reporter(0.0, &format!("{current} sectors/s"));
         }
     }
 
@@ -838,7 +840,7 @@ pub fn burn(
     if let Ok(free) = format.number("FreeSectorsOnMedia") {
         trace(&format!("free={free} image={image_sectors} overhead={overhead}"));
         if free > 0 && image_sectors + overhead > free {
-            return Err(format!("镜像有 {image_sectors} 个扇区，光盘只能写 {} 个", free - overhead));
+            return Err(because(say!("burn.tooBig"), format_args!("image {image_sectors}, disc {} sectors", free - overhead)));
         }
     }
 
@@ -846,7 +848,7 @@ pub fn burn(
     let mut stream_ptr: *mut c_void = null_mut();
     let hr = unsafe { SHCreateStreamOnFileEx(wide.as_ptr(), 0, 0x80, 0, null_mut(), &mut stream_ptr) };
     if hr < 0 || stream_ptr.is_null() {
-        return Err(format!("无法打开镜像，文件可能已被移走、删除，或正被其他程序占用。请重试（0x{:08X}）", hr as u32));
+        return Err(because(say!("burn.noImage"), format_args!("0x{:08X}", hr as u32)));
     }
     // SHCreateStreamOnFileEx returns an owning IStream (refcount = 1); Object::drop
     // releases it via IUnknown::Release (vtable slot 2) so calibration.iso is not locked.
@@ -886,20 +888,20 @@ pub fn burn(
     let _ = watcher.join();
 
     if cancel.load(Ordering::Relaxed) {
-        return Err("已取消".into());
+        return cancelled();
     }
     if let Err(e) = written {
         let (action, last, sectors) =
             (reached.action.load(Ordering::SeqCst), reached.last_lba.load(Ordering::SeqCst), reached.sectors.load(Ordering::SeqCst));
         trace(&format!("write failed: action={action} last={last} sectors={sectors} {e}"));
         if !super::burner::wrote_everything(action, last, sectors) {
-            return Err(format!("刻录失败：{e}"));
+            return Err(e);
         }
         // The error's advice is for a failed burn; this one is done, and the trace keeps the code.
-        reporter(100.0, "数据已全部写入，光驱收尾时报了错");
+        reporter(100.0, "written; the drive failed to finalize");
         return Ok(());
     }
-    reporter(100.0, "刻录完成");
+    reporter(100.0, "done");
     Ok(())
 }
 
@@ -920,7 +922,7 @@ pub fn erase(drive: &str, cancel: &AtomicBool) -> Result<(), String> {
     let erased = format.call("EraseMedia", Vec::new());
     trace(&format!("erase: returned ok={}", erased.is_ok()));
     drop(tray);
-    erased.map(|_| ()).map_err(|e| format!("擦除失败：{e}"))
+    erased.map(|_| ())
 }
 
 fn bool_of(value: Variant) -> Result<bool, String> {

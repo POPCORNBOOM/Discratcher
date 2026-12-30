@@ -2,6 +2,7 @@
 // what the app says the files need.
 import { computed, ref, watch, type Ref } from 'vue'
 import { call, pickDataSources, pickFolder } from '../api'
+import { worded } from '../messages'
 import type { DiscGeometryPreset } from '../types'
 import { asVolumeLabel, tidyData, type HoloDataArea, type HoloScene } from './scene'
 
@@ -74,7 +75,7 @@ export function useDataRing(opts: {
         dataError.value = ''
       } catch (e) {
         if (ask !== asked) return
-        dataError.value = String(e)
+        dataError.value = worded(e)
       }
     },
     { immediate: true },

@@ -2,6 +2,7 @@
 import { mdiAlertCircleOutline, mdiAlertOutline, mdiCheck } from '@mdi/js'
 import { readonly, ref } from 'vue'
 import { recordDiag, recordFailure } from './diag'
+import { worded } from './messages'
 import { reportable } from './reportable'
 
 export type NoticeTone = 'success' | 'warning' | 'danger'
@@ -29,7 +30,9 @@ export const notifyWarning = (message: string) => {
   add('warning', mdiAlertOutline, message)
   recordDiag('notice', 'warning', { message })
 }
-export const notifyError = (message: string) => {
+export const notifyError = (e: unknown) => {
+  const message = worded(e)
+  if (!message) return
   add('danger', mdiAlertCircleOutline, message)
   recordFailure('notice', message)
 }

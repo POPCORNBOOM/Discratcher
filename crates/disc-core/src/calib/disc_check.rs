@@ -7,6 +7,8 @@ use crate::drive::{DiscUse, TimedDrive};
 use crate::media::Media;
 use crate::iso9660::{calibration_sector, CALIBRATION_VOLUME, FS_LAST_LBA};
 use crate::preset::DiscGeometryPreset;
+use crate::say;
+use crate::words::{because, cancelled, detail};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -107,9 +109,9 @@ pub fn check_calibration_disc(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f64),
 ) -> Result<DiscCheck, String> {
-    let (label, sectors) = volume(drive).ok_or("未识别到文件系统，这不是校准盘")?;
+    let (label, sectors) = volume(drive).ok_or_else(|| because(say!("cal.notCalDisc"), "no volume"))?;
     if label != CALIBRATION_VOLUME {
-        return Err(format!("卷标为「{label}」，这不是校准盘"));
+        return Err(because(say!("cal.notCalDisc"), format_args!("volume {label}")));
     }
     if let Some(e) = short_image(sectors, media) {
         return Err(e);
@@ -119,10 +121,7 @@ pub fn check_calibration_disc(
     }
     if let Ok(capacity) = drive.capacity() {
         if capacity + 16 < sectors {
-            return Err(format!(
-                "盘上只写入了 {capacity} 个扇区，校准镜像共 {sectors} 个（约 {}%），刻录未完成",
-                capacity as u64 * 100 / sectors as u64
-            ));
+            return Err(because(say!("cal.unfinished"), format_args!("{capacity} of {sectors} sectors")));
         }
     }
     let lbas = spot_lbas(sectors);
@@ -131,9 +130,10 @@ pub fn check_calibration_disc(
     // Where each unreadable spot was, and the first error, to name it if it decides.
     let mut failed: Vec<usize> = Vec::new();
     let mut first_error = String::new();
+    let unfinished = |at: u32, why: &str| because(say!("cal.unfinished"), format_args!("nothing reads from LBA {at} of {sectors}, {}", detail(why)));
     for (i, &lba) in lbas.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
+            return cancelled();
         }
         match drive.read_sector(lba, &mut read) {
             Ok(()) => {
@@ -154,10 +154,7 @@ pub fn check_calibration_disc(
                 let last = lbas.len() - 1;
                 if i + 1 < last && failed.len() >= 2 && failed[failed.len() - 2] + 1 == i && drive.read_sector(lbas[last], &mut read).is_err() {
                     let at = lbas[i - 1];
-                    return Err(format!(
-                        "盘面约 {}% 处（LBA {at}）之后无法读取，刻录可能未完成：{first_error}",
-                        at as u64 * 100 / sectors as u64
-                    ));
+                    return Err(unfinished(at, &first_error));
                 }
             }
         }
@@ -170,17 +167,10 @@ pub fn check_calibration_disc(
     let tail = failed.iter().rev().zip((0..lbas.len()).rev()).take_while(|(f, i)| *f == i).count();
     if tail >= 2 {
         let at = lbas[lbas.len() - tail];
-        return Err(format!(
-            "盘面约 {}% 处（LBA {at}）之后无法读取，刻录可能未完成：{first_error}",
-            at as u64 * 100 / sectors as u64
-        ));
+        return Err(unfinished(at, &first_error));
     }
     if failed.len() * 4 > lbas.len() {
-        return Err(format!(
-            "抽查的 {} 个位置中有 {} 个无法读取，请清洁盘面后重试：{first_error}",
-            lbas.len(),
-            failed.len()
-        ));
+        return Err(because(say!("cal.dirty"), format_args!("{} of {} spots do not read, {}", failed.len(), lbas.len(), detail(&first_error))));
     }
     let mut c = verdict(sectors, matched, lbas.len() - failed.len())?;
     c.unreadable = failed.len() as u32;
@@ -193,19 +183,14 @@ fn short_image(sectors: u32, media: Media) -> Option<String> {
     if sectors >= media.ladder().min_sectors {
         return None;
     }
-    if media == Media::Cd {
-        return Some(format!("校准盘仅有 {sectors} 个扇区，不足以测量整张盘"));
-    }
-    Some(format!(
-        "校准盘仅有 {sectors} 个扇区，镜像可能按其他光盘的容量生成，不足以测量整张盘。请换用空白 DVD 重新标定"
-    ))
+    Some(because(say!("cal.tooSmall"), format_args!("{sectors} sectors")))
 }
 
 fn verdict(sectors: u32, matched: usize, read: usize) -> Result<DiscCheck, String> {
     match matched {
         m if m == read => Ok(DiscCheck { sectors, foreign: false, unreadable: 0 }),
         0 => Ok(DiscCheck { sectors, foreign: true, unreadable: 0 }),
-        m => Err(format!("抽查的 {read} 个扇区中有 {} 个内容不符，刻录可能已损坏", read - m)),
+        m => Err(because(say!("cal.damaged"), format_args!("{} of {read} sectors differ", read - m))),
     }
 }
 
@@ -221,10 +206,7 @@ fn check_cd_layout(drive: &mut dyn TimedDrive, lba: u32) -> Result<(), String> {
     let expected = crate::drive::cd_user_offset();
     match crate::ecma130::user_offset_of_raw(&raw) {
         Some(found) if found == expected => Ok(()),
-        Some(found) => Err(format!(
-            "此电脑刻录的 CD，用户数据从扇区第 {found} 字节开始，而程序按第 {expected} 字节计算，刻出的图案会变成噪点。请到 GitHub 反馈"
-        )),
-        None => Err("该 CD 不是数据盘（Mode 1 或 Mode 2 Form 1），不能标定".into()),
+        found => Err(because(say!("cal.cdLayout"), format_args!("user data at byte {found:?} of a sector, {expected} expected"))),
     }
 }
 
@@ -242,20 +224,20 @@ fn dvd_outer_range_mm(total_sectors: u32) -> (f64, f64) {
 /// a DVD's outer radius must match its sector count at nominal pitch. CDs come in too
 /// many lengths for that.
 pub fn spec_problem(p: &DiscGeometryPreset) -> Option<String> {
-    out_of_spec(p).map(|why| format!("测得的{why}，测量结果可能有误。请重新测量"))
+    out_of_spec(p).map(|why| because(say!("cal.suspectErr"), why))
 }
 
 /// Which value lies outside what this kind of disc can be, in words; None when all fit.
 pub fn out_of_spec(p: &DiscGeometryPreset) -> Option<String> {
     let [pitch, inner] = p.media.spec();
-    let mut checks = vec![("轨距", p.base_pitch_um, pitch.0, pitch.1, "µm"), ("内圈半径", p.inner_radius_mm, inner.0, inner.1, "mm")];
+    let mut checks = vec![("spec.pitch", p.base_pitch_um, pitch.0, pitch.1, "µm"), ("spec.inner", p.inner_radius_mm, inner.0, inner.1, "mm")];
     if p.media == Media::Dvd {
         let (lo, hi) = dvd_outer_range_mm(p.total_sectors);
-        checks.push(("外圈半径", p.outer_radius_mm, lo, hi, "mm"));
+        checks.push(("spec.outer", p.outer_radius_mm, lo, hi, "mm"));
     }
     let family = p.media.name();
     checks.iter().find(|(_, v, lo, hi, _)| !(lo..=hi).contains(&v)).map(|(name, v, lo, hi, unit)| {
-        format!("{name}是 {v:.4} {unit}，超出 {family} 的范围（{lo}–{hi} {unit}）")
+        say!("spec.outside", what = say!(name), value = format_args!("{v:.3}"), unit = unit, family = family, lo = lo, hi = hi)
     })
 }
 
@@ -298,7 +280,7 @@ mod tests {
     #[test]
     fn a_cd_sized_image_is_refused() {
         // Issue #8: 702 MB written to a DVD.
-        assert!(short_image(359_849, Media::Dvd).unwrap().contains("其他光盘"));
+        assert!(short_image(359_849, Media::Dvd).unwrap().starts_with(&say!("cal.tooSmall")));
         assert!(short_image(713_936, Media::Dvd).is_none());
         assert!(short_image(DEFAULT_TOTAL_SECTORS, Media::Dvd).is_none());
         assert!(short_image(359_779, Media::Cd).is_none());
@@ -308,7 +290,7 @@ mod tests {
     fn content_decides_between_ours_foreign_and_damaged() {
         assert!(!verdict(10, 32, 32).unwrap().foreign);
         assert!(verdict(10, 0, 32).unwrap().foreign);
-        assert!(verdict(10, 30, 32).unwrap_err().contains("2 个"));
+        assert!(verdict(10, 30, 32).unwrap_err().contains("2 of 32"));
     }
 
     /// A disc that stops reading partway, as an unfinished burn does.
@@ -323,7 +305,7 @@ mod tests {
         }
         fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> {
             if self.1.contains(&lba) {
-                return Err("SCSI 状态 0x02，sense 03/11/00".into());
+                return Err("sense 03/11/00".into());
             }
             self.0.read_sector(lba, buf)
         }
@@ -346,7 +328,7 @@ mod tests {
         // A disc that hardly reads at all is still turned away.
         let mut d = Dusty(SimDrive::demo(), spots.iter().step_by(3).copied().collect());
         let e = check_calibration_disc(&mut d, Media::Dvd, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
-        assert!(e.contains("清洁盘面"), "{e}");
+        assert!(e.starts_with(&say!("cal.dirty")), "{e}");
     }
 
     struct Unfinished(SimDrive, u32);
@@ -359,7 +341,7 @@ mod tests {
         }
         fn read_sector(&mut self, lba: u32, buf: &mut [u8; 2048]) -> Result<(), String> {
             if lba >= self.1 {
-                return Err("介质错误".into());
+                return Err("medium error".into());
             }
             self.0.read_sector(lba, buf)
         }
@@ -399,7 +381,7 @@ mod tests {
     fn a_missing_tail_is_found_without_reading_all_of_it() {
         let mut d = Counting(Unfinished(SimDrive::demo(), DEFAULT_TOTAL_SECTORS * 2 / 3), 0);
         let e = check_calibration_disc(&mut d, Media::Dvd, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
-        assert!(e.contains("之后无法读取"), "{e}");
+        assert!(e.starts_with(&say!("cal.unfinished")), "{e}");
         assert_eq!(d.1, 3, "two misses and the last spot");
     }
 
@@ -407,7 +389,7 @@ mod tests {
     fn an_unreadable_stretch_names_where_it_is() {
         let mut d = Unfinished(SimDrive::demo(), DEFAULT_TOTAL_SECTORS / 2);
         let e = check_calibration_disc(&mut d, Media::Dvd, &AtomicBool::new(false), &mut |_| {}).unwrap_err();
-        assert!(e.contains("无法读取"), "{e}");
+        assert!(e.starts_with(&say!("cal.unfinished")), "{e}");
     }
 
     #[test]
@@ -415,19 +397,19 @@ mod tests {
         let mut p = reference_preset();
         assert_eq!(spec_problem(&p), None);
         p.base_pitch_um = 0.81;
-        assert!(spec_problem(&p).unwrap().contains("轨距"));
+        assert!(spec_problem(&p).unwrap().contains(&say!("spec.pitch")));
         p = reference_preset();
         p.inner_radius_mm = 22.0;
-        assert!(spec_problem(&p).unwrap().contains("内圈半径"));
+        assert!(spec_problem(&p).unwrap().contains(&say!("spec.inner")));
         p = reference_preset();
         p.outer_radius_mm = 60.0;
-        assert!(spec_problem(&p).unwrap().contains("外圈半径"));
+        assert!(spec_problem(&p).unwrap().contains(&say!("spec.outer")));
         // 8 cm mini DVD: ~713936 sectors, outer radius ~38.05 mm.
         p = reference_preset();
         p.total_sectors = 713_936;
         p.outer_radius_mm = 38.05;
         assert_eq!(spec_problem(&p), None);
         p.outer_radius_mm = 42.0;
-        assert!(spec_problem(&p).unwrap().contains("外圈半径"));
+        assert!(spec_problem(&p).unwrap().contains(&say!("spec.outer")));
     }
 }

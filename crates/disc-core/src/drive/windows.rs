@@ -7,7 +7,9 @@
 //! command macOS sends over IOKit.
 
 use super::mmc::{GET_CURRENT_PROFILE, READ_DISC_INFORMATION};
-use super::{action_name, command_failure, mmc, OpticalDriveInfo, TimedDrive, TimedRead};
+use super::{command_failure, mmc, OpticalDriveInfo, TimedDrive, TimedRead};
+use crate::say;
+use crate::words::because;
 use std::ffi::c_void;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
@@ -110,18 +112,16 @@ impl Failure {
         self.sense_key == UNIT_ATTENTION
     }
 
-    /// Named in the message: a sense code alone says nothing about which step failed.
-    /// The SCSI branch explains the code (see `sense_failure`); a place that already
-    /// worded the step itself should not word it again around this text.
     fn text(&self, op: u8) -> String {
-        match self.win32 {
-            Some(c) if c == ACCESS_DENIED => format!("{}被拒绝：需要以管理员身份运行", action_name(op)),
-            Some(c) => {
-                let why = if self.medium_absent() { "光驱中没有光盘，或光驱还没准备好。请放好光盘，稍候重试" } else { super::DRIVE_LOST };
-                command_failure(op, why, &std::io::Error::from_raw_os_error(c).to_string())
-            }
-            None => super::sense_failure(op, self.scsi_status, self.sense_key, self.asc, self.ascq),
-        }
+        let Some(code) = self.win32 else {
+            return super::sense_failure(op, self.scsi_status, self.sense_key, self.asc, self.ascq);
+        };
+        let why = match code {
+            ACCESS_DENIED => "drive.noAccess",
+            _ if self.medium_absent() => "drive.noDisc",
+            _ => "drive.noAnswer",
+        };
+        command_failure(op, why, &std::io::Error::from_raw_os_error(code).to_string())
     }
 }
 
@@ -448,11 +448,8 @@ pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
 
 fn open_rw(id: &str) -> Result<WinDrive, String> {
     open_handle(id, DEVICE_ACCESS).map_err(|code| {
-        if code == ACCESS_DENIED {
-            format!("打不开 {id}：权限不足，需要以管理员身份运行")
-        } else {
-            format!("打不开 {id}：{}", std::io::Error::from_raw_os_error(code))
-        }
+        let key = if code == ACCESS_DENIED { "drive.noAccess" } else { "drive.inUse" };
+        because(say!(key), format_args!("{id}: {}", std::io::Error::from_raw_os_error(code)))
     })
 }
 
@@ -556,12 +553,12 @@ pub fn drive_letter(id: &str) -> Option<String> {
 
 /// The shell's own Eject, the one the drive's context menu runs.
 pub fn eject(id: &str) -> Result<(), String> {
-    let letter = drive_letter(id).ok_or_else(|| "找不到这个光驱的盘符".to_string())?;
+    let letter = drive_letter(id).ok_or_else(|| say!("drive.noLetter"))?;
     let script = format!("(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{letter}').InvokeVerb('Eject')");
     match Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).status() {
         Ok(s) if s.success() => Ok(()),
-        Ok(_) => Err("光驱没有弹出，可能有别的程序正在使用这张光盘".into()),
-        Err(e) => Err(format!("PowerShell 运行不了：{e}")),
+        Ok(_) => Err(say!("drive.notEjected")),
+        Err(e) => Err(because(say!("drive.notEjected"), format_args!("powershell: {e}"))),
     }
 }
 
@@ -647,13 +644,13 @@ pub fn burn(
     cancel: Arc<AtomicBool>,
     on_progress: impl Fn(f64, &str) + Send + Sync + 'static,
 ) -> Result<(), String> {
-    let letter = drive_letter(drive_id).ok_or_else(|| format!("{drive_id} 没有盘符，无法交给刻录机"))?;
+    let letter = drive_letter(drive_id).ok_or_else(|| say!("drive.noLetter"))?;
     super::imapi::burn(&letter, iso, speed, verify, cancel, on_progress)
 }
 
 /// Quick-erases a written rewritable disc before it is burned again.
 pub fn erase(drive_id: &str, cancel: &AtomicBool) -> Result<(), String> {
-    let letter = drive_letter(drive_id).ok_or_else(|| format!("{drive_id} 没有盘符，无法交给刻录机"))?;
+    let letter = drive_letter(drive_id).ok_or_else(|| say!("drive.noLetter"))?;
     super::imapi::erase(&letter, cancel)
 }
 
@@ -669,16 +666,16 @@ mod tests {
             return;
         }
         let drives = list(true);
-        assert!(!drives.is_empty(), "没有找到光驱");
+        assert!(!drives.is_empty(), "no drive");
         let d = &drives[0];
         eprintln!("{d:#?}");
-        assert!(!d.product.is_empty(), "INQUIRY 没有型号");
-        assert!(device_number(&d.id).is_some(), "设备编号读不到");
-        let letter = drive_letter(&d.id).expect("盘符查不到");
+        assert!(!d.product.is_empty(), "INQUIRY names no product");
+        assert!(device_number(&d.id).is_some(), "no device number");
+        let letter = drive_letter(&d.id).expect("no drive letter");
         eprintln!("drive letter: {letter}");
         assert_eq!(device_number(&format!(r"\\.\{letter}")), device_number(&d.id));
         for d in drives.iter().filter(|d| d.media_present) {
-            assert!(d.total_sectors > 1000, "有盘却只有 {} 个扇区", d.total_sectors);
+            assert!(d.total_sectors > 1000, "a disc of only {} sectors", d.total_sectors);
             // A DVD names itself, blank or written; a CD keeps no maker and media
             // code in this structure, so it has no code to read.
             if d.media_type.starts_with("DVD") {
@@ -687,20 +684,20 @@ mod tests {
             // The image sized for a blank disc has to fit what IMAPI itself will accept,
             // with its own postgap after a CD image (issue #92).
             if d.is_blank {
-                let said = super::super::imapi::probe(&drive_letter(&d.id).expect("盘符查不到")).expect("IMAPI 无法读取这张盘");
+                let said = super::super::imapi::probe(&drive_letter(&d.id).expect("no drive letter")).expect("IMAPI cannot read the disc");
                 eprintln!("{} imapi: {said}", d.media_type);
                 let free: u32 = said.split_whitespace().find_map(|w| w.strip_prefix("free_sectors=")).and_then(|v| v.parse().ok()).unwrap_or(0);
                 if let Some(m) = crate::media::Media::of_type(&d.media_type) {
                     // This list is the raw one; `decorate` sizes the image the same way.
                     let image = super::super::image_sectors_for(m, d.total_sectors);
                     eprintln!("image_sectors={image} overhead={}", super::super::burner_overhead(m));
-                    assert!(free > 0, "IMAPI 没有报可写扇区");
-                    assert!(image + super::super::burner_overhead(m) <= free, "镜像 {image} 扇区放不进 IMAPI 的 {free}");
+                    assert!(free > 0, "IMAPI reports no free sectors");
+                    assert!(image + super::super::burner_overhead(m) <= free, "image {image} does not fit the {free} IMAPI gives");
                 }
             }
         }
         if !d.media_present {
-            assert_eq!(d.total_sectors, 0, "空仓不该报容量");
+            assert_eq!(d.total_sectors, 0, "an empty tray has no capacity");
             assert_eq!(d.media_type, "None");
         }
     }

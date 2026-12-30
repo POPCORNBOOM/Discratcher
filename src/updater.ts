@@ -4,6 +4,7 @@ import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { ref, shallowRef, watch } from 'vue'
 import { t } from './i18n'
+import { because } from './messages'
 import { notifyError, notifySuccess } from './notices'
 import { useProcess, type StepContext } from './stores/process'
 
@@ -67,7 +68,7 @@ export async function checkForUpdate(manual = false) {
     // Asked for, a newer release shows its notes at once.
     if (manual && update.value) notesOpen.value = true
   } catch (e) {
-    if (manual) notifyError(t('update.failed', { e: String(e) }))
+    if (manual) notifyError(because(t('update.failed'), e))
   } finally {
     checking.value = false
   }

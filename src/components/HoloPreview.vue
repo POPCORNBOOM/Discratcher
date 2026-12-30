@@ -2,18 +2,20 @@
   <div ref="host" class="preview" :class="{ dragging }" @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="up" @pointerleave="leave" @wheel.prevent="wheel">
     <!-- Nothing solved, nothing seen: the canvas keeps the last disc drawn on it. -->
     <canvas v-show="weights" ref="canvas" />
-    <div v-if="error" class="notice warn fallback">{{ error }}</div>
+    <UiMessage v-if="error" class="notice warn fallback" :text="error" />
   </div>
 </template>
 
 <script setup lang="ts">
 // The solved disc as it would be seen (holo/simulatedDisc), turned and tilted by hand.
 import { Camera, PerspectiveCamera, Scene, Vector2, WebGLRenderer } from 'three'
+import UiMessage from './UiMessage.vue'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { DEFAULT_TRANSFORM_TILT_DEG, transformTiltDeg, type Vec3 } from '../holo/constants'
 import type { HoloMode } from '../holo/scene'
 import { createSimulatedDisc, type SimulatedDisc } from '../holo/simulatedDisc'
 import { t } from '../i18n'
+import { worded } from '../messages'
 
 const props = withDefaults(defineProps<{
   active: boolean
@@ -181,7 +183,7 @@ onMounted(() => {
   try {
     renderer = new WebGLRenderer({ canvas: canvas.value!, antialias: true, alpha: true, preserveDrawingBuffer: false })
   } catch (e) {
-    error.value = String(e)
+    error.value = worded(e)
     return
   }
   scene = new Scene()

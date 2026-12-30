@@ -11,6 +11,7 @@ use crate::carver::fill_image;
 use crate::ecma267::*;
 use crate::preset::DiscGeometryPreset;
 use crate::spiral::Spiral;
+use crate::words::{internal, unread, unwritten};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -95,7 +96,7 @@ pub fn layout(preset: &DiscGeometryPreset) -> Result<SwatchLayout, String> {
     for (label, fill) in fills {
         let r_out = r + RING_MM;
         if r_out > max_r {
-            return Err(format!("盘面放不下全部 {} 个环带", rings.len() + 1));
+            return Err(internal(format_args!("no room for ring {}", rings.len() + 1)));
         }
         rings.push(Ring {
             label,
@@ -160,13 +161,12 @@ pub fn build_iso(
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<SwatchSummary, String> {
     if preset.media != crate::media::Media::Dvd {
-        return Err("码本校准盘只支持 DVD".into());
+        return Err(internal("swatches are for DVDs"));
     }
     let lay = layout(preset)?;
     let total = preset.total_sectors;
     let path = Path::new(output_iso_path);
-    std::fs::write(layout_path, serde_json::to_vec_pretty(&lay).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("无法写入 {}：{e}", layout_path.display()))?;
+    std::fs::write(layout_path, serde_json::to_vec_pretty(&lay).map_err(internal)?).map_err(unwritten(layout_path))?;
     let (lut, slots) = (build_scrambler_lut(), frame_slots());
     let drawn = |share: f64| progress(share * 100.0);
     let mut map = fill_image(path, total, ECC_BLOCK_SECTORS, cancel, drawn, |first, out| {
@@ -175,7 +175,7 @@ pub fn build_iso(
         }
     })?;
     crate::iso9660::write_system_area(&mut map, crate::iso9660::SWATCH_VOLUME, total);
-    map.flush().map_err(|e| e.to_string())?;
+    map.flush().map_err(unwritten(path))?;
     drop(map);
     Ok(SwatchSummary {
         output_iso_path: output_iso_path.into(),
@@ -188,8 +188,8 @@ pub fn build_iso(
 
 /// Read an image back and check every sector against the layout and system area.
 pub fn audit(path: &Path, lay: &SwatchLayout) -> Result<u64, String> {
-    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let map = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| e.to_string())?;
+    let f = std::fs::File::open(path).map_err(unread(path))?;
+    let map = unsafe { memmap2::Mmap::map(&f) }.map_err(unread(path))?;
     let lut = build_scrambler_lut();
     let slots = frame_slots();
     Ok(map

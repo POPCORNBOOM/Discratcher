@@ -33,12 +33,12 @@
 </template>
 
 <script setup lang="ts">
-import { mdiAlertCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
+import { mdiAlertCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCloseCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, on } from './api'
 import { sizeCm } from './catalog'
 import { previewPreset } from './holo/referenceDiscs'
-import { say, t } from './i18n'
+import { say, t, words } from './i18n'
 import { notifyError, notifyWarning } from './notices'
 import { designerWanted, listenForAssistant } from './mcp'
 import McpDots from './components/McpDots.vue'
@@ -74,6 +74,9 @@ const DRIVE_POLL_MS = 3000
 /** With a disc in, each look makes the drive read it again, and a rewritable one churns audibly: look less often. */
 const DISC_POLL_MS = 10000
 
+// disc-core speaks the page's language.
+watch(words, (all) => void call('set_words', { all }).catch(console.warn), { immediate: true })
+
 const s = useStudio()
 const process = useProcess()
 const thanks = ref<InstanceType<typeof ThanksPrompt> | null>(null)
@@ -99,7 +102,7 @@ watch(
 // before its job was started leaves with it.
 const jobIcon = computed(() => {
   if (process.status === 'confirm') return s.view === 'process' ? mdiLaserPointer : null
-  return { running: mdiLaserPointer, done: mdiCheckCircleOutline, failed: mdiAlertCircleOutline, idle: null }[process.status]
+  return { running: mdiLaserPointer, done: mdiCheckCircleOutline, failed: process.stopped ? mdiCloseCircleOutline : mdiAlertCircleOutline, idle: null }[process.status]
 })
 const nav = computed<{ id: View; label: string; icon: string }[]>(() => [
   { id: 'home', label: t('nav.home'), icon: mdiHomeOutline },
@@ -115,7 +118,7 @@ onMounted(async () => {
   listenForAssistant()
   void reloadUserLocales()
   await on<string>('app://calibrations-damaged', (path) => notifyWarning(t('models.damaged', { path })))
-  await s.refreshPresets().catch((e) => notifyError(String(e)))
+  await s.refreshPresets().catch((e) => notifyError(e))
   await s.refreshDrives(true)
   void startUpdater()
   window.setTimeout(() => void loadHolo().catch(() => {}), HOLO_FETCH_MS)

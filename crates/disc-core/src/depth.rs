@@ -6,6 +6,8 @@
 //! The depth comes from Depth Anything V2 Small (Apache-2.0), an ONNX file the user installs; it
 //! runs here on the processor, and no picture leaves the machine.
 
+use crate::say;
+use crate::words::{because, internal};
 use image::{imageops::FilterType, DynamicImage, Rgba, RgbaImage};
 use rayon::prelude::*;
 use std::path::Path;
@@ -63,7 +65,7 @@ fn model_size(w: u32, h: u32) -> (usize, usize) {
 
 /// Estimate how near each part of `picture` is with the model in the file `model`.
 pub fn estimate(model: &Path, picture: &RgbaImage) -> Result<DepthMap, String> {
-    let fail = |e: TractError| format!("深度模型无法运行：{e}");
+    let fail = |e: TractError| because(say!("depth.failed"), e);
     let (w, h) = model_size(picture.width(), picture.height());
     let runnable = tract_onnx::onnx()
         // The file's notes on shapes name them by symbols that a fixed size contradicts.
@@ -85,7 +87,7 @@ pub fn estimate(model: &Path, picture: &RgbaImage) -> Result<DepthMap, String> {
     let out = runnable.run(tvec!(Tensor::from(input).into())).map_err(fail)?;
     let values = out[0].to_plain_array_view::<f32>().map_err(fail)?;
     if values.len() != w * h || values.iter().any(|v| !v.is_finite()) {
-        return Err("深度模型的输出无效，请重新安装模型".into());
+        return Err(because(say!("depth.failed"), format_args!("{} values for {w} x {h}, or not finite", values.len())));
     }
     let seen = |i: usize| small.as_raw()[i * 4 + 3] >= FAINT;
     // The model gives closeness already: larger is nearer.
@@ -128,7 +130,7 @@ const THICKNESS: f32 = 0.3;
 impl Relief {
     pub fn checked(self) -> Result<Self, String> {
         if ![self.angle_deg, self.focus, self.rotation_deg].iter().all(|v| v.is_finite()) || !(2..=super::holo::turntable::TRANSFORM_VIEWS).contains(&self.frames) {
-            return Err("立体动画的参数无效".into());
+            return Err(internal(format_args!("{self:?}")));
         }
         Ok(Self { angle_deg: self.angle_deg.clamp(0.0, MAX_ANGLE_DEG), focus: self.focus.clamp(0.0, 1.0), ..self })
     }
@@ -251,10 +253,10 @@ pub fn encode(frame: RgbaImage) -> Result<(Vec<u8>, &'static str), String> {
     let mut out = std::io::Cursor::new(Vec::new());
     if frame.pixels().all(|p| p[3] == 255) {
         let rgb = DynamicImage::ImageRgba8(frame).to_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode_image(&rgb).map_err(|e| e.to_string())?;
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92).encode_image(&rgb).map_err(internal)?;
         return Ok((out.into_inner(), "jpg"));
     }
-    frame.write_to(&mut out, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    frame.write_to(&mut out, image::ImageFormat::Png).map_err(internal)?;
     Ok((out.into_inner(), "png"))
 }
 
