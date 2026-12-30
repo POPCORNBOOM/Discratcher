@@ -2,11 +2,14 @@
 // greyed as `artwork::Composition::sample` greys it, clipped to the kept region unless selected.
 // One with depth is raised by it, and stands there as a model does.
 import {
+  AlwaysDepth,
   BufferGeometry,
   DoubleSide,
+  EqualStencilFunc,
   Float32BufferAttribute,
   FrontSide,
   Group,
+  KeepStencilOp,
   LineBasicMaterial,
   LineLoop,
   LinearFilter,
@@ -15,10 +18,12 @@ import {
   Mesh,
   NearestFilter,
   PlaneGeometry,
+  ReplaceStencilOp,
   ShaderMaterial,
   TextureLoader,
   Vector2,
   Vector4,
+  ZeroStencilOp,
   type Texture,
 } from 'three'
 import { tint } from '../theme'
@@ -126,6 +131,8 @@ interface Entry {
   /** What the sheet of a raised picture was made by; it is the entry's own. Any other has the one plane. */
   depth: DepthMap | null
   outline: LineLoop
+  /** Drawn right after a raised picture (`sinkMaterial`). */
+  sink: Mesh
   url: string
   texture: Texture | null
   /** As last drawn, and the diameter in mm, for `place` while a handle is dragged. */
@@ -208,8 +215,27 @@ function pictureMaterial(cropMap: Texture | null): ShaderMaterial {
 
 /** Standing in space, near parts hide far ones, seen from either side; flat, a picture only lies over what is below it in the list. */
 function raise(m: ShaderMaterial, on: boolean) {
-  if (m.depthWrite !== on) Object.assign(m, { depthWrite: on, side: on ? DoubleSide : FrontSide, needsUpdate: true })
+  if (m.depthWrite !== on) Object.assign(m, { depthWrite: on, side: on ? DoubleSide : FrontSide, stencilWrite: on, stencilRef: 1, stencilZPass: on ? ReplaceStencilOp : KeepStencilOp, needsUpdate: true })
 }
+
+/**
+ * Takes the depth of the raised picture just drawn away again, where it is seen (its stencil).
+ * Its parts hide each other by it, but a picture higher in the list covers it however near it
+ * comes, as on the disc; models drawn before keep theirs. Needs a stencil buffer.
+ */
+const sinkMaterial = () => new ShaderMaterial({
+  // The whole view, as far as can be.
+  vertexShader: 'void main() { gl_Position = vec4(position.xy * 2.0, 1.0, 1.0); }',
+  fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
+  transparent: true,
+  side: DoubleSide,
+  colorWrite: false,
+  depthFunc: AlwaysDepth,
+  stencilWrite: true,
+  stencilRef: 1,
+  stencilFunc: EqualStencilFunc,
+  stencilZPass: ZeroStencilOp,
+})
 
 export function createFlatPictures(groupFor: (positionId: string) => Group, redraw: () => void) {
   const entries = new Map<string, Entry>()
@@ -239,6 +265,8 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
     raise(m.material, raised)
     standIn.add(m)
   }
+  const sinks = sinkMaterial()
+  standIn.add(new Mesh(plane, sinks))
 
   /** The picture outlined, for the pointer is on it. */
   let outlined: string | null = null
@@ -270,8 +298,10 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
         const outline = new LineLoop(square, outlineMaterial)
         outline.raycast = () => {}
         outline.renderOrder = 49
-        mesh.add(outline)
-        e = { mesh, outline, depth: null, url: '', texture: null, img: null, across }
+        const sink = new Mesh(plane, sinks)
+        sink.frustumCulled = false
+        mesh.add(outline, sink)
+        e = { mesh, outline, sink, depth: null, url: '', texture: null, img: null, across }
         entries.set(img.id, e)
       }
       if (e.url !== url) {
@@ -297,6 +327,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
         e.depth = depth
       }
       raise(e.mesh.material, !!depth)
+      e.sink.visible = !!depth
       if (depth) lowest = Math.max(lowest, 5 - order)
       const group = groupFor(img.positionId)
       if (e.mesh.parent !== group) group.add(e.mesh)
@@ -306,6 +337,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
       placeEntry(e, img, across)
       // Kept under the outline and handles (49 up); pictures that tie go by their height, set above.
       e.mesh.renderOrder = Math.min(48, lowest + order)
+      e.sink.renderOrder = e.mesh.renderOrder + 0.5
       e.mesh.visible = !!e.texture && (!st.only || st.only === img.id)
       e.outline.visible = img.id === outlined && !img.repeat
       const crop = st.cropFor(img.positionId)

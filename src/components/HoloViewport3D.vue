@@ -69,6 +69,7 @@ import {
   Vector3,
   WebGLRenderer,
   WebGLRenderTarget,
+  type Intersection,
 } from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
@@ -1378,7 +1379,10 @@ function pictureAt(q: HoloPosition, whole: boolean): string | null {
   if (!pictures) return null
   const group = groupFor(q.id)
   group.updateMatrixWorld(true)
-  for (const hit of raycaster.intersectObjects(pictures.pickable(q.id, props.images), false)) {
+  // The higher in the list covers the lower, however near a raised one comes: that is how they are drawn.
+  const rank = new Map(q.items.map((i, k) => [i.id, k]))
+  const rankOf = (hit: Intersection) => rank.get(hit.object.userData.imageId) ?? 0
+  for (const hit of raycaster.intersectObjects(pictures.pickable(q.id, props.images), false).sort((a, b) => rankOf(a) - rankOf(b))) {
     const id = hit.object.userData.imageId as string
     if (whole && id === props.selectedImageId) return id
     group.worldToLocal(pickLocal.copy(hit.point))
@@ -1977,7 +1981,7 @@ onMounted(() => {
 
 
   try {
-    renderer = new WebGLRenderer({ canvas: el, antialias: true, alpha: true, powerPreference: 'high-performance' })
+    renderer = new WebGLRenderer({ canvas: el, antialias: true, alpha: true, stencil: true, powerPreference: 'high-performance' })
   } catch (err) {
     webglError.value = String(err)
     return
@@ -2232,7 +2236,7 @@ function offscreen<T>(px: number, work: (shoot: (stage: Scene) => HTMLCanvasElem
   // Each picture its own target: read back after a second render into the same multisampled
   // target, three hands over the first picture again.
   const shoot = (stage: Scene) => {
-    const target = new WebGLRenderTarget(px, px, { samples: 4, colorSpace: r.outputColorSpace as ColorSpace })
+    const target = new WebGLRenderTarget(px, px, { samples: 4, stencilBuffer: true, colorSpace: r.outputColorSpace as ColorSpace })
     try {
       r.setRenderTarget(target)
       r.clear()
