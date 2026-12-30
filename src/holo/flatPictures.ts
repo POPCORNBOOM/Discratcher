@@ -1,8 +1,12 @@
 // The flat positions' pictures in the 3D editor: each lies on the disc in its position's frame,
 // greyed as `artwork::Composition::sample` greys it, clipped to the kept region unless selected.
+// One with depth is raised by it, and stands there as a model does.
 import {
   BufferGeometry,
+  DoubleSide,
   Float32BufferAttribute,
+  FrontSide,
+  Group,
   LineBasicMaterial,
   LineLoop,
   LinearFilter,
@@ -13,7 +17,6 @@ import {
   PlaneGeometry,
   ShaderMaterial,
   TextureLoader,
-  type Group,
   Vector2,
   Vector4,
   type Texture,
@@ -21,6 +24,7 @@ import {
 import { tint } from '../theme'
 import { layerBox, layerExtent } from '../layers'
 import { RING_GLSL, ringBand } from '../ringMap'
+import type { DepthMap } from './relief'
 import type { HoloImage, HoloPosition, Placed } from './scene'
 
 const VERTEX = `
@@ -82,6 +86,8 @@ void main() {
   vec3 base = colour > 0.5 ? t.rgb * 255.0 : vec3(dot(t.rgb, vec3(0.299, 0.587, 0.114)) * 255.0);
   vec3 v = clamp((base - 128.0) * gain + 128.0 + shift, 0.0, 255.0);
   if (invert > 0.5) v = 255.0 - v;
+  // Raised, what is not there must hide nothing.
+  if (t.a < 0.02) discard;
   gl_FragColor = vec4(v / 255.0, t.a * opacity * (kept ? 0.95 : 0.2));
 }
 `
@@ -92,13 +98,38 @@ const contrastGain = (contrast: number) => {
   return (259 * (c + 255)) / (255 * (259 - c))
 }
 
+/** A picture as the editor draws it. */
+export type DrawnImage = Placed<HoloImage> & {
+  /** Raised by the depth of its picture: from its nearest part to its farthest as a share of its long edge, and how far its middle stands off the disc, mm. */
+  raised?: { thickness: number; depthMm: number }
+}
+
+/** Points along the long edge of a raised picture: finer shows no more, and the pointer has all of them to look through. */
+const RAISED_POINTS = 180
+/** A sheet a unit across, its points as near as `map` has them: half a unit to either side of its middle. */
+function raisedSheet(map: DepthMap): PlaneGeometry {
+  const { width: w, height: h, near } = map
+  const step = Math.max(1, Math.max(w, h) / RAISED_POINTS)
+  const [nx, ny] = [Math.max(1, Math.round(w / step)), Math.max(1, Math.round(h / step))]
+  const sheet = new PlaneGeometry(1, 1, nx, ny)
+  const at = sheet.getAttribute('position')
+  // By rows from the top, as the map is.
+  for (let j = 0, i = 0; j <= ny; j++) {
+    const y = Math.min(h - 1, Math.round((j / ny) * (h - 1)))
+    for (let k = 0; k <= nx; k++, i++) at.setZ(i, near[y * w + Math.min(w - 1, Math.round((k / nx) * (w - 1)))] - 0.5)
+  }
+  return sheet
+}
+
 interface Entry {
   mesh: Mesh<PlaneGeometry, ShaderMaterial>
+  /** What the sheet of a raised picture was made by; it is the entry's own. Any other has the one plane. */
+  depth: DepthMap | null
   outline: LineLoop
   url: string
   texture: Texture | null
   /** As last drawn, and the diameter in mm, for `place` while a handle is dragged. */
-  img: HoloImage | null
+  img: DrawnImage | null
   across: number
 }
 
@@ -109,17 +140,20 @@ export type PicturePlacement = Pick<HoloImage, 'x' | 'y' | 'size' | 'stretchX' |
  * Lay `e` where `img` stands, `across` mm being the diameter: a plane over the box it fills, or for
  * a repeating picture over the whole disc with the placement in the shader, as `Composition` has it.
  */
-function placeEntry(e: Entry, img: HoloImage, across: number) {
+function placeEntry(e: Entry, img: DrawnImage, across: number) {
   const [ew, eh] = layerExtent(img)
   const [bw, bh] = layerBox(img)
   const turn = (img.rotationDeg * Math.PI) / 180
-  const z = e.mesh.position.z
+  const raised = e.depth && img.raised
+  const z = raised ? raised.depthMm : e.mesh.position.z
+  // Never quite flat: a sheet with no depth at all cannot be found by the pointer.
+  const deep = raised ? Math.max(0.01, raised.thickness * img.size * across) : 1
   if (img.repeat) {
     e.mesh.scale.set(across, across, 1)
     e.mesh.position.set(0, 0, z)
     e.mesh.rotation.set(0, 0, 0)
   } else {
-    e.mesh.scale.set(bw * across, bh * across, 1)
+    e.mesh.scale.set(bw * across, bh * across, deep)
     e.mesh.position.set(img.x * across, -img.y * across, z)
     // Clockwise as seen.
     e.mesh.rotation.set(0, 0, -turn)
@@ -139,7 +173,9 @@ function placeEntry(e: Entry, img: HoloImage, across: number) {
 }
 
 export interface FlatPictureState {
-  images: readonly Placed<HoloImage>[]
+  images: readonly DrawnImage[]
+  /** How near the parts of a raised picture are, by path. */
+  depths: ReadonlyMap<string, DepthMap>
   positions: readonly HoloPosition[]
   positionId: string
   /** Each picture's thumbnail, a data URL, by path. */
@@ -170,6 +206,11 @@ function pictureMaterial(cropMap: Texture | null): ShaderMaterial {
   })
 }
 
+/** Standing in space, near parts hide far ones, seen from either side; flat, a picture only lies over what is below it in the list. */
+function raise(m: ShaderMaterial, on: boolean) {
+  if (m.depthWrite !== on) Object.assign(m, { depthWrite: on, side: on ? DoubleSide : FrontSide, needsUpdate: true })
+}
+
 export function createFlatPictures(groupFor: (positionId: string) => Group, redraw: () => void) {
   const entries = new Map<string, Entry>()
   const loader = new TextureLoader()
@@ -191,14 +232,20 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
   // Transparent, so `renderOrder` puts it over the (transparent) pictures.
   const outlineMaterial = tint(new LineBasicMaterial({ transparent: true, depthTest: false }), '--oc-primary')
   const plane = new PlaneGeometry(1, 1)
-  /** Never drawn: there for the shader to be made before the first picture needs it. */
-  const standIn = new Mesh(plane, pictureMaterial(null))
+  /** Never drawn: there for the shaders to be made before the first picture needs them, flat or raised. */
+  const standIn = new Group()
+  for (const raised of [false, true]) {
+    const m = new Mesh(plane, pictureMaterial(null))
+    raise(m.material, raised)
+    standIn.add(m)
+  }
 
   /** The picture outlined, for the pointer is on it. */
   let outlined: string | null = null
 
   function drop(id: string, e: Entry) {
     e.mesh.removeFromParent()
+    if (e.depth) e.mesh.geometry.dispose()
     e.mesh.material.dispose()
     e.texture?.dispose()
     entries.delete(id)
@@ -212,6 +259,8 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
     for (const [id, e] of entries) if (!ids.has(id)) drop(id, e)
     // Share of the diameter to mm, y down to y up: the picture's frame to the scene's.
     const across = 2 * st.outerRadiusMm
+    /** The lowest one's `renderOrder`: under the zones of the disc (3), but not from a raised one up, for they would lie over what of it is below the disc. */
+    let lowest = 2
     shown.forEach((img, order) => {
       const url = st.thumbnails[img.path] ?? ''
       let e = entries.get(img.id)
@@ -222,7 +271,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
         outline.raycast = () => {}
         outline.renderOrder = 49
         mesh.add(outline)
-        e = { mesh, outline, url: '', texture: null, img: null, across }
+        e = { mesh, outline, depth: null, url: '', texture: null, img: null, across }
         entries.set(img.id, e)
       }
       if (e.url !== url) {
@@ -241,6 +290,14 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
           if (e.texture.image) e.texture.needsUpdate = true
         }
       }
+      const depth = (img.raised && st.depths.get(img.path)) ?? null
+      if (e.depth !== depth) {
+        if (e.depth) e.mesh.geometry.dispose()
+        e.mesh.geometry = depth ? raisedSheet(depth) : plane
+        e.depth = depth
+      }
+      raise(e.mesh.material, !!depth)
+      if (depth) lowest = Math.max(lowest, 5 - order)
       const group = groupFor(img.positionId)
       if (e.mesh.parent !== group) group.add(e.mesh)
       e.mesh.position.z = 0.06 + order * 0.002
@@ -248,7 +305,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
       e.across = across
       placeEntry(e, img, across)
       // Kept under the outline and handles (49 up); pictures that tie go by their height, set above.
-      e.mesh.renderOrder = Math.min(48, 2 + order)
+      e.mesh.renderOrder = Math.min(48, lowest + order)
       e.mesh.visible = !!e.texture && (!st.only || st.only === img.id)
       e.outline.visible = img.id === outlined && !img.repeat
       const crop = st.cropFor(img.positionId)
@@ -301,7 +358,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
     for (const [id, e] of entries) drop(id, e)
     square.dispose()
     plane.dispose()
-    standIn.material.dispose()
+    for (const m of standIn.children) ((m as Mesh).material as ShaderMaterial).dispose()
     outlineMaterial.dispose()
   }
 

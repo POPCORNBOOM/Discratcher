@@ -1176,6 +1176,7 @@ pub fn run() {
             depth_model::depth_model_install,
             depth_model::depth_model_remove,
             depth_model::relief_frames,
+            depth_model::relief_depth,
             mcp::mcp_state,
             mcp::mcp_enable,
             mcp::mcp_port,

@@ -206,7 +206,7 @@ let mockMcp = false
 let mockPort = 41837
 let mockAllow = { view: true, edit: true, render: true, files: true, prepare: true, disc: false }
 const mcpStateNow = () => ({ enabled: mockMcp, running: mockMcp, port: mockPort, defaultPort: 41837, url: `http://127.0.0.1:${mockPort}/mcp`, allow: mockAllow, trouble: null })
-declare global { var __mockVideo: ArrayBuffer | undefined; var __mockRenders: Record<string, string> | undefined; var __mockReplies: unknown[] | undefined; var __mockAsk: ((name: string, args?: unknown) => void) | undefined }
+declare global { var __mockVideo: ArrayBuffer | undefined; var __mockDepth: ArrayBuffer | undefined; var __mockRenders: Record<string, string> | undefined; var __mockReplies: unknown[] | undefined; var __mockAsk: ((name: string, args?: unknown) => void) | undefined }
 // From the console: call a tool as an assistant would, and read `__mockReplies`.
 globalThis.__mockAsk = (name, args = {}) => emit('mcp://call', { id: Date.now(), name, args })
 /** Pictures drawn from texts, by the path they were given. */
@@ -278,6 +278,15 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       mockDepth = true
       return null
     case 'depth_model_remove': mockDepth = false; return null
+    case 'relief_depth': {
+      await wait(150)
+      if (globalThis.__mockDepth) return globalThis.__mockDepth
+      // A hill in the middle.
+      const n = 128, bytes = new ArrayBuffer(8 + n * n * 4)
+      new Uint32Array(bytes, 0, 2).fill(n)
+      new Float32Array(bytes, 8).forEach((_, i, near) => (near[i] = Math.max(0, 1 - Math.hypot((i % n) / n - 0.5, Math.floor(i / n) / n - 0.5) * 2.2)))
+      return bytes
+    }
     case 'relief_frames': {
       await wait(150)
       const frames = Array.from({ length: a.relief.frames }, (_, k) => `/cache/frames/relief-${a.relief.motion}-${a.relief.angleDeg}-${a.relief.thickness}-${k + 1}.jpg`)

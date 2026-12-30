@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 const HOSTS: [&str; 2] = ["https://huggingface.co", "https://hf-mirror.com"];
 /// The long edge a picture is made into frames at: past the disc's cells, more shows nothing.
@@ -137,10 +137,54 @@ async fn fetch(app: &AppHandle, client: &reqwest::Client, url: &str, cancel: &At
     Ok(())
 }
 
-/// The picture last made into frames and how near its parts are, so that a change of angle or depth
-/// draws the frames again without asking the model.
+/// The pictures last asked about and how near their parts are, the latest first, so that a change
+/// of angle or depth draws the frames again without asking the model.
 #[derive(Default)]
-pub struct Seen(Mutex<Option<(u64, Arc<(RgbaImage, DepthMap)>)>>);
+pub struct Seen(Mutex<Vec<(u64, Pictured)>>);
+type Pictured = Arc<(RgbaImage, DepthMap)>;
+/// As many reliefs as are worked on by turns.
+const SEEN: usize = 4;
+
+/// The picture at `path` with its depth, and what tells it from others.
+fn pictured(seen: &Seen, model: &Path, path: &Path) -> Result<(u64, Pictured), String> {
+    let picture = depth::open(path, FRAME_EDGE)?;
+    let mut h = std::hash::DefaultHasher::new();
+    (picture.dimensions(), picture.as_raw()).hash(&mut h);
+    let key = h.finish();
+    let known = seen.0.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, both)| both.clone());
+    let both = match known {
+        Some(both) => both,
+        None if !model.is_file() => return Err(say!("depth.missing")),
+        None => {
+            let depth = depth::estimate(model, &picture)?;
+            Arc::new((picture, depth))
+        }
+    };
+    let mut kept = seen.0.lock().unwrap();
+    kept.retain(|(k, _)| *k != key);
+    kept.insert(0, (key, both.clone()));
+    kept.truncate(SEEN);
+    Ok((key, both))
+}
+
+/// How near each part of the picture `image_path` is, for the editor to raise it by: the map's width
+/// and height, then its points by rows from the top, 0 the farthest and 1 the nearest; all of them
+/// 32 bits, little-endian.
+#[tauri::command]
+pub async fn relief_depth(app: AppHandle, image_path: String) -> Result<tauri::ipc::Response, String> {
+    let model = model_path(&app)?;
+    crate::blocking(move || {
+        let (_, both) = pictured(&app.state::<Seen>(), &model, Path::new(&image_path))?;
+        let map = &both.1;
+        let mut out = Vec::with_capacity(8 + map.near.len() * 4);
+        for side in [map.width, map.height] {
+            out.extend((side as u32).to_le_bytes());
+        }
+        map.near.iter().for_each(|v| out.extend(v.to_le_bytes()));
+        Ok(tauri::ipc::Response::new(out))
+    })
+    .await
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,26 +196,12 @@ pub struct ReliefFrames {
 
 /// The frames of `image_path` seen from one side to the other, kept with the app's working files.
 #[tauri::command]
-pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: String, relief: Relief) -> Result<ReliefFrames, String> {
+pub async fn relief_frames(app: AppHandle, image_path: String, relief: Relief) -> Result<ReliefFrames, String> {
     let relief = relief.checked()?;
     let model = model_path(&app)?;
     let dir = crate::kept_dir(&app, "frames")?;
-    let known = seen.0.lock().unwrap().clone();
-    let (key, both, out) = crate::blocking(move || {
-        let picture = depth::open(Path::new(&image_path), FRAME_EDGE)?;
-        let mut h = std::hash::DefaultHasher::new();
-        (picture.dimensions(), picture.as_raw()).hash(&mut h);
-        let key = h.finish();
-        let both = match known {
-            Some((k, both)) if k == key => both,
-            _ => {
-                if !model.is_file() {
-                    return Err(say!("depth.missing"));
-                }
-                let depth = depth::estimate(&model, &picture)?;
-                Arc::new((picture, depth))
-            }
-        };
+    crate::blocking(move || {
+        let (key, both) = pictured(&app.state::<Seen>(), &model, Path::new(&image_path))?;
         let (picture, map) = &*both;
         let put = |name: String, bytes: Vec<u8>| -> Result<String, String> {
             let at = dir.join(name);
@@ -187,10 +217,7 @@ pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: St
                 put(format!("relief-{set:016x}-{:02}.{ext}", k + 1), bytes)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let out = ReliefFrames { width: picture.width(), height: picture.height(), frames };
-        Ok((key, both, out))
+        Ok(ReliefFrames { width: picture.width(), height: picture.height(), frames })
     })
-    .await?;
-    *seen.0.lock().unwrap() = Some((key, both));
-    Ok(out)
+    .await
 }

@@ -123,6 +123,7 @@
           :distance-mm="editedLight.light.value.distanceMm"
           :images="drawnPictures"
           :thumbnails="thumbnails"
+          :depths="reliefDepths"
           :selected-image-id="rendering ? null : selectedImage?.id ?? null"
           :selected-crop-id="rendering ? null : selected.cropId"
           :isolate="isolate && !rendering"
@@ -305,7 +306,7 @@ import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRA
 import { drawDiscText, layText, newText, textPlace, type DiscText } from '../holo/discText'
 import { createAiTools, saveShots, type AiDesigner } from '../holo/aiTools'
 import { createDiscTools } from '../holo/discTools'
-import { DEFAULT_RELIEF, placeRelief, useRelief, type ReliefLook } from '../holo/relief'
+import { DEFAULT_RELIEF, placeRelief, readDepth, reliefIn, reliefLayer, useRelief, type DepthMap, type ReliefLook } from '../holo/relief'
 import { tiltsAcross, useRenders, type RenderLook } from '../holo/renders'
 import type { SimulatedLook } from '../holo/simulatedDisc'
 import { takeFrames, VIDEO_EXT_RE, type OpenVideo, type VideoClip } from '../holo/video'
@@ -373,8 +374,8 @@ const hasItems = computed(() => scene.value.positions.some((q) => q.items.length
 const drawnModels = computed(() => placedModels(scene.value))
 const drawnPictures = computed(() => {
   const spinning = new Set(scene.value.positions.filter((q) => q.spin).map((q) => q.id))
-  // An animation shows the frame the preview is tilted to, placed and toned as that frame is.
-  return placedPictures(scene.value).filter((i) => i.visible).map((i) => (isAnimation(i) && !spinning.has(i.positionId) ? { ...i, ...frameDrawn(i), id: i.id } : i))
+  // An animation shows the frame the preview is tilted to, placed and toned as that frame is; a relief stands there raised, as a model does.
+  return placedPictures(scene.value).filter((i) => i.visible).map((i) => (isAnimation(i) && !spinning.has(i.positionId) ? { ...i, ...frameDrawn(i), id: i.id, raised: raisedBy(i) } : i))
 })
 const positionModels = computed(() => position.value.items.filter(isModel))
 /** How far the preview is turned from where its group faces; another group starts from its own. */
@@ -405,6 +406,7 @@ const modelExact = ref(false)
 const matrixOpen = ref(false)
 /** The frame of an animation that is drawn: the one picked in the list, to be placed, else the one the preview is tilted to. */
 function frameDrawn(i: HoloImage): Layer {
+  if (raisedBy(i)) return reliefLayer(i, reliefIn(i)!)
   const frames = framesOf(i)
   return frames[i.id === selectedImage.value?.id && selectedFrame.value !== null ? selectedFrame.value : frameAt(previewT.value, frames.length)]
 }
@@ -787,6 +789,27 @@ watch(() => allImagePaths.value.join('\n'), async (joined) => {
       if (drawn) for (const i of gone) Object.assign(i, drawn)
     }
   }
+}, { immediate: true })
+
+/** How near the parts of each relief's picture are, by path: the editor raises it by them. */
+const reliefDepths = shallowReactive(new Map<string, DepthMap>())
+/** How the relief `i` is raised in the editor, as the controls ask. Bent or repeated, or its depth not there, it shows its frames. */
+function raisedBy(i: HoloImage): ReliefLook | undefined {
+  const path = reliefIn(i)?.path
+  return path && !i.ring && !i.repeat && reliefDepths.has(path) && pictures.value[path] ? reliefOf(i)! : undefined
+}
+const flatReliefs = () => scenePictures.value.flatMap((i) => reliefIn(i)?.path ?? []).filter((p) => !reliefDepths.has(p))
+let readingDepths = false
+// Worked out again for a design just opened, one at a time; again too once the depth model is installed.
+watch([() => flatReliefs().join('\n'), depthModel], async () => {
+  if (readingDepths) return
+  readingDepths = true
+  const failed = new Set<string>()
+  for (let path; (path = flatReliefs().find((p) => !failed.has(p))); ) {
+    // Without the depth model, or its picture gone, it stays flat.
+    await readDepth(path).then((d) => reliefDepths.set(path!, d), () => failed.add(path!))
+  }
+  readingDepths = false
 }, { immediate: true })
 
 /** Read these picture files, keeping their thumbnails. */

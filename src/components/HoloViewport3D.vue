@@ -88,7 +88,8 @@ import {
 import { createAxesGizmo } from '../holo/axesGizmo'
 import { createEyeCamera, type EyeCamera } from '../holo/eyeCamera'
 import { createLampModel, type LampModel } from '../holo/lampModel'
-import { createFlatPictures } from '../holo/flatPictures'
+import { createFlatPictures, type DrawnImage } from '../holo/flatPictures'
+import type { DepthMap } from '../holo/relief'
 import { cropLines, createCropMark } from '../holo/cropMarks'
 import { createSimulatedDisc, type SimulatedDisc, type SimulatedLook } from '../holo/simulatedDisc'
 import {
@@ -100,11 +101,11 @@ import {
 } from '../holo/pictureFrame'
 import { NO_MATERIAL, type DisplayMeshData } from '../holo/sampleMesh'
 import type { Target } from '../holo/selection'
-import { round1, type HoloCrop, type HoloImage, type HoloPosition, type HoloSceneObject, type HoloShapeCrop, type Placed } from '../holo/scene'
+import { round1, type HoloCrop, type HoloPosition, type HoloSceneObject, type HoloShapeCrop, type Placed } from '../holo/scene'
 
 /** What the viewport draws: each model and picture with the position holding it. */
 type Model = Placed<HoloSceneObject>
-type Picture = Placed<HoloImage>
+type Picture = DrawnImage
 import { createPositionCropMasks, inPositionCrop, inSingleCrop } from '../holo/cropGlsl'
 import { CROP_EDGE, CROP_EDGE_BACK, spinLookDeg, ZONE_KIND_VALUE, zonesMaterial, type ZoneKind } from '../holo/usability'
 import { layerBox, layerExtent } from '../layers'
@@ -191,6 +192,8 @@ const props = defineProps<{
   /** The flat positions' pictures, and their thumbnails by path. */
   images: Picture[]
   thumbnails: Record<string, string>
+  /** What the raised ones are raised by, by path. */
+  depths: ReadonlyMap<string, DepthMap>
   selectedImageId: string | null
   /** The selected crop, picked out on the disc; a shape (circle, polygon, mask) has handles too. */
   selectedCropId: string | null
@@ -2123,7 +2126,7 @@ function syncPictures() {
   if (pictureDrag?.targetKind === 'image') return
   cropMasks?.sync(props.positions, props.thumbnails)
   pictures?.sync({
-    images: props.images, positions: props.positions, positionId: props.positionId, thumbnails: props.thumbnails,
+    images: props.images, depths: props.depths, positions: props.positions, positionId: props.positionId, thumbnails: props.thumbnails,
     cropFor: (id) => cropMasks!.get(id),
     pickedId: props.selectedImageId, only: isolated(), innerRadiusMm: pictureInner(), outerRadiusMm: props.outerRadiusMm,
   })
@@ -2132,7 +2135,7 @@ function syncPictures() {
   syncGizmoAttachment()
 }
 
-watch(() => [props.images, props.thumbnails, props.selectedId, props.selectedImageId, props.selectedCropId, props.isolate, props.positions, props.positionId, props.innerRadiusMm, props.dataOuterMm, props.outerRadiusMm], syncPictures, { deep: true })
+watch(() => [props.images, props.thumbnails, props.depths, props.selectedId, props.selectedImageId, props.selectedCropId, props.isolate, props.positions, props.positionId, props.innerRadiusMm, props.dataOuterMm, props.outerRadiusMm], syncPictures, { deep: true })
 
 onBeforeUnmount(() => {
   for (const done of onDrawn.splice(0)) done()

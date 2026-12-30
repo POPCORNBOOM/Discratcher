@@ -3,7 +3,7 @@
 import { ref, shallowRef, watch } from 'vue'
 import { call } from '../api'
 import { t } from '../i18n'
-import type { ArtworkAnalysis } from '../types'
+import type { ArtworkAnalysis, Layer } from '../types'
 import { frameRows, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames } from './animation'
 import { wrapDeg, type HoloImage, type ReliefMade } from './scene'
 
@@ -36,6 +36,23 @@ function middleOf(img: HoloImage): { x: number; y: number } {
   const frames = framesOf(img)
   const last = frames[frames.length - 1]
   return { x: (img.x + last.x) / 2, y: (img.y + last.y) / 2 }
+}
+
+/** How near each part of a picture is, by rows from the top: 0 the farthest, 1 the nearest. */
+export interface DepthMap {
+  width: number
+  height: number
+  near: Float32Array
+}
+/** The depth of the picture at `path`, the one its frames are drawn by. */
+export async function readDepth(path: string): Promise<DepthMap> {
+  const bytes = await call<ArrayBuffer>('relief_depth', { imagePath: path })
+  const [width, height] = new Uint32Array(bytes, 0, 2)
+  return { width, height, near: new Float32Array(bytes, 8, width * height) }
+}
+/** The relief as one layer, for the editor to raise: the picture it was made from, where it lies. No frame has its id, so what is done to it is done to all of them (`wholeOf`). */
+export function reliefLayer(img: HoloImage, { path, width, height }: ReliefMade): Layer {
+  return { ...frameRows(img)[0], ...middleOf(img), id: 'relief', path, width, height }
 }
 
 /**

@@ -65,6 +65,17 @@ test('a relief off the disc slides about its own place, however often it is plac
   for (const x of xs()) near(x, 0.1)
 })
 
+test('raised in the editor a relief lies at its middle, and moving it there moves every frame alike', () => {
+  const [img] = read(film(MADE)).positions[0].items
+  relief.placeRelief(img, 120)
+  const was = anim.framesOf(img).map((f) => f.x)
+  const drawn = relief.reliefLayer(img, img.made)
+  assert.ok(Math.abs(drawn.x - 0.1) < 1e-9)
+  assert.equal(drawn.path, MADE.path)
+  anim.wholeOf(img, drawn).x = drawn.x + 0.2
+  anim.framesOf(img).forEach((f, i) => assert.ok(Math.abs(f.x - was[i] - 0.2) < 1e-9, `${f.x} was ${was[i]}`))
+})
+
 test('depth set while other frames are drawn is kept, and turning it still draws it again', async () => {
   const { reactive } = await import('vue')
   const [img] = reactive(read(film(MADE)).positions[0].items)
