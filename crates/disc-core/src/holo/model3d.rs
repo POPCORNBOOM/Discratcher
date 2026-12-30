@@ -714,7 +714,7 @@ impl Item {
     pub fn paths(&self) -> Vec<&str> {
         match self {
             Item::Model(o) => vec![&o.path],
-            Item::Picture(p) => p.all_frames().map(|l| l.path.as_str()).collect(),
+            Item::Picture(p) => p.all_frames().map(|l| &l.path).chain(p.source()).map(String::as_str).collect(),
         }
     }
 }
@@ -805,7 +805,13 @@ impl Scene {
                 .iter_mut()
                 .flat_map(|i| match i {
                     Item::Model(o) => vec![&mut o.path],
-                    Item::Picture(pic) => std::iter::once(&mut pic.layer).chain(pic.frames.iter_mut().map(|f| &mut f.layer)).map(|l| &mut l.path).collect(),
+                    Item::Picture(pic) => {
+                        let source = match &mut pic.made {
+                            Some(Made::Relief { path, .. }) => Some(path),
+                            _ => None,
+                        };
+                        std::iter::once(&mut pic.layer).chain(pic.frames.iter_mut().map(|f| &mut f.layer)).map(|l| &mut l.path).chain(source).collect()
+                    }
                 })
                 .chain(p.crops.iter_mut().filter_map(|c| c.mask_path_mut()))
         })
@@ -842,8 +848,39 @@ pub struct SceneImage {
     /// `colour` is not used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<Frame>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    /// What the frames were made from, so they can be made anew; an animation without it is frames
+    /// and nothing more. Never used to build anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
     #[serde(flatten)]
     pub layer: crate::artwork::Layer,
+}
+
+/// Where an animation's frames come from.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum Made {
+    /// A still picture raised by its depth and turned (`depth::Relief`). The picture is a file of
+    /// the design like any other.
+    Relief {
+        path: String,
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        colour: bool,
+        thickness: f64,
+        /// How far it stands off the disc, mm. Not in the frames but in where each is placed.
+        depth_mm: f64,
+        motion: crate::depth::Turning,
+        angle_deg: f64,
+        /// How far the picture was turned on the disc when the frames were drawn.
+        rotation_deg: f64,
+    },
+    /// Part of a video. It stays where it is on the user's machine: it may be large, and is only
+    /// needed to take another part.
+    Video { path: String, start_s: f64, end_s: f64 },
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -851,6 +888,14 @@ fn is_zero(v: &f64) -> bool {
 }
 
 impl SceneImage {
+    /// The picture its frames were made from, where that is a file of the design.
+    fn source(&self) -> Option<&String> {
+        match &self.made {
+            Some(Made::Relief { path, .. }) => Some(path),
+            _ => None,
+        }
+    }
+
     /// A tilt animation rather than one picture.
     pub fn animated(&self) -> bool {
         !self.frames.is_empty()

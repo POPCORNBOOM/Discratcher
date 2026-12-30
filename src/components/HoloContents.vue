@@ -16,7 +16,7 @@
           tabindex="0"
           :data-drag-id="item.id"
           :aria-selected="picked.includes(item.id)"
-          :class="{ on: picked.includes(item.id) && !(item.id === picked[0] && frame !== null), hidden: isModel(item) && !item.visible, dragging: drag.dragging.value.includes(item.id) }"
+          :class="{ on: picked.includes(item.id) && !(item.id === picked[0] && frame !== null), hidden: !item.visible, dragging: drag.dragging.value.includes(item.id) }"
           @pointerdown="drag.start($event, item.id)"
           @pointermove="drag.move"
           @pointerup="drag.end"
@@ -29,7 +29,8 @@
           <span class="thumb-wrap" :class="{ stack: moving(item) }">
             <img v-if="isPicture(item) && thumbnails[item.path]" class="thumb" :src="thumbnails[item.path]" alt="" draggable="false" />
             <span v-else class="thumb"><UiIcon :path="isModel(item) ? mdiCubeOutline : mdiImageOutline" :size="16" class="muted" /></span>
-            <template v-if="moving(item)">
+            <span v-if="isPicture(item) && item.made" class="count" aria-hidden="true"><UiIcon :path="item.made.kind === 'video' ? mdiVideoOutline : mdiLayersTripleOutline" :size="12" /></span>
+            <template v-else-if="moving(item)">
               <span class="count" aria-hidden="true">{{ framesOf(item).length }}</span>
               <button type="button" class="expand" :class="{ open: expanded === item.id }" :aria-expanded="expanded === item.id" :aria-label="foldWords(item)" :data-tooltip="foldWords(item)" @click.stop="expanded = expanded === item.id ? null : item.id">
                 <UiIcon :path="mdiChevronDown" :size="14" />
@@ -38,13 +39,13 @@
           </span>
           <span class="grow ellipsis" :data-tooltip="item.name" data-tooltip-overflow>{{ item.name }}</span>
           <span class="obj-tools">
-            <UiButton v-if="isPicture(item) && !item.text && !group.spin" icon-only variant="ghost" :icon="mdiPlus" :aria-label="t('holo.framesAdd')" :disabled="framesOf(item).length >= MAX_ANIMATION_FRAMES" @click.stop="$emit('addFrames', item)" />
-            <UiButton v-if="isModel(item)" icon-only variant="ghost" :icon="item.visible ? mdiEyeOutline : mdiEyeOffOutline" :aria-label="t(item.visible ? 'holo.hide' : 'holo.show')" @click.stop="$emit('toggle', together(item.id), !item.visible)" />
+            <UiButton v-if="isPicture(item) && !item.text && !item.made && !group.spin" icon-only variant="ghost" :icon="mdiPlus" :aria-label="t('holo.framesAdd')" :disabled="framesOf(item).length >= MAX_ANIMATION_FRAMES" @click.stop="$emit('addFrames', item)" />
+            <UiButton icon-only variant="ghost" :icon="item.visible ? mdiEyeOutline : mdiEyeOffOutline" :aria-label="t(item.visible ? 'holo.hide' : 'holo.show')" @click.stop="$emit('toggle', together(item.id), !item.visible)" />
             <UiButton icon-only variant="ghost" :icon="mdiNumeric2BoxMultipleOutline" :aria-label="t('carve.duplicate')" @click.stop="$emit('duplicate', together(item.id))" />
             <UiButton icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.delete')" @click.stop="$emit('delete', together(item.id))" />
           </span>
         </div>
-        <!-- An animation's frames, its own first, each placed and toned on its own. -->
+        <!-- A sequence's frames, its own first, each placed and toned on its own. -->
         <UiFold v-if="moving(item)" class="frames" :open="expanded === item.id">
           <div :ref="(el) => (frameList = el as HTMLElement | null)" class="frame-list" role="group" :aria-label="t('holo.frames')">
             <div
@@ -90,9 +91,9 @@ export type AddKind = 'model' | 'picture' | 'video' | 'text'
 
 <script setup lang="ts">
 // What a view group shows, top first: where two want the same disc, the higher wins.
-import { mdiArrowTopRight, mdiChevronDown, mdiNumeric2BoxMultipleOutline, mdiCubeOutline, mdiEyeOffOutline, mdiEyeOutline, mdiFormatText, mdiImageOutline, mdiLayersOutline, mdiPlus, mdiTrashCanOutline, mdiVideoOutline } from '@mdi/js'
+import { mdiArrowTopRight, mdiChevronDown, mdiNumeric2BoxMultipleOutline, mdiCubeOutline, mdiEyeOffOutline, mdiEyeOutline, mdiFormatText, mdiImageOutline, mdiLayersOutline, mdiLayersTripleOutline, mdiPlus, mdiTrashCanOutline, mdiVideoOutline } from '@mdi/js'
 import { computed, ref } from 'vue'
-import { frameRows, framesOf, frameTilt, isAnimation, MAX_ANIMATION_FRAMES, setFrames } from '../holo/animation'
+import { frameRows, framesOf, frameTilt, isSequence, MAX_ANIMATION_FRAMES, setFrames } from '../holo/animation'
 import { placedGroup, useListDrag } from '../holo/listDrag'
 import { isModel, isPicture, type HoloImage, type HoloItem, type HoloPosition } from '../holo/scene'
 import { t } from '../i18n'
@@ -129,7 +130,7 @@ const emit = defineEmits<{
 /** The animation whose frames are listed. */
 const expanded = defineModel<string | null>('expanded', { required: true })
 
-const moving = (item: HoloItem): item is HoloImage => isPicture(item) && isAnimation(item)
+const moving = (item: HoloItem): item is HoloImage => isPicture(item) && isSequence(item)
 const foldWords = (img: HoloImage) => t(expanded.value === img.id ? 'holo.framesHide' : 'holo.framesShow', { n: framesOf(img).length })
 const angle = (img: HoloImage, k: number) => {
   const d = frameTilt(props.group, img, k)
@@ -161,10 +162,11 @@ const frameDrag = useListDrag({
 <style scoped>
 .adds { display: flex; gap: var(--oc-space-sm); }
 .empty { display: flex; align-items: center; justify-content: center; gap: var(--oc-space-2xs); padding: var(--oc-space-sm) 0; color: var(--oc-fg-muted); }
-/* An animation's thumbnail sits on the edges of the frames behind it, with their count on its corner. */
+/* A sequence's thumbnail sits on the edges of the frames behind it, with their count on its corner. */
 .thumb-wrap { position: relative; flex: none; display: grid; }
 .stack .thumb { position: relative; box-shadow: 2px -2px 0 -1px var(--oc-bg-raised), 2px -2px 0 0 var(--oc-border-strong), 4px -4px 0 -1px var(--oc-bg-raised), 4px -4px 0 0 var(--oc-border-strong); }
 .count { position: absolute; z-index: 1; top: -7px; right: -9px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--oc-primary); color: var(--oc-primary-fg); font-size: 10px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
+.count svg { margin: 2px 0; }
 .expand { position: absolute; inset: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 4px; background: var(--oc-bg-glass); color: var(--oc-fg-strong); cursor: pointer; opacity: 0; transition: opacity var(--oc-duration-quick) var(--oc-ease); }
 .expand svg { transition: transform var(--oc-duration-fold) var(--oc-ease); }
 .expand.open svg { transform: rotate(180deg); }

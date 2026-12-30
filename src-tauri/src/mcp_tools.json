@@ -345,6 +345,10 @@
      "type": "string",
      "description": "Copy this item, by id, just above it, or into `group`."
     },
+    "asFrames": {
+     "type": "boolean",
+     "description": "With `copyOf` a model, a picture with depth or a video: the copy is plain frames of what it shows now, each to be changed with `frames` of `update_item`. Hide the original with `visible: false`."
+    },
     "index": {
      "type": "integer",
      "description": "Its place in the group's list, 0 on top.",
@@ -363,7 +367,7 @@
  {
   "name": "update_item",
   "title": "Change or move an item",
-  "description": "Change settings of one item, its order or its view group; what is not named stays. For a text, `words` and `place` draw it again. For a picture, `frames` makes or changes a tilt animation.",
+  "description": "Change settings of one item, its order or its view group; what is not named stays. For a text, `words` and `place` draw it again. For a picture, `frames` makes or changes a tilt animation; one made from a video or by depth has to be copied `asFrames` first.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -763,7 +767,7 @@
  {
   "name": "make_parallax",
   "title": "Give a picture depth",
-  "description": "Estimate the depth of a still picture and make it a grey tilt animation: the picture, raised into a relief, turns about the upright as the disc tilts. Works best on photos with a clear subject. Needs the depth model, which only the person can install.",
+  "description": "Estimate the depth of a still picture and make it a grey tilt animation: the picture, raised into a relief, turns as the disc tilts, as a model does. One that has depth already is changed: what is not named stays. Works best on photos with a clear subject. Needs the depth model, which only the person can install.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -773,15 +777,29 @@
     },
     "angleDeg": {
      "type": "number",
-     "description": "How far the relief turns over the whole tilt, degrees. Default 15; past about 30 the parts never pictured look drawn out.",
+     "description": "How far the relief turns over the whole tilt, degrees. Default 15; the wider and the thicker, the more the parts never pictured look drawn out.",
      "minimum": 1,
      "maximum": 60
     },
-    "focus": {
+    "thicknessMm": {
      "type": "number",
-     "description": "How near the part is that stays still: 0 the farthest, 1 the nearest. Default 0.5.",
+     "description": "From its nearest part to its farthest, mm. Default three tenths of its long edge.",
      "minimum": 0,
-     "maximum": 1
+     "maximum": 120
+    },
+    "depthMm": {
+     "type": "number",
+     "description": "How far its middle stands off the disc, mm; below 0 it is sunk in it. Default 0.",
+     "minimum": -60,
+     "maximum": 60
+    },
+    "motion": {
+     "type": "string",
+     "description": "spinY turns it about the upright, tiltX back and forth. Default spinY.",
+     "enum": [
+      "spinY",
+      "tiltX"
+     ]
     },
     "frames": {
      "type": "integer",

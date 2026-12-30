@@ -48,22 +48,7 @@
         </div>
       </div>
     </template>
-    <div class="field">
-      <span class="small muted">{{ t('holo.motionPreset') }}</span>
-      <UiSelect :model-value="model.motion.preset" :label="t('holo.motionPreset')" :options="presetOptions" @update:model-value="setPreset($event as MotionPresetId)" />
-    </div>
-    <div v-if="model.motion.vars.length || custom" class="field">
-      <div class="title row">
-        <span class="grow small muted">{{ t('holo.motionVars') }}</span>
-        <a v-if="custom" class="action-link" role="button" tabindex="0" @click="addVar" @keydown.enter="addVar">{{ t('holo.motionAddVar') }}</a>
-      </div>
-      <div v-for="(mv, i) in model.motion.vars" :key="i" class="var-row">
-        <input v-if="custom" type="text" class="num-input mono" spellcheck="false" autocomplete="off" :value="mv.name" :aria-label="t('holo.motionVarName')" @change="renameVar(i, $event)" />
-        <span v-else class="var-name mono small">{{ mv.name }}</span>
-        <input type="number" class="num-input mono" step="any" :value="mv.value" :aria-label="mv.name" @focus="$emit('edit')" @change="setVar(i, $event)" />
-        <UiButton v-if="custom" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('holo.delete')" :data-tooltip="t('holo.delete')" @click="removeVar(i)" />
-      </div>
-    </div>
+    <HoloMotionPick :preset="model.motion.preset" :presets="MOTION_PRESET_IDS" :vars="model.motion.vars" :custom="custom" @edit="$emit('edit')" @preset="setPreset" @value="setVar" @add-var="addVar" @rename-var="renameVar" @remove-var="removeVar" />
     <div v-if="motionError" class="notice warn">
       <UiIcon :path="mdiAlertOutline" />
       <div class="grow">{{ motionError }}</div>
@@ -104,6 +89,7 @@
         @update:model-value="(v) => forAll((o) => (o.style[k] = Math.round(v * 100) / 100))"
       />
     </UiAdvanced>
+    <UiButton v-if="models.length < 2" :icon="mdiFilmstrip" :busy="copying" :data-tooltip="t('holo.framesCopyHint')" @click="$emit('copyFrames')">{{ t('holo.framesCopy') }}</UiButton>
   </section>
 </template>
 
@@ -111,15 +97,15 @@
 // The settings of the selected model, the first of `models`, and of those picked with it. How they
 // are solved, moved and drawn is set for all alike; where each stands, its size and a custom
 // matrix stay its own.
-import { mdiAlertOutline, mdiTrashCanOutline } from '@mdi/js'
+import { mdiAlertOutline, mdiFilmstrip } from '@mdi/js'
 import { computed, ref, watch } from 'vue'
 import { evaluateMatrixSamples, makePresetMotion, MOTION_PRESET_IDS, VAR_NAME, type MotionPresetId, type MotionVar } from '../holo/motion'
 import { formatDepthWords, round1, type HoloInkStyle, type HoloSceneObject } from '../holo/scene'
 import { t } from '../i18n'
+import HoloMotionPick from './HoloMotionPick.vue'
 import UiAdvanced from './UiAdvanced.vue'
 import UiButton from './UiButton.vue'
 import UiIcon from './UiIcon.vue'
-import UiSelect, { type UiSelectOption } from './UiSelect.vue'
 import UiSlider from './UiSlider.vue'
 import UiSwitch from './UiSwitch.vue'
 
@@ -127,6 +113,8 @@ const props = defineProps<{
   models: HoloSceneObject[]
   /** The position's neutral colour. */
   neutral: number
+  /** Its frames are being drawn for a copy. */
+  copying: boolean
 }>()
 const emit = defineEmits<{
   /** About to change at once: one step of history. */
@@ -134,6 +122,8 @@ const emit = defineEmits<{
   /** A control is taken hold of. */
   edit: []
   neutral: [number]
+  /** A sequence of frames of it, to work on one by one. */
+  copyFrames: []
 }>()
 /** Exact position, turn and size in place of the depth and size sliders. */
 const exact = defineModel<boolean>('exact', { required: true })
@@ -159,15 +149,6 @@ function setExact(f: ExactField, idx: number, e: Event) {
 }
 
 // ---- Motion ----
-const PRESET_NAMES: Record<MotionPresetId, string> = {
-  none: 'holo.motionNone',
-  spinY: 'holo.motionSpinY',
-  tiltX: 'holo.motionTiltX',
-  slideX: 'holo.motionSlideX',
-  grow: 'holo.motionGrow',
-  custom: 'holo.motionCustom',
-}
-const presetOptions = computed<UiSelectOption[]>(() => MOTION_PRESET_IDS.map((id) => ({ value: id, label: t(PRESET_NAMES[id]) })))
 const custom = computed(() => model.value.motion.preset === 'custom')
 const motionError = ref('')
 /** The matrix as typed, kept once it evaluates. */
@@ -198,9 +179,7 @@ function sampled(matrix: string[], vars: MotionVar[]): number[][] | null {
   return res.ok ? res.samples : null
 }
 
-function setVar(i: number, e: Event) {
-  const value = Number((e.target as HTMLInputElement).value)
-  if (!Number.isFinite(value)) return
+function setVar(i: number, value: number) {
   const { matrix, vars: old } = model.value.motion
   const vars = old.map((x, j) => (j === i ? { ...x, value } : x))
   const samples = sampled(matrix, vars)
@@ -250,13 +229,10 @@ function commitMatrix() {
 }
 </script>
 
+<style scoped src="./numInput.css"></style>
 <style scoped>
 .num-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--oc-space-xs); }
 .num-field { display: flex; align-items: center; gap: var(--oc-space-2xs); min-width: 0; }
-.num-input { width: 100%; min-width: 0; height: var(--oc-size-md); padding: 0 var(--oc-space-xs); border: 0; border-radius: var(--oc-radius-control); background: var(--oc-bg-input); appearance: textfield; -moz-appearance: textfield; }
-.num-input::-webkit-inner-spin-button, .num-input::-webkit-outer-spin-button { appearance: none; -webkit-appearance: none; margin: 0; }
-.var-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: center; gap: var(--oc-space-2xs); }
-.var-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--oc-fg-muted); }
 .mat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--oc-space-2xs); }
 .mat-input { width: 100%; min-width: 0; height: var(--oc-size-sm); padding: 0 var(--oc-space-2xs); border: 0; border-radius: 4px; background: var(--oc-bg-input); color: var(--oc-fg-default); font-size: var(--oc-text-xs); text-align: center; }
 .mat-input[readonly] { background: var(--oc-bg-base); color: var(--oc-fg-muted); text-overflow: ellipsis; }

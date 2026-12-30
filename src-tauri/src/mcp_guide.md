@@ -12,7 +12,8 @@ The disc
 
 Items
 - `picture`: `x`, `y` is its centre as a share of the disc's diameter, from the disc's centre, y down (so y -0.35 is near the top). `size` is its long edge as a share of the diameter: 1 spans the disc. `rotationDeg` is clockwise. `colour: true` diffracts in colour; false is grey and visible in any light. `contrast` and `brightness` run -100 to 100. Dark parts of a picture stay plain disc.
-- A picture with `frames` is a tilt animation, always grey: each frame shows at its own tilt of the disc. `frames` of `update_item` makes and changes one.
+- A picture with `frames` is a tilt animation, always grey: each frame shows at its own tilt of the disc. `frames` of `update_item` makes and changes one. With `made` its frames come from a video or from the picture's own depth: `make_parallax` sets the depth, and only a copy `asFrames` has frames to change one by one.
+- `visible: false` hides an item without deleting it.
 - `model`: `positionMm` is [right, up, towards the viewer] from the disc's centre, `rotationDeg` about x, y, z, `scaleMm` its size along each axis. A good start is 20 to 30 mm, at the middle of the ring straight above the centre, a few mm towards the viewer. `motion` is what it does as the disc tilts: `preset` spinY or tiltX with vars [{name: "angle", value: degrees}] (spinY by 30 is what makes it look solid), slideX with "distance" in mm, grow with "start" as a share, or none.
 - All that moves in a group is solved together over one tilt of the disc, `tiltDeg` of `update_group`. The higher item hides the lower by its outline, however near the lower one is.
 - `text` is drawn as a picture; set its words and place with the text fields of `add_item` and `update_item`.

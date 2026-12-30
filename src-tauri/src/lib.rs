@@ -954,6 +954,41 @@ async fn frame_save(app: AppHandle, picture: String) -> Result<String, String> {
     blocking(move || keep_picture(&app, "frames", "video", &picture)).await
 }
 
+/// A model's frames as pictures, and where they lie: a layer's middle and size.
+#[derive(serde::Serialize)]
+struct ModelPictures {
+    x: f64,
+    y: f64,
+    size: f64,
+    width: u32,
+    height: u32,
+    frames: Vec<String>,
+}
+
+/// Every view of a model as a picture, kept where the design takes them from.
+#[tauri::command]
+async fn model_frames(app: AppHandle, object: disc_core::holo::model3d::SceneObject, preset: DiscGeometryPreset) -> Result<ModelPictures, String> {
+    blocking(move || {
+        use std::hash::{Hash, Hasher};
+        let made = disc_core::holo::turntable::model_frames(&object, &preset)?.ok_or_else(|| say!("holo.copyEmpty"))?;
+        let dir = kept_dir(&app, "frames")?;
+        let mut set = std::hash::DefaultHasher::new();
+        made.frames.iter().for_each(|f| f.as_raw().hash(&mut set));
+        let set = set.finish();
+        let put = |(k, f): (usize, &image::GrayAlphaImage)| {
+            let at = dir.join(format!("model-{set:016x}-{:02}.png", k + 1));
+            let mut png = std::io::Cursor::new(Vec::new());
+            f.write_to(&mut png, image::ImageFormat::Png).map_err(internal)?;
+            std::fs::write(&at, png.into_inner()).map_err(unwritten(&at))?;
+            Ok(at.to_string_lossy().into_owned())
+        };
+        let (width, height) = made.frames[0].dimensions();
+        let frames = made.frames.iter().enumerate().map(put).collect::<Result<_, String>>()?;
+        Ok(ModelPictures { x: made.x, y: made.y, size: made.size, width, height, frames })
+    })
+    .await
+}
+
 /// A video is read whole into the page, which plays it to take frames from.
 const MAX_VIDEO: u64 = 1 << 30;
 
@@ -1133,6 +1168,7 @@ pub fn run() {
             text_picture_save,
             frame_save,
             read_video,
+            model_frames,
             picture_url,
             render_save,
             render_folder,

@@ -209,8 +209,36 @@ export interface HoloLight {
  * `frames`: the frames after its own picture; with any it is a grey tilt animation
  * (`animation.ts`).
  * `text`: the words the app drew the picture from (`discText.ts`).
+ * `made`: what the frames were made from; without it they are a plain sequence, each its own to set.
  */
-export type HoloImage = Layer & { kind: 'picture'; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; frameId?: string }
+export type HoloImage = Layer & { kind: 'picture'; visible: boolean; colour: boolean; exposure?: number; text?: DiscText; frames?: Layer[]; frameId?: string; made?: HoloMade }
+
+/** A still picture raised by its depth (`relief.ts`). */
+export interface ReliefMade {
+  kind: 'relief'
+  /** The picture itself, its size and whether it was in colour, to go back to. */
+  path: string
+  width: number
+  height: number
+  colour: boolean
+  /** From its nearest part to its farthest, as a share of the picture's long edge: sized, it stays in shape. */
+  thickness: number
+  /** How far its middle stands off the disc, mm, as a model's does. */
+  depthMm: number
+  motion: 'spinY' | 'tiltX'
+  /** How far it turns over the tilt, degrees. */
+  angleDeg: number
+  /** How far the picture was turned on the disc when the frames were drawn. */
+  rotationDeg: number
+}
+/** Part of a video, left where it is on this machine. */
+export interface VideoMade {
+  kind: 'video'
+  path: string
+  startS: number
+  endS: number
+}
+export type HoloMade = ReliefMade | VideoMade
 
 /** What a position shows: a model, or a flat picture. */
 export type HoloItem = HoloSceneObject | HoloImage
@@ -326,7 +354,7 @@ export function defaultObjectPlacement(
 }
 
 function cloneItem(i: HoloItem): HoloItem {
-  if (i.kind === 'picture') return { ...i, ...(i.text ? { text: { ...i.text } } : {}), ...(i.frames ? { frames: i.frames.map((f) => ({ ...f })) } : {}) }
+  if (i.kind === 'picture') return { ...i, ...(i.text ? { text: { ...i.text } } : {}), ...(i.made ? { made: { ...i.made } } : {}), ...(i.frames ? { frames: i.frames.map((f) => ({ ...f })) } : {}) }
   return {
     ...i,
     positionMm: [...i.positionMm] as Vec3,
@@ -395,15 +423,15 @@ export function removeItem(scene: HoloScene, id: string): void {
 
 /**
  * Everything in these positions that names a file of the design, by its `path`: models, pictures
- * with the frames after their own, and crop masks. Whatever reads, checks or moves files goes
+ * with the frames after their own and what a relief was made from, and crop masks. Whatever reads, checks or moves files goes
  * through here, so none is left behind.
  */
-export function filesIn(positions: HoloPosition[]): { models: HoloSceneObject[]; pictures: (Layer | HoloMaskCrop)[] } {
+export function filesIn(positions: HoloPosition[]): { models: HoloSceneObject[]; pictures: (Layer | ReliefMade | HoloMaskCrop)[] } {
   const items = positions.flatMap((q) => q.items)
   return {
     models: items.filter(isModel),
     pictures: [
-      ...items.filter(isPicture).flatMap((i) => [i, ...(i.frames ?? [])]),
+      ...items.filter(isPicture).flatMap((i) => [i, ...(i.frames ?? []), ...(i.made?.kind === 'relief' ? [i.made] : [])]),
       ...positions.flatMap((q) => q.crops.filter((c): c is HoloMaskCrop => c.kind === 'mask')),
     ],
   }
@@ -642,22 +670,40 @@ function asModel(item: unknown): HoloSceneObject | null {
   }
 }
 
+function asMade(raw: unknown): HoloMade | undefined {
+  const m = raw as Record<string, unknown> | null
+  if (!m || typeof m !== 'object' || typeof m.path !== 'string' || !m.path) return undefined
+  const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d)
+  if (m.kind === 'video') return { kind: 'video', path: m.path, startS: num(m.startS, 0, 0, 1e6), endS: num(m.endS, 0, 0, 1e6) }
+  if (m.kind !== 'relief') return undefined
+  return {
+    kind: 'relief', path: m.path, colour: m.colour === true,
+    width: num(m.width, 1, 1, 65536), height: num(m.height, 1, 1, 65536),
+    thickness: num(m.thickness, 0.3, 0, 3), depthMm: num(m.depthMm, 0, -60, 60),
+    motion: m.motion === 'tiltX' ? 'tiltX' : 'spinY', angleDeg: num(m.angleDeg, 15, 1, 60),
+    rotationDeg: num(m.rotationDeg, 0, -360, 360),
+  }
+}
+
 function asPicture(item: unknown): HoloImage | null {
-  const read = readLayer(item) as (Layer & { positionId?: unknown; tiltDeg?: unknown; text?: unknown }) | null
+  const read = readLayer(item) as (Layer & { positionId?: unknown; tiltDeg?: unknown; text?: unknown; made?: unknown }) | null
   if (!read) return null
   // Which position holds it is where it is listed, and the tilt is the position's: no longer fields of its own.
-  const { positionId: _, tiltDeg: _t, text: words, ...l } = read
+  const { positionId: _, tiltDeg: _t, text: words, made: from, ...l } = read
   const raw = item as Record<string, unknown>
   // Each frame is a picture of its own, placed and toned on its own.
   const frames = Array.isArray(raw.frames) ? raw.frames.map((f) => readLayer(f)).filter((f): f is Layer => !!f) : []
   const text = frames.length ? undefined : readDiscText(words)
+  const made = frames.length ? asMade(from) : undefined
   return {
     ...l,
     kind: 'picture',
+    visible: raw.visible !== false,
     colour: !!raw.colour && !frames.length,
     ...(text ? { text } : {}),
     ...(typeof raw.exposure === 'number' && Number.isFinite(raw.exposure) ? { exposure: Math.min(1.5, Math.max(0.3, raw.exposure)) } : {}),
     ...(frames.length ? { frames, frameId: crypto.randomUUID() } : {}),
+    ...(made ? { made } : {}),
   }
 }
 

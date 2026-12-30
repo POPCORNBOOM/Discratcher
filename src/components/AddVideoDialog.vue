@@ -1,5 +1,5 @@
 <template>
-  <UiDialog :title="t('video.title')" @close="$emit('close')">
+  <UiDialog :title="t(was ? 'video.repick' : 'video.title')" @close="$emit('close')">
     <div ref="screen" class="screen">
       <UiMessage v-if="error" class="small field-error" :text="error" />
       <span v-else-if="!video" class="small muted">{{ t('video.opening') }}</span>
@@ -13,8 +13,9 @@
       </UiAdvanced>
     </template>
     <template #actions>
+      <UiButton v-if="was" variant="ghost" @click="$emit('other')">{{ t('video.other') }}</UiButton>
       <UiButton variant="ghost" @click="$emit('close')">{{ t('common.cancel') }}</UiButton>
-      <UiButton variant="solid" :disabled="!video" @click="add">{{ t('video.add') }}</UiButton>
+      <UiButton variant="solid" :disabled="!video" @click="add">{{ t(was ? 'video.use' : 'video.add') }}</UiButton>
     </template>
   </UiDialog>
 </template>
@@ -33,8 +34,8 @@ import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiSlider from './UiSlider.vue'
 
-const props = defineProps<{ path: string }>()
-const emit = defineEmits<{ close: []; /** The video goes with it, still open: whoever takes it closes it. */ add: [video: OpenVideo, clip: VideoClip] }>()
+const props = defineProps<{ path: string; /** The part it shows now, when another is to be picked. */ was?: VideoClip }>()
+const emit = defineEmits<{ close: []; /** The video goes with it, still open: whoever takes it closes it. */ add: [video: OpenVideo, clip: VideoClip]; /** Another file is wanted in its place. */ other: [] }>()
 
 const STEP_S = 0.05
 const round = (s: number) => Math.max(STEP_S, Math.floor(s / STEP_S) * STEP_S)
@@ -44,7 +45,7 @@ const screen = ref<HTMLElement | null>(null)
 const video = shallowRef<OpenVideo | null>(null)
 const clip = ref<Omit<VideoClip, 'frames'> | null>(null)
 /** As many frames as the user asks for; until then, as suit the part's length. */
-const picked = ref<number | null>(null)
+const picked = ref<number | null>(props.was?.frames ?? null)
 const frames = computed(() => picked.value ?? (clip.value ? framesIn(clip.value.endS - clip.value.startS) : 0))
 const error = ref('')
 let gone = false
@@ -54,9 +55,12 @@ onMounted(async () => {
     const v = await openVideo(props.path)
     if (gone) return v.close()
     video.value = v
-    clip.value = { startS: 0, endS: round(v.durationS) }
+    const all = round(v.durationS)
+    // Another file may be shorter.
+    clip.value = props.was && props.was.endS <= all ? { startS: props.was.startS, endS: props.was.endS } : { startS: 0, endS: all }
     v.el.style.cssText = ''
     screen.value?.append(v.el)
+    if (clip.value.startS) void show(clip.value.startS)
   } catch (e) {
     error.value = worded(e)
   }

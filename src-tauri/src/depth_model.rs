@@ -137,7 +137,7 @@ async fn fetch(app: &AppHandle, client: &reqwest::Client, url: &str, cancel: &At
     Ok(())
 }
 
-/// The picture last made into frames and how near its parts are, so that a change of angle
+/// The picture last made into frames and how near its parts are, so that a change of angle or depth
 /// draws the frames again without asking the model.
 #[derive(Default)]
 pub struct Seen(Mutex<Option<(u64, Arc<(RgbaImage, DepthMap)>)>>);
@@ -145,8 +145,6 @@ pub struct Seen(Mutex<Option<(u64, Arc<(RgbaImage, DepthMap)>)>>);
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReliefFrames {
-    /// A copy of the picture that stays when the design's own is gone, to make frames from again.
-    source: String,
     width: u32,
     height: u32,
     frames: Vec<String>,
@@ -180,11 +178,8 @@ pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: St
             std::fs::write(&at, bytes).map_err(unwritten(&at))?;
             Ok(at.to_string_lossy().into_owned())
         };
-        let mut lossless = std::io::Cursor::new(Vec::new());
-        picture.write_to(&mut lossless, image::ImageFormat::Png).map_err(internal)?;
-        let source = put(format!("source-{key:016x}.png"), lossless.into_inner())?;
         let mut h = std::hash::DefaultHasher::new();
-        (key, relief.angle_deg.to_bits(), relief.focus.to_bits(), relief.rotation_deg.to_bits(), relief.frames).hash(&mut h);
+        (key, relief.motion, relief.angle_deg.to_bits(), relief.thickness.to_bits(), relief.rotation_deg.to_bits(), relief.frames).hash(&mut h);
         let set = h.finish();
         let frames = (0..relief.frames)
             .map(|k| {
@@ -192,7 +187,7 @@ pub async fn relief_frames(app: AppHandle, seen: State<'_, Seen>, image_path: St
                 put(format!("relief-{set:016x}-{:02}.{ext}", k + 1), bytes)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let out = ReliefFrames { source, width: picture.width(), height: picture.height(), frames };
+        let out = ReliefFrames { width: picture.width(), height: picture.height(), frames };
         Ok((key, both, out))
     })
     .await?;

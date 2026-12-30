@@ -17,7 +17,7 @@ import { lampPresetOf, namedLamps } from './lampMatch'
 import { defaultModelMotion, MOTION_PRESET_IDS, readMotion, type MotionVar } from './motion'
 import { loadRecents, recentDesigns } from './recents'
 import { previewPreset } from './referenceDiscs'
-import { DEFAULT_RELIEF, RELIEF_ANGLE, type ReliefLook } from './relief'
+import { DEFAULT_RELIEF, MAX_THICKNESS, placeRelief, RELIEF_ANGLE, reliefIn, type ReliefLook } from './relief'
 import { tiltsAcross, type RenderAsk } from './renders'
 import {
   asVolumeLabel,
@@ -100,7 +100,9 @@ export interface AiDesigner {
   /** Starts making the open design's image at `path`. */
   exportIso: (path: string) => void
   hasDepthModel: () => Promise<boolean>
-  makeRelief: (id: string, look: ReliefLook) => Promise<void>
+  makeRelief: (id: string, look: Omit<ReliefLook, 'depthMm'> & { depthMm?: number }) => Promise<void>
+  /** A copy of a model, a relief or a video as plain frames. */
+  framesOfItem: (item: HoloItem) => Promise<HoloImage>
   tiltDeg: (q: HoloPosition) => number
   renders: (q: HoloPosition, ask: RenderAsk) => AsyncGenerator<HTMLCanvasElement>
 }
@@ -291,7 +293,7 @@ export function createAiTools(d: AiDesigner): AiTools {
 
   /** `set` over `item`; what it is and its id are not to be changed, nor what goes with its file. */
   function merge(item: HoloItem, set: unknown) {
-    const { id: _i, kind: _k, frames: _f, frameId: _d, text: _t, ...rest } = record(set)
+    const { id: _i, kind: _k, frames: _f, frameId: _d, text: _t, made: _m, ...rest } = record(set)
     if (isModel(item) && rest.motion != null) {
       const m = checked(rest.motion, { preset: MOTION_PRESET_IDS, matrix: 'list', vars: 'list', samples: 'list' }, 'motion')
       const motion = readMotion(String(m.preset), (m.matrix as string[] | undefined) ?? null, (m.vars as MotionVar[] | undefined) ?? [])
@@ -304,7 +306,7 @@ export function createAiTools(d: AiDesigner): AiTools {
 
   async function newPicture(path: string, q: HoloPosition): Promise<HoloImage> {
     const [a] = await d.readPictures([path])
-    return { ...makeLayer(path, a, !q.items.some(isPicture)), invert: false, kind: 'picture', colour: true }
+    return { ...makeLayer(path, a, !q.items.some(isPicture)), invert: false, kind: 'picture', visible: true, colour: true }
   }
 
   async function newItem(a: Args, q: HoloPosition): Promise<HoloItem> {
@@ -340,6 +342,7 @@ export function createAiTools(d: AiDesigner): AiTools {
         img.name = video.name
         const [lead] = frameRows(img)
         setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
+        img.made = { kind: 'video', path, startS, endS }
         return img
       } finally {
         video.close()
@@ -382,8 +385,10 @@ export function createAiTools(d: AiDesigner): AiTools {
     if (a.frames != null) await reframe(now, a.frames)
     const set = record(a.set)
     if (isPicture(now) && isAnimation(now)) {
-      const { path: _p, width: _w, height: _h, colour: _c, ...alike } = set
+      const { path: _p, width: _w, height: _h, colour: _c, made: _m, visible, ...alike } = set
       for (const f of framesOf(now)) Object.assign(f, { ...alike, id: f.id })
+      if (typeof visible === 'boolean') now.visible = visible
+      placeRelief(now, 2 * d.radii().outer)
     } else {
       merge(now, set)
       if (isPicture(now) && typeof set.path === 'string') {
@@ -397,6 +402,7 @@ export function createAiTools(d: AiDesigner): AiTools {
   /** Gives a picture these frames, in order: its own by id, others read from files and placed as the one before. */
   async function reframe(img: HoloItem, raw: unknown): Promise<void> {
     if (!isPicture(img) || img.text) throw 'frames are for a picture'
+    if (img.made) throw 'The frames of a picture with depth or of a video are made for it. Copy it with add_item, copyOf and asFrames, and change those of the copy'
     if (positionOf(d.scene.value, img.id)?.spin) throw 'A view group with spin has no tilt for frames to follow'
     if (!Array.isArray(raw) || !raw.length || raw.length > MAX_ANIMATION_FRAMES) throw `frames is a list of 1 to ${MAX_ANIMATION_FRAMES}`
     const rows = frameRows(img)
@@ -507,7 +513,9 @@ export function createAiTools(d: AiDesigner): AiTools {
         const from = find(d.scene.value, a.copyOf)
         const home = positionOf(d.scene.value, from.id)!
         const to = a.group == null ? home : q
-        const copy = itemUnderNewIds(from)
+        if (a.asFrames === true && !(isModel(from) || from.made)) throw 'asFrames is for a model, a picture with depth or a video'
+        if (a.asFrames === true && to.spin) throw 'A view group with spin has no tilt for frames to follow'
+        const copy = a.asFrames === true ? await d.framesOfItem(from) : itemUnderNewIds(from)
         await revise(copy, a)
         await change((draft) => placeIn(draft, to.id, copy, a.index ?? (to === home ? to.items.findIndex((i) => i.id === from.id) : 0)))
         return itemNow(copy.id)
@@ -662,10 +670,15 @@ export function createAiTools(d: AiDesigner): AiTools {
     async make_parallax(a) {
       open()
       const item = find(d.scene.value, a.id)
-      if (!isPicture(item) || isAnimation(item) || item.text) throw 'Only a still picture can be given depth'
+      if (!isPicture(item) || item.text || (isAnimation(item) && !reliefIn(item))) throw 'Only a still picture can be given depth, or one that has it already'
       if (positionOf(d.scene.value, item.id)?.spin) throw 'A view group with spin has no tilt to follow'
       if (!(await d.hasDepthModel())) throw 'The depth model is not installed. Ask the person to select the picture in the app and press the button that gives it depth, which offers to install it.'
-      await d.makeRelief(item.id, { angleDeg: num(a.angleDeg, DEFAULT_RELIEF.angleDeg, RELIEF_ANGLE.min, RELIEF_ANGLE.max), focus: num(a.focus, DEFAULT_RELIEF.focus, 0, 1), frames: Math.round(num(a.frames, DEFAULT_RELIEF.frames, 3, 40)) })
+      const set = checked({ ...a }, { id: 'string', angleDeg: { from: RELIEF_ANGLE.min, to: RELIEF_ANGLE.max }, thicknessMm: { from: 0, to: 120 }, depthMm: { from: -60, to: 60 }, motion: ['spinY', 'tiltX'], frames: { from: 3, to: 40, whole: true } }, 'make_parallax') as Partial<ReliefLook> & { thicknessMm?: number }
+      const was = reliefIn(item)
+      const { thicknessMm, angleDeg, motion, frames } = { ...(was ? { ...was, frames: framesOf(item).length } : DEFAULT_RELIEF), ...set }
+      const longMm = item.size * 2 * d.radii().outer
+      const thickness = thicknessMm == null ? (was ?? DEFAULT_RELIEF).thickness : Math.min(MAX_THICKNESS, thicknessMm / longMm)
+      await d.makeRelief(item.id, { angleDeg, depthMm: set.depthMm, motion, frames, thickness })
       d.show()
       const made = find(d.scene.value, item.id) as HoloImage
       return say({ id: made.id, frames: framesOf(made).length, note: 'It is a grey tilt animation now. Look at it with render and frames.' })

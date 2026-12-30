@@ -5,7 +5,7 @@
 //! each accepted template the same way, so every file downloaded is checked before it is kept.
 //! Fetching is the caller's: this module never touches the network.
 
-use super::model3d::Scene;
+use super::model3d::{Item, Made, Scene};
 use super::project::{self, ASSETS_DIR, DESIGN_FILE};
 use crate::say;
 use crate::words::{because, internal, unread, unwritten};
@@ -132,6 +132,11 @@ pub fn export(scene: &Scene, name: &str, description: &str, thumb_png: &[u8], ap
         let mut scene = scene.clone();
         // Data files are the sharer's own and named by paths on their machine.
         scene.data = None;
+        for item in scene.positions.iter_mut().flat_map(|p| &mut p.items) {
+            if let Item::Picture(p) = item {
+                p.made.take_if(|m| matches!(m, Made::Video { .. }));
+            }
+        }
         scene.description = Some(description.trim().to_string()).filter(|d| !d.is_empty());
         project::save(&staging, &scene)?;
         let mut files: Vec<(String, Vec<u8>)> = vec![(DESIGN_FILE.into(), std::fs::read(staging.join(DESIGN_FILE)).map_err(unread(&staging))?)];
@@ -269,6 +274,22 @@ mod tests {
         }
         assert!(export(&scene(), "  ", "", PNG, "0.2.1", &out).is_err());
         assert!(export(&scene(), "星", "", b"GIF89a", "0.2.1", &out).is_err());
+    }
+
+    #[test]
+    fn a_package_does_not_say_where_a_video_was() {
+        let d = temp("export-video");
+        std::fs::write(d.join("f.png"), PNG).unwrap();
+        let mut s = scene();
+        s.positions[0].items = vec![serde_json::from_value(serde_json::json!({
+            "kind": "picture", "id": "v", "path": d.join("f.png"), "x": 0, "y": 0, "size": 0.3, "rotationDeg": 0,
+            "made": { "kind": "video", "path": "/Users/me/private.mp4", "startS": 0, "endS": 1 }
+        })).unwrap()];
+        let out = d.join("t.zip");
+        export(&s, "星", "", PNG, "0.2.1", &out).unwrap();
+        let mut text = String::new();
+        zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap().by_name(DESIGN_FILE).unwrap().read_to_string(&mut text).unwrap();
+        assert!(text.contains("f.png") && !text.contains("private"), "{text}");
     }
 
     fn template(files: Vec<FileEntry>) -> Template {

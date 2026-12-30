@@ -265,12 +265,24 @@ fn settle(m: &mut Mesh, at_mm: f64, thickness_mm: f64) {
     }
 }
 
-/// The scene's positions, or one, not turned, when it has none.
-pub(crate) fn positions(scene: &Scene) -> Vec<Position> {
+/// The scene's positions with what each shows, or one, not turned, when it has none.
+fn positions(scene: &Scene) -> Vec<Position> {
     if !scene.positions.is_empty() {
-        return scene.positions.clone();
+        let mut shown = scene.positions.clone();
+        for p in &mut shown {
+            p.items.retain(|i| match i {
+                model3d::Item::Model(o) => o.visible,
+                model3d::Item::Picture(p) => p.visible,
+            });
+        }
+        return shown;
     }
-    vec![Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] }]
+    vec![unturned()]
+}
+
+/// A position with nothing in it, not turned.
+fn unturned() -> Position {
+    Position { id: String::new(), name: String::new(), phi_deg: 0.0, crops: vec![], neutral: None, spin: false, tilt_deg: 0.0, lamp_mm: None, distance_mm: None, items: vec![] }
 }
 
 #[derive(Clone)]
@@ -315,6 +327,48 @@ impl Moving<'_> {
             Moving::Animation(frames) => Cow::Borrowed(&frames[(v * frames.len() / VIEWS).min(frames.len() - 1)]),
         }
     }
+}
+
+/// A model as frames of an animation, all of one size and at one place: what each view of it shows.
+pub struct ModelFrames {
+    /// Their middle and long edge as a layer has them, in the position's own frame.
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub frames: Vec<image::GrayAlphaImage>,
+}
+
+/// `o` drawn alone in every view, as it is solved; none where it lies off the disc. A model that
+/// stands still gives the same frame twice, so that what is made of it is an animation too.
+pub fn model_frames(o: &SceneObject, preset: &DiscGeometryPreset) -> Result<Option<ModelFrames>, String> {
+    // The solve's own grid: ink is drawn some cells wide, so a finer one would thin the lines.
+    let opts = Options::default();
+    let n = opts.grid;
+    // Whole, for the copy may be moved off the hole.
+    let preset = DiscGeometryPreset { inner_radius_mm: 0.0, ..preset.clone() };
+    let model = Moving::Models(vec![(o, model3d::normalize_mesh(&*model3d::load_mesh_or_builtin(&o.path)?)?)]);
+    let mut views: Vec<_> = (0..VIEWS).map(|v| model.view(v, &unturned(), &opts, &preset)).collect();
+    if views.iter().all(|v| *v == views[0]) {
+        views.truncate(2);
+    }
+    let covered = |c: usize| views.iter().any(|v| v[c][1] > 0.0);
+    let (mut x0, mut x1, mut y0, mut y1) = (n, 0, n, 0);
+    for c in (0..n * n).filter(|&c| covered(c)) {
+        (x0, x1, y0, y1) = (x0.min(c % n), x1.max(c % n + 1), y0.min(c / n), y1.max(c / n + 1));
+    }
+    if x0 >= x1 {
+        return Ok(None);
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let frames = views.iter().map(|v| {
+        image::GrayAlphaImage::from_fn(w as u32, h as u32, |x, y| {
+            let [light, cover] = v[(y0 + y as usize) * n + x0 + x as usize];
+            // A frame covers a spot or it does not (`flat::frame_shown`), and its grey is the light it asks for.
+            image::LumaA(if cover >= 0.5 { [(light / cover * 255.0).round().clamp(0.0, 255.0) as u8, 255] } else { [0, 0] })
+        })
+    });
+    let middle = |a: usize, b: usize| (a + b) as f64 / 2.0 / n as f64 - 0.5;
+    Ok(Some(ModelFrames { x: middle(x0, x1), y: middle(y0, y1), size: w.max(h) as f64 / n as f64, frames: frames.collect() }))
 }
 
 /// Whether the tilt moves anything on `pos`. One that spins has no tilt: its models are left out
@@ -830,7 +884,7 @@ fn kept_merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &O
             .into_iter()
             .map(|i| match i {
                 model3d::Item::Model(o) => model3d::Item::Model(SceneObject { id: String::new(), name: String::new(), ..o }),
-                model3d::Item::Picture(p) => model3d::Item::Picture(model3d::SceneImage { id: String::new(), name: String::new(), ..p }),
+                model3d::Item::Picture(p) => model3d::Item::Picture(model3d::SceneImage { id: String::new(), name: String::new(), made: None, ..p }),
             })
             .collect(),
         ..same
@@ -1028,7 +1082,7 @@ fn colour_cells(image: &model3d::SceneImage, pos: &Position, lamp: V3, opts: &Op
     const KEEP: usize = 4;
     static CACHE: Mutex<Vec<(String, ColourCells)>> = Mutex::new(Vec::new());
     let modified = std::fs::metadata(&image.layer.path).and_then(|m| m.modified()).ok();
-    let same = model3d::SceneImage { id: String::new(), name: String::new(), ..image.clone() };
+    let same = model3d::SceneImage { id: String::new(), name: String::new(), made: None, ..image.clone() };
     let key = serde_json::to_string(&(same, modified, pos.phi_deg, pos.spin, lamp, opts.distance_mm, fine, preset, options)).map_err(internal)?;
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(i) = cache.iter().position(|c| c.0 == key) {
@@ -1111,7 +1165,7 @@ mod tests {
         img.save(&fresh).unwrap();
         let across = 2.0 * preset.outer_radius_mm;
         let picture = |path: &std::path::Path| SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, text: None, frames: vec![],
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: true, exposure: None, text: None, visible: true, made: None, frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         };
         let at = |path: &std::path::Path, crop_deg: f64| Scene::of(vec![pos("0", 0.0, crop_deg).holding(vec![Item::Picture(picture(path))])]);
@@ -1155,7 +1209,7 @@ mod tests {
         let first = crate::artwork::Layer { path: a.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { path: b.to_string_lossy().into(), ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, text: None,
+            id: "p".into(), name: "p".into(), width: 32, height: 32, colour: false, exposure: None, text: None, visible: true, made: None,
             frames: vec![model3d::Frame { id: "f".into(), name: "b".into(), width: 32, height: 32, layer: second }],
             layer: first,
         };
@@ -1202,7 +1256,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let layer = crate::artwork::Layer { path: path.to_string_lossy().into(), y: -40.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() };
         let picture = |colour: bool, frames: Vec<model3d::Frame>| {
-            Item::Picture(SceneImage { id: "p".into(), name: "p".into(), width: 16, height: 16, colour, exposure: None, text: None, frames, layer: layer.clone() })
+            Item::Picture(SceneImage { id: "p".into(), name: "p".into(), width: 16, height: 16, colour, exposure: None, text: None, visible: true, made: None, frames, layer: layer.clone() })
         };
         let frame = model3d::Frame { id: "f".into(), name: "f".into(), width: 16, height: 16, layer: crate::artwork::Layer { invert: true, ..layer.clone() } };
         let off = Scene::of(vec![
@@ -1241,7 +1295,7 @@ mod tests {
         let first = crate::artwork::Layer { path: white.to_string_lossy().into(), x: -13.0 / across, y: -40.0 / across, size: 16.0 / across, ..crate::artwork::Layer::plain() };
         let second = crate::artwork::Layer { x: 13.0 / across, ..first.clone() };
         let animation = SceneImage {
-            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None,
+            id: "p".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, visible: true, made: None,
             frames: vec![model3d::Frame { id: "f".into(), name: "w".into(), width: 16, height: 16, layer: second }],
             layer: first,
         };
@@ -1424,6 +1478,56 @@ mod tests {
         (share(&mut star, 0.9), share(&mut star, 0.5), share(&mut around, 0.5))
     }
 
+    /// Frames made of a model show in every view what the model does.
+    #[test]
+    fn a_model_made_into_frames_looks_the_same() {
+        let dir = std::env::temp_dir().join(format!("holo-model-frames-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let preset = reference_preset();
+        let opts = Options::default();
+        let o = SceneObject { motion: slide(6.0), ..star(4.0, 41.0) };
+        let made = model_frames(&o, &preset).unwrap().unwrap();
+        assert_eq!(made.frames.len(), VIEWS);
+        let models = drawn(&pos("0", 90.0, 90.0).holding(vec![Item::Model(o.clone())]), &opts, &preset);
+        for v in [0, VIEWS / 2, VIEWS - 1] {
+            let path = dir.join(format!("{v}.png"));
+            made.frames[v].save(&path).unwrap();
+            let layer = crate::artwork::Layer { path: path.to_string_lossy().into(), x: made.x, y: made.y, size: made.size, pixelated: true, ..crate::artwork::Layer::plain() };
+            let frame = flat::frame_shown(&layer, 90f64.to_radians(), opts.grid, &preset).unwrap();
+            let (mut inside, mut off, mut light) = (0, 0, 0.0f64);
+            for (m, f) in models[v].iter().zip(&frame).filter(|(m, f)| m[1] == 1.0 || f[1] == 1.0) {
+                if m[1] < 1.0 || f[1] < 1.0 {
+                    off += 1;
+                } else {
+                    inside += 1;
+                    light += (m[0] - f[0]).abs() as f64;
+                }
+            }
+            assert!(inside > 500 && off * 5 < inside, "view {v}: {off} at the edge of {inside}");
+            assert!(light / (inside as f64) < 0.01, "view {v}: light off by {:.3}", light / inside as f64);
+        }
+        assert_eq!(model_frames(&star(0.0, 41.0), &preset).unwrap().unwrap().frames.len(), 2);
+        assert!(model_frames(&star(400.0, 0.0), &preset).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What is hidden is as if it were not there: a picture, an animation and a model.
+    #[test]
+    fn what_is_hidden_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("holo-hidden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.png");
+        image::GrayImage::from_pixel(16, 16, image::Luma([255])).save(&path).unwrap();
+        let layer = crate::artwork::Layer { path: path.to_string_lossy().into(), y: -0.35, size: 0.3, ..crate::artwork::Layer::plain() };
+        let frame = model3d::Frame { id: "f".into(), name: String::new(), width: 16, height: 16, layer: layer.clone() };
+        let hidden = |frames| Item::Picture(SceneImage { id: "h".into(), name: String::new(), width: 16, height: 16, colour: false, exposure: None, text: None, visible: false, made: None, frames, layer: layer.clone() });
+        let shown = Item::Model(star(0.0, 41.0));
+        let all = |items| run(&Scene::of(vec![pos("0", 0.0, 90.0).holding(items)]), 96);
+        let (with, without) = (all(vec![hidden(vec![]), hidden(vec![frame]), Item::Model(SceneObject { visible: false, ..star(3.0, 41.0) }), shown.clone()]), all(vec![shown]));
+        assert!(with.solved.weights == without.solved.weights && with.flat.at(0.0, -0.35).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What the models of `pos` show in each view, all drawn together.
     fn drawn(pos: &Position, opts: &Options, preset: &DiscGeometryPreset) -> Vec<Vec<[f32; 2]>> {
         let models = pos.items.iter().filter_map(|i| match i {
@@ -1482,7 +1586,7 @@ mod tests {
         let shared = design::shared_codebook(0.1333);
         let resp = &shared.1;
         let picture = Item::Picture(SceneImage {
-            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![],
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, visible: true, made: None, frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 40.0 / across, ..crate::artwork::Layer::plain() },
         });
         let star = Item::Model(SceneObject { motion: slide(12.0), position_mm: [0.0, 41.0, 0.0], ..star(0.0, 41.0) });
@@ -1529,7 +1633,7 @@ mod tests {
         image::GrayImage::from_pixel(16, 16, image::Luma([255])).save(&white).unwrap();
         let across = 2.0 * reference_preset().outer_radius_mm;
         let layer = |path: &std::path::Path, size: f64| crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: size / across, ..crate::artwork::Layer::plain() };
-        let picture = |id: &str, layer: crate::artwork::Layer, frames| Item::Picture(SceneImage { id: id.into(), name: id.into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames, layer });
+        let picture = |id: &str, layer: crate::artwork::Layer, frames| Item::Picture(SceneImage { id: id.into(), name: id.into(), width: 16, height: 16, colour: false, exposure: None, text: None, visible: true, made: None, frames, layer });
         let frame = model3d::Frame { id: "f".into(), name: "f".into(), width: 16, height: 16, layer: layer(&black, 10.0) };
         let film = picture("film", layer(&black, 10.0), vec![frame]);
         let still = picture("still", layer(&white, 24.0), vec![]);
@@ -1564,7 +1668,7 @@ mod tests {
         let across = 2.0 * preset.outer_radius_mm;
         let model = star(0.0, 41.0);
         let picture = SceneImage {
-            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, frames: vec![],
+            id: "pic".into(), name: "p".into(), width: 16, height: 16, colour: false, exposure: None, text: None, visible: true, made: None, frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), y: -41.0 / across, size: 30.0 / across, ..crate::artwork::Layer::plain() },
         };
         let shared = design::shared_codebook(0.1333);
@@ -1673,7 +1777,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure: None,
-            text: None,
+            text: None, visible: true, made: None,
             frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
@@ -1722,7 +1826,7 @@ mod tests {
             height: 16,
             colour: true,
             exposure: None,
-            text: None,
+            text: None, visible: true, made: None,
             frames: vec![],
             layer: crate::artwork::Layer { path: path.to_string_lossy().into(), x: 0.0, y: -41.0 / across, size: 28.0 / across, ..crate::artwork::Layer::plain() },
         };
@@ -1898,7 +2002,7 @@ mod tests {
             height: 16,
                         colour,
             exposure: None,
-            text: None,
+            text: None, visible: true, made: None,
             frames: vec![],
             layer: crate::artwork::Layer {
                 path: path.to_string_lossy().into(),
@@ -1962,7 +2066,7 @@ mod tests {
             height: 16,
                         colour: true,
             exposure,
-            text: None,
+            text: None, visible: true, made: None,
             frames: vec![],
             layer: crate::artwork::Layer {
                 path: rgbw_path.to_string_lossy().into(),

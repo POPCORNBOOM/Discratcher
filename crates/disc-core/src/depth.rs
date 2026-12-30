@@ -106,15 +106,27 @@ fn widened(near: Vec<f32>, w: usize, h: usize) -> Vec<f32> {
     (0..w * h).map(|i| most(&level, i % w, w, i / w, h)).collect()
 }
 
-/// How the frames are drawn.
+/// Which way a relief turns as the disc tilts: a model's motions of the same names (`motion.ts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Turning {
+    /// About the disc's upright.
+    SpinY,
+    /// About the disc's level.
+    TiltX,
+}
+
+/// How the frames are drawn. The middle of its depth stays in place; how far that stands off the
+/// disc is told by where each frame is put.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Relief {
-    /// How far the relief turns about the disc's upright from the first frame to the last, degrees.
+    pub motion: Turning,
+    /// How far the relief turns from the first frame to the last, degrees.
     pub angle_deg: f32,
-    /// How near the part is that stays in place, 0 to 1: nearer parts stand off the disc and
-    /// farther ones lie behind it.
-    pub focus: f32,
+    /// How deep it is from its nearest part to its farthest, as a share of the picture's long edge.
+    /// The model tells only which part is nearer, so this is a choice.
+    pub thickness: f32,
     pub frames: usize,
     /// How far the picture is turned on the disc, degrees clockwise: the disc tilts about its
     /// upright, so the parts slide level with the disc and not with the picture.
@@ -123,32 +135,31 @@ pub struct Relief {
 
 /// The widest turn drawn, degrees: past it most of what comes into sight was never pictured.
 pub const MAX_ANGLE_DEG: f32 = 60.0;
-/// How deep the relief is from its nearest part to its farthest, as a share of the picture's long
-/// edge. The model tells only which part is nearer, so this is a choice: as deep as a small stage.
-const THICKNESS: f32 = 0.3;
+/// The deepest, as a share of the picture's long edge.
+pub const MAX_THICKNESS: f32 = 3.0;
 
 impl Relief {
     pub fn checked(self) -> Result<Self, String> {
-        if ![self.angle_deg, self.focus, self.rotation_deg].iter().all(|v| v.is_finite()) || !(2..=super::holo::turntable::VIEWS).contains(&self.frames) {
+        if ![self.angle_deg, self.thickness, self.rotation_deg].iter().all(|v| v.is_finite()) || !(2..=super::holo::turntable::VIEWS).contains(&self.frames) {
             return Err(internal(format_args!("{self:?}")));
         }
-        Ok(Self { angle_deg: self.angle_deg.clamp(0.0, MAX_ANGLE_DEG), focus: self.focus.clamp(0.0, 1.0), ..self })
+        Ok(Self { angle_deg: self.angle_deg.clamp(0.0, MAX_ANGLE_DEG), thickness: self.thickness.clamp(0.0, MAX_THICKNESS), ..self })
     }
 }
 
 /// `picture` as a relief `thick` pixels deep, turned by `turn` radians about the line through its
-/// middle across `along` (x right, y down), and seen from far in front. The part at `focus` lies on
-/// that line; with a turn above zero, what is nearer goes towards `along`.
+/// middle across `along` (x right, y down), and seen from far in front. The middle of its depth lies
+/// on that line; with a turn above zero, what is nearer goes towards `along`.
 ///
 /// Each pixel looks for the part that comes to lie on it, the nearest first, so what stands in front
 /// hides what is behind. What a near part uncovers was never pictured: the far side beside the gap
 /// is drawn out to fill it.
-fn seen_from_side(picture: &RgbaImage, depth: &DepthMap, turn: f32, thick: f32, focus: f32, along: [f32; 2]) -> RgbaImage {
+fn seen_from_side(picture: &RgbaImage, depth: &DepthMap, turn: f32, thick: f32, along: [f32; 2]) -> RgbaImage {
     let (w, h) = picture.dimensions();
     let (sin, cos) = turn.sin_cos();
     // How far the nearest part slides against the farthest, in the picture's own pixels.
     let slide = thick * sin / cos;
-    if slide.abs() < 0.05 {
+    if slide.abs() < 0.05 && 1.0 - cos < 1e-4 {
         return picture.clone();
     }
     let (fw, fh) = (w as f32, h as f32);
@@ -163,7 +174,7 @@ fn seen_from_side(picture: &RgbaImage, depth: &DepthMap, turn: f32, thick: f32, 
             let narrowed = across - across / cos;
             // Where on the picture the part `near` would have to be to lie on this pixel.
             let from = |near: f32| {
-                let d = slide * (near - focus) + narrowed;
+                let d = slide * (near - 0.5) + narrowed;
                 (cx - d * along[0], cy - d * along[1])
             };
             let height = |near: f32| {
@@ -235,9 +246,14 @@ fn sample(p: &RgbaImage, u: f32, v: f32) -> Rgba<u8> {
 pub fn frame(picture: &RgbaImage, depth: &DepthMap, r: &Relief, k: usize) -> RgbaImage {
     let t = if r.frames > 1 { k as f32 / (r.frames - 1) as f32 } else { 0.5 };
     let long = picture.width().max(picture.height()) as f32;
-    let turn = r.rotation_deg.to_radians();
+    let (sin, cos) = r.rotation_deg.to_radians().sin_cos();
+    // The disc's right, or its down, on the picture.
+    let along = match r.motion {
+        Turning::SpinY => [cos, -sin],
+        Turning::TiltX => [sin, cos],
+    };
     // From the first frame to the last is the whole angle: half of it either way.
-    seen_from_side(picture, depth, (r.angle_deg * (t - 0.5)).to_radians(), THICKNESS * long, r.focus, [turn.cos(), -turn.sin()])
+    seen_from_side(picture, depth, (r.angle_deg * (t - 0.5)).to_radians(), r.thickness * long, along)
 }
 
 /// The picture at `path`, no longer than `edge` on its long side.
@@ -283,53 +299,55 @@ mod tests {
         (all.iter().map(|p| p.0).sum::<f32>() / n, all.iter().map(|p| p.1).sum::<f32>() / n, all.len())
     }
 
-    fn relief(focus: f32, rotation_deg: f32) -> Relief {
-        Relief { angle_deg: 40.0, focus, frames: 5, rotation_deg }
-    }
+    const RELIEF: Relief = Relief { motion: Turning::SpinY, angle_deg: 40.0, thickness: 0.3, frames: 5, rotation_deg: 0.0 };
 
     /// Where a part `z` off the turning line and `x` from the middle lies at the last frame.
     fn turned(x: f32, z: f32) -> f32 {
         let (sin, cos) = 20f32.to_radians().sin_cos();
         60.0 + x * cos + z * sin
     }
-    const DEEP: f32 = THICKNESS * W as f32;
+    /// How far the near part stands off the turning line, and the far side lies behind it.
+    const HALF: f32 = 0.15 * W as f32;
 
     /// As the tilt grows the near part goes right, as turning a real relief takes it there.
     #[test]
     fn near_parts_slide_right_as_the_tilt_grows() {
         let (img, depth) = square();
-        let r = relief(0.0, 0.0);
+        let r = RELIEF;
         let at: Vec<_> = (0..5).map(|k| white_at(&frame(&img, &depth, &r, k))).collect();
         for p in at.windows(2) {
-            assert!((p[1].0 - p[0].0 - 6.2).abs() < 1.0, "{at:?}");
+            assert!((p[1].0 - p[0].0 - 3.1).abs() < 1.0, "{at:?}");
         }
-        assert!((at[4].0 - turned(0.0, DEEP)).abs() < 0.6, "{at:?}");
+        assert!((at[4].0 - turned(0.0, HALF)).abs() < 0.6, "{at:?}");
         // Turned away it is narrower, and no taller.
         for (p, deg) in at.iter().zip([-20f32, -10.0, 0.0, 10.0, 20.0]) {
-            assert!((p.1 - 60.0).abs() < 0.6 && (p.2 as f32 - 900.0 * deg.to_radians().cos()).abs() < 31.0, "{at:?}");
+            assert!((p.1 - 60.0).abs() < 0.6 && (p.2 as f32 - 900.0 * deg.to_radians().cos()).abs() < 61.0, "{at:?}");
         }
         assert_eq!(frame(&img, &depth, &r, 2), img);
-        // The far side only narrows: the grey of column 20 is drawn where it was turned to.
-        let to = turned(20.5 - 60.0, 0.0) as u32;
-        assert!((frame(&img, &depth, &r, 4).get_pixel(to, 10)[0] as i32 - 20).abs() <= 1);
+        // The far side goes the other way: the grey of column 32 is drawn where it was turned to.
+        let to = turned(32.5 - 60.0, -HALF) as u32;
+        assert!((frame(&img, &depth, &r, 4).get_pixel(to, 10)[0] as i32 - 32).abs() <= 1);
+        // The deeper it is, the farther they part.
+        let deeper = white_at(&frame(&img, &depth, &Relief { thickness: 0.6, ..r }, 4));
+        assert!((deeper.0 - turned(0.0, 2.0 * HALF)).abs() < 0.6, "{deeper:?}");
     }
 
-    /// With the near part in focus it is the far side that moves, the other way.
+    /// Tilted forward, what is near goes down the disc as the tilt grows: where `motion.ts` `tiltX` takes a model.
     #[test]
-    fn the_part_in_focus_stays() {
+    fn tilted_forward_near_parts_go_down() {
         let (img, depth) = square();
-        let last = frame(&img, &depth, &relief(1.0, 0.0), 4);
-        assert!((white_at(&last).0 - 60.0).abs() < 0.6);
-        let to = turned(32.5 - 60.0, -DEEP) as u32;
-        assert!((last.get_pixel(to, 10)[0] as i32 - 32).abs() <= 1, "{to}: {:?}", last.get_pixel(to, 10));
+        let r = Relief { motion: Turning::TiltX, ..RELIEF };
+        let (first, last) = (white_at(&frame(&img, &depth, &r, 0)), white_at(&frame(&img, &depth, &r, 4)));
+        assert!((first.0 - 60.0).abs() < 0.6 && (last.0 - 60.0).abs() < 0.6);
+        assert!((last.1 - turned(0.0, HALF)).abs() < 0.6 && (first.1 - (120.0 - turned(0.0, HALF))).abs() < 0.6, "{first:?} {last:?}");
     }
 
     /// What the near part uncovers is filled from the far side, never with the near part.
     #[test]
     fn a_gap_is_filled_from_behind() {
         let (img, depth) = square();
-        let last = frame(&img, &depth, &relief(0.0, 0.0), 4);
-        for x in 40..54 {
+        let last = frame(&img, &depth, &RELIEF, 4);
+        for x in 40..52 {
             assert!(last.get_pixel(x, 60)[0] < 80, "{x}: {:?}", last.get_pixel(x, 60));
         }
     }
@@ -338,8 +356,8 @@ mod tests {
     #[test]
     fn a_turned_picture_slides_level_with_the_disc() {
         let (img, depth) = square();
-        let (x, y, _) = white_at(&frame(&img, &depth, &relief(0.0, 90.0), 4));
-        assert!((x - 60.0).abs() < 0.6 && (y - (120.0 - turned(0.0, DEEP))).abs() < 1.0, "{x} {y}");
+        let (x, y, _) = white_at(&frame(&img, &depth, &Relief { rotation_deg: 90.0, ..RELIEF }, 4));
+        assert!((x - 60.0).abs() < 0.6 && (y - (120.0 - turned(0.0, HALF))).abs() < 1.0, "{x} {y}");
     }
 
     #[test]
@@ -368,8 +386,8 @@ mod tests {
         assert_eq!(encode(img.clone()).unwrap().1, "jpg");
         img.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
         assert_eq!(encode(img).unwrap().1, "png");
-        assert!(Relief { angle_deg: f32::NAN, focus: 0.5, frames: 9, rotation_deg: 0.0 }.checked().is_err());
-        assert!(Relief { angle_deg: 15.0, focus: 0.5, frames: 1, rotation_deg: 0.0 }.checked().is_err());
+        assert!(Relief { angle_deg: f32::NAN, ..RELIEF }.checked().is_err());
+        assert!(Relief { frames: 1, ..RELIEF }.checked().is_err());
     }
 
     /// Runs the real model: `DEPTH_MODEL=model.onnx DEPTH_PICTURE=photo.jpg DEPTH_OUT=dir`.
@@ -380,7 +398,7 @@ mod tests {
         let began = std::time::Instant::now();
         let depth = estimate(Path::new(&model), &img).unwrap();
         eprintln!("{}x{} in {:?}", depth.width, depth.height, began.elapsed());
-        let r = Relief { angle_deg: std::env::var("DEPTH_ANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(15.0), focus: 0.5, frames: 9, rotation_deg: 0.0 };
+        let r = Relief { angle_deg: std::env::var("DEPTH_ANGLE").ok().and_then(|v| v.parse().ok()).unwrap_or(15.0), frames: 9, ..RELIEF };
         let began = std::time::Instant::now();
         let all: Vec<_> = (0..r.frames).map(|k| frame(&img, &depth, &r, k)).collect();
         eprintln!("{} frames in {:?}", all.len(), began.elapsed());

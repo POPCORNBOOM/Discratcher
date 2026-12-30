@@ -69,7 +69,7 @@
       <HoloSettingsPanel v-if="panelName !== null" :name="panelName" :resets="!ownLightOpen && (!!selectedCrop || !!selectedModel)" @reset="selectedCrop ? cropSettings?.reset() : resetModel()" @close="closePanel">
         <HoloLightSettings v-if="ownLightOpen" :light="light.group" @edit="beginControlEdit" />
         <HoloCropSettings v-else-if="selectedCrop" ref="cropSettings" :crop="selectedCrop" @step="pushHistory" @edit="beginControlEdit" @changed="syncPickedCrops" @replace="replaceSelectedMaskImage" />
-        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" :neutral="position.neutral ?? 0" @step="pushHistory" @edit="beginControlEdit" @neutral="setNeutral" />
+        <HoloModelSettings v-else-if="selectedModel" v-model:exact="modelExact" v-model:matrix-open="matrixOpen" :models="pickedModels" :neutral="position.neutral ?? 0" :copying="copying" @step="pushHistory" @edit="beginControlEdit" @neutral="setNeutral" @copy-frames="copyAsFrames(selectedModel.id)" />
         <HoloTextSettings v-else-if="selectedImage?.text" :image="selectedImage" :text="selectedImage.text" :outer-mm="radii.outer" :mid-mm="midMm" @step="pushHistory" @edit="beginControlEdit" @draw="changeText" @colour="setPicturesColour" @exposure="setPicturesExposure" />
         <HoloPictureSettings
           v-else-if="selectedImage && editLayer"
@@ -80,13 +80,18 @@
           :dark="!!pictures[editLayer.path]?.suggestInvert"
           :relief="reliefOf(selectedImage)"
           :relief-busy="reliefBusy"
+          :across-mm="2 * radii.outer"
           @edit="beginControlEdit"
           @colour="setPicturesColour"
           @exposure="setPicturesExposure"
           @invert="invertPicture"
           @reset="resetPicture"
-          @depth="giveDepth(selectedImage.id)"
-          @relief="changeRelief(selectedImage.id, $event)"
+          @raise="giveDepth(selectedImage.id)"
+          @relief="setRelief(selectedImage.id, $event)"
+          @depth="setDepth(selectedImage.id, $event)"
+          @flatten="flatten(selectedImage.id)"
+          @clip="repickClip(selectedImage)"
+          @copy-frames="copyAsFrames(selectedImage.id)"
         >
           <UiAdvanced v-if="selectedImage.colour && media === 'dvd'" :label="t('holo.deadZoneCarriers')">
             <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
@@ -162,7 +167,7 @@
     </Transition>
 
     <AddImagesDialog v-if="imagesAsk" :count="imagesAsk.count" @close="imagesAsk.answer(null)" @pick="imagesAsk.answer" />
-    <AddVideoDialog v-if="videoPath" :path="videoPath" @close="videoPath = ''" @add="takeVideo" />
+    <AddVideoDialog v-if="videoAsk" :key="videoAsk.path" :path="videoAsk.path" :was="videoAsk.was" @close="videoAsk = null" @add="takeVideo" @other="otherVideo" />
     <DepthModelDialog v-if="depthFor" @close="depthFor = ''" @install="installForDepth" />
     <RenderDialog v-if="renderOpen" :preview="renderPreview" :tilt-deg="sweep ?? DEFAULT_SWEEP_DEG" :busy="renderBusy" :waiting="solvingText" @close="renderOpen = false" @save="saveRender" />
     <NewDesignDialog v-if="wizardOpen" :create="startDesign" :loading="loading" :pick="wizardPick" @close="wizardOpen = false; wizardPick = undefined" />
@@ -280,6 +285,7 @@ import {
   removeItem,
   type HoloScene,
   type HoloSceneObject,
+  type VideoMade,
   lightOf,
 } from '../holo/scene'
 import { hasActiveCrop } from '../holo/cropGlsl'
@@ -299,11 +305,11 @@ import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRA
 import { drawDiscText, layText, newText, textPlace, type DiscText } from '../holo/discText'
 import { createAiTools, saveShots, type AiDesigner } from '../holo/aiTools'
 import { createDiscTools } from '../holo/discTools'
-import { DEFAULT_RELIEF, useRelief } from '../holo/relief'
+import { DEFAULT_RELIEF, placeRelief, useRelief, type ReliefLook } from '../holo/relief'
 import { tiltsAcross, useRenders, type RenderLook } from '../holo/renders'
 import type { SimulatedLook } from '../holo/simulatedDisc'
 import { takeFrames, VIDEO_EXT_RE, type OpenVideo, type VideoClip } from '../holo/video'
-import { installDepthModel, readDepthModel } from '../depthModel'
+import { depthModel, installDepthModel, readDepthModel } from '../depthModel'
 import { designerTools } from '../mcp'
 import { cropLabel } from '../holo/cropWords'
 import { useDataRing } from '../holo/dataRing'
@@ -361,13 +367,14 @@ const MAX_POSITIONS = 24
 /** Every model and every picture in the design, whichever position holds it. */
 const sceneModels = computed(() => allModels(scene.value))
 const scenePictures = computed(() => allPictures(scene.value))
+const visiblePictures = computed(() => scenePictures.value.filter((i) => i.visible))
 const hasItems = computed(() => scene.value.positions.some((q) => q.items.length > 0))
 /** What the viewport draws, each with the position holding it. */
 const drawnModels = computed(() => placedModels(scene.value))
 const drawnPictures = computed(() => {
   const spinning = new Set(scene.value.positions.filter((q) => q.spin).map((q) => q.id))
   // An animation shows the frame the preview is tilted to, placed and toned as that frame is.
-  return placedPictures(scene.value).map((i) => (isAnimation(i) && !spinning.has(i.positionId) ? { ...i, ...frameDrawn(i), id: i.id } : i))
+  return placedPictures(scene.value).filter((i) => i.visible).map((i) => (isAnimation(i) && !spinning.has(i.positionId) ? { ...i, ...frameDrawn(i), id: i.id } : i))
 })
 const positionModels = computed(() => position.value.items.filter(isModel))
 /** How far the preview is turned from where its group faces; another group starts from its own. */
@@ -432,7 +439,7 @@ const ready = computed(() => !!s.preset && !sizeMismatch.value)
 const media = computed(() => mediaOf(previewPreset(s.preset, designSize.value)))
 const colourReach = computed(() => colourReachOf(media.value, !!scene.value.deadZoneCarriers))
 const visibleObjects = computed(() => sceneModels.value.filter((o) => o.visible))
-const hasPreviewSource = computed(() => visibleObjects.value.length > 0 || scenePictures.value.length > 0)
+const hasPreviewSource = computed(() => visibleObjects.value.length > 0 || visiblePictures.value.length > 0)
 /** The stage bar's, px. */
 const barHeight = ref(32)
 const canBurn = computed(() => ready.value && hasPreviewSource.value && !s.job)
@@ -822,7 +829,7 @@ async function addImagePaths(files: string[]) {
     const fill = !q.items.some(isPicture)
     files.forEach((f, k) => {
       const l = makeLayer(f, read[k], fill)
-      q.items.unshift({ ...l, invert: false, kind: 'picture', colour: true })
+      q.items.unshift({ ...l, invert: false, kind: 'picture', visible: true, colour: true })
     })
     selectItems([q.items[0].id])
     tab.value = 'edit'
@@ -832,33 +839,45 @@ async function addImagePaths(files: string[]) {
 }
 
 /** Adds one picture showing `frames` in turn as the disc tilts; `first` is what was read of the first. */
-function addAnimation(q: HoloPosition, name: string, frames: (Pick<Layer, 'path' | 'width' | 'height'> & { name?: string })[], first: ArtworkAnalysis) {
+function addAnimation(q: HoloPosition, name: string, frames: (Pick<Layer, 'path' | 'width' | 'height'> & { name?: string })[], first: ArtworkAnalysis, made?: VideoMade) {
   pushHistory()
-  const img: HoloImage = { ...makeLayer(frames[0].path, first, !q.items.some(isPicture)), name, invert: false, kind: 'picture', colour: false }
+  const img: HoloImage = { ...makeLayer(frames[0].path, first, !q.items.some(isPicture)), name, invert: false, kind: 'picture', visible: true, colour: false }
   const [lead] = frameRows(img)
   setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
+  if (made) img.made = made
   q.items.unshift(img)
   selectItems([img.id])
   tab.value = 'edit'
 }
 
 // ---- A video, as a tilt animation ----
-/** The video whose part is being picked. */
-const videoPath = ref('')
+/** The video a part is being picked of, for a new item or in place of the part the item `id` shows. */
+const videoAsk = ref<{ path: string; id?: string; was?: VideoClip } | null>(null)
 async function addVideo() {
   const file = await pickVideo()
   if (file) openVideoDialog(file)
 }
 function openVideoDialog(file: string) {
   if (position.value.spin) notifyError(t('video.spin'))
-  else videoPath.value = file
+  else videoAsk.value = { path: file }
 }
-/** Take the frames, on the page every long job runs on, then add them where the user was. */
+function repickClip(img: HoloImage) {
+  if (img.made?.kind !== 'video') return
+  const { path, startS, endS } = img.made
+  videoAsk.value = { path, id: img.id, was: { startS, endS, frames: framesOf(img).length } }
+}
+/** Another file in its place: the video may have been moved. */
+async function otherVideo() {
+  const path = await pickVideo()
+  if (path && videoAsk.value) videoAsk.value = { ...videoAsk.value, path }
+}
+/** Take the frames, on the page every long job runs on, then add them where the user was, or give them to the item they are for. */
 function takeVideo(video: OpenVideo, clip: VideoClip) {
-  videoPath.value = ''
+  const { path, id } = videoAsk.value!
+  videoAsk.value = null
   const into = position.value.id
   p.open({
-    title: () => t('video.title'),
+    title: () => t(id ? 'video.repick' : 'video.title'),
     note: video.name,
     writes: false,
     steps: [{
@@ -870,8 +889,18 @@ function takeVideo(video: OpenVideo, clip: VideoClip) {
           ctx.report((100 * done) / of)
         })
         const read = await readPictures(frames.map((f) => f.path))
+        const made: VideoMade = { kind: 'video', path, startS: clip.startS, endS: clip.endS }
+        const img = scenePictures.value.find((i) => i.id === id)
+        if (img) {
+          // Placed and toned as it is.
+          pushHistory()
+          const [lead] = frameRows(img)
+          setFrames(img, frames.map((f) => ({ ...lead, ...f, id: crypto.randomUUID() })))
+          img.made = made
+          return
+        }
         const q = scene.value.positions.find((x) => x.id === into && !x.spin) ?? position.value
-        addAnimation(q, video.name, frames, read[0])
+        addAnimation(q, video.name, frames, read[0], made)
       },
     }],
     cleanup: async () => video.close(),
@@ -879,9 +908,10 @@ function takeVideo(video: OpenVideo, clip: VideoClip) {
   })
 }
 
-// ---- Depth: a still picture that shifts as the disc tilts ----
-const { reliefOf, makeRelief, changeRelief, reliefBusy } = useRelief({
-  find: (id) => scenePictures.value.find((i) => i.id === id),
+// ---- Depth: a still picture that turns as the disc tilts ----
+const { reliefOf, makeRelief, changeRelief, setDepth, flatten, reliefBusy } = useRelief({
+  pictures: () => scenePictures.value,
+  acrossMm: () => 2 * radii.value.outer,
   read: readPictures,
   step: pushHistory,
   failed: (e) => notifyError(e),
@@ -894,10 +924,16 @@ async function giveDepth(id: string) {
     return
   }
   try {
-    await makeRelief(id, DEFAULT_RELIEF)
+    const img = scenePictures.value.find((i) => i.id === id)
+    await makeRelief(id, (img && reliefOf(img)) ?? DEFAULT_RELIEF)
   } catch (e) {
     notifyError(e)
   }
+}
+/** Setting it takes the depth model as making it did, and the design may come from where there was one. */
+async function setRelief(id: string, change: Partial<ReliefLook>) {
+  if (depthModel.value || (await readDepthModel())) changeRelief(id, change)
+  else depthFor.value = id
 }
 function installForDepth(from: string | null) {
   const id = depthFor.value
@@ -998,6 +1034,7 @@ function resetPicture() {
   pushHistory()
   const layers = selectedFrame.value === null ? framesOf(img) : [framesOf(img)[selectedFrame.value]]
   for (const l of layers) resetPlacement(l, position.value.items.find(isPicture) === img)
+  placeRelief(img, 2 * radii.value.outer)
 }
 
 function invertPicture() {
@@ -1068,6 +1105,49 @@ async function addFrames(img: HoloImage) {
   }
 }
 
+// ---- A copy as frames ----
+const copying = ref(false)
+/** The model, relief or video `item` as a plain sequence: a copy of what it shows now, which no longer follows it. */
+async function framesOfItem(item: HoloItem): Promise<HoloImage> {
+  let copy: HoloImage
+  if (isModel(item)) {
+    const { frames, x, y, size, width, height } = await call<{ x: number; y: number; size: number; width: number; height: number; frames: string[] }>('model_frames', { object: item, preset: previewPreset(s.preset, designSize.value) })
+    const [first] = await readPictures(frames)
+    // Its pixels are the disc's own cells: blended, its edge would pale.
+    copy = { ...makeLayer(frames[0], first, false), invert: false, kind: 'picture', visible: true, colour: false }
+    const lead = { ...frameRows(copy)[0], x, y, size, width, height, pixelated: true }
+    setFrames(copy, frames.map((path) => ({ ...lead, id: crypto.randomUUID(), path })))
+  } else {
+    copy = itemUnderNewIds(item) as HoloImage
+    delete copy.made
+  }
+  copy.name = t('holo.framesCopyName', { name: item.name })
+  copy.visible = true
+  return copy
+}
+/** Put a copy as frames just above the item `id`, which it takes the place of. */
+async function copyAsFrames(id: string) {
+  const held = () => positionOf(scene.value, id)?.items.find((i) => i.id === id)
+  const item = held()
+  if (!item || copying.value) return
+  copying.value = true
+  try {
+    const copy = await framesOfItem(item)
+    const now = held()
+    if (!now) return
+    pushHistory()
+    const { items } = positionOf(scene.value, id)!
+    items.splice(items.indexOf(now), 0, copy)
+    now.visible = false
+    selectItems([copy.id])
+    expandedId.value = copy.id
+  } catch (e) {
+    notifyError(e)
+  } finally {
+    copying.value = false
+  }
+}
+
 /** The experimental dead-zone carriers, for the whole design; off is left unsaved. */
 function setDeadZoneCarriers(on: boolean) {
   pushHistory()
@@ -1091,7 +1171,7 @@ function setNeutral(v: number) {
 
 function toggleVisibility(ids: string[], visible: boolean) {
   pushHistory()
-  for (const o of sceneModels.value) if (ids.includes(o.id)) o.visible = visible
+  for (const o of [...sceneModels.value, ...scenePictures.value]) if (ids.includes(o.id)) o.visible = visible
 }
 
 /** Whether the keys, the toolbar and the menu have something to copy or delete. */
@@ -1492,15 +1572,11 @@ async function commitSaveDesign(dir: string, rememberLocation?: string): Promise
     const sent = cloneScene(scene.value)
     const saved = validateScene(await call<HoloScene>('design_save', { dir, scene: sent }))
     // Only the paths change: they now point at the copies inside the folder.
-    for (const q of scene.value.positions) {
-      const sq = saved.positions.find((x) => x.id === q.id)
-      if (!sq) continue
-      // By id within the position: the save may have taken a while, and the design moved on. What
-      // has another file since keeps that one.
-      const paths = (p: HoloPosition) => new Map(Object.values(filesIn([p])).flat().map((f) => [f.id, f.path]))
-      const [was, savedPath] = [paths(sent.positions.find((x) => x.id === q.id)!), paths(sq)]
-      for (const f of Object.values(filesIn([q])).flat()) if (f.path === was.get(f.id)) f.path = savedPath.get(f.id) ?? f.path
-    }
+    // The design may have moved on while it was saved: what has another file since keeps that one.
+    const files = (sc: HoloScene) => Object.values(filesIn(sc.positions)).flat()
+    const copies = files(saved)
+    const copyOf = new Map(files(sent).map((f, k) => [f.path, copies[k].path]))
+    for (const f of files(scene.value)) f.path = copyOf.get(f.path) ?? f.path
     // Read again if undoing brings it back: the save clears what the design no longer uses.
     const used = new Set(filesIn(scene.value.positions).pictures.map((f) => f.path))
     for (const path of Object.keys(pictures.value)) if (!used.has(path)) delete pictures.value[path]
@@ -1627,7 +1703,10 @@ async function applyLoadedScene(loaded: HoloScene, dir: string | null) {
     ensureMeshesLoaded(models, stepDone),
     ...paths.map((path) => call<ArtworkAnalysis>('analyze_artwork', { imagePath: path }).then((a) => { read[path] = a }, () => { unread.push(path) }).then(stepDone)),
   ])
-  missing.push(...unread)
+  // A relief whose picture is gone is left as the frames it has, which nothing can make again.
+  for (const i of allPictures(loaded)) if (i.made?.kind === 'relief' && unread.includes(i.made.path)) delete i.made
+  const used = new Set(filesIn(loaded.positions).pictures.map((f) => f.path))
+  missing.push(...unread.filter((p) => used.has(p)))
   pictures.value = { ...pictures.value, ...read }
   const missingSet = new Set(missing)
   const positions = loaded.positions.map((q) => ({
@@ -1750,7 +1829,7 @@ async function solveScene() {
     while (solvedVersion !== sceneVersion) {
       const version = sceneVersion
       // Nothing to solve: what the last scene left must not stay.
-      if (!visibleObjects.value.length && !scenePictures.value.length) {
+      if (!visibleObjects.value.length && !visiblePictures.value.length) {
         weights.value = null
         solvedVersion = version
         break
@@ -1809,7 +1888,7 @@ function discImage() {
   const guidePos = tiltOf(position.value) !== null ? position.value : sceneSnapshot.positions.find((q) => tiltOf(q) !== null) ?? null
   // Counted now, worded when shown, so a change of language reaches the burn page.
   const models = visibleObjects.value.length
-  const pictures = scenePictures.value.length
+  const pictures = visiblePictures.value.length
   const note = () => (models ? t('holo.burnNoteModels', { n: models }) : t('holo.burnNoteImages', { n: pictures }))
   const build = async (path: string, ctx: StepContext, image: ImageFor) => {
     ctx.report(5, () => t('holo.previewSolve'))
@@ -1821,7 +1900,7 @@ function discImage() {
 /** How the burn page shows the disc being looked at: from `guidePos`, or from every position in use once one has a light of its own. */
 function viewingOf(guidePos: HoloPosition | null): ViewingSetup[] | undefined {
   const from = (q: HoloPosition): ViewingSetup => ({ tiltDeg: tiltOf(q), ...lightOf(scene.value, q), discOuterMm: physicalOuterOfSize(designSize.value) })
-  const used = scene.value.positions.filter((q) => q.items.some((i) => !isModel(i) || i.visible))
+  const used = scene.value.positions.filter((q) => q.items.some((i) => i.visible))
   if (used.some((q) => q.lampMm)) return used.map((q) => ({ ...from(q), group: scene.value.positions.indexOf(q) + 1 }))
   return guidePos ? [from(guidePos)] : undefined
 }
@@ -1939,6 +2018,7 @@ const assistant: AiDesigner = {
   exportIso: exportIsoTo,
   hasDepthModel: readDepthModel,
   makeRelief,
+  framesOfItem,
   tiltDeg: (q) => tiltOf(q) ?? DEFAULT_SWEEP_DEG,
   renders,
 }
@@ -2024,7 +2104,7 @@ watch(scene, sceneChanged, { deep: true })
 watch(() => s.preset, sceneChanged, { deep: true })
 // Flat pictures are previewed with the burn safety they will be burned with.
 watch(() => s.config.maxDarkDutyCycle, () => {
-  if (scenePictures.value.length) sceneChanged()
+  if (visiblePictures.value.length) sceneChanged()
 })
 
 watch(tab, async (to) => {

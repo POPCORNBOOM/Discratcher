@@ -12,21 +12,24 @@ export const MAX_ANIMATION_FRAMES = 40
 
 export const isAnimation = (i: HoloImage) => !!i.frames?.length
 
+/** Frames and nothing more: each can be placed, toned, moved and taken away on its own. */
+export const isSequence = (i: HoloImage) => isAnimation(i) && !i.made
+
 /** The picture's frames in order, its own layer first; a still picture is its own only frame. */
 export const framesOf = (i: HoloImage): Layer[] => [i, ...(i.frames ?? [])]
 
 /** Copies of the frames in order, each under its own id: the rows of the list, and what `setFrames` takes. */
 export function frameRows(img: HoloImage): Layer[] {
-  const { kind: _k, colour: _c, exposure: _e, frames, frameId, ...own } = img
+  const { kind: _k, visible: _v, colour: _c, exposure: _e, made: _m, frames, frameId, ...own } = img
   return [{ ...own, id: frameId ?? crypto.randomUUID() }, ...(frames ?? []).map((f) => ({ ...f }))]
 }
 
-/** Give `img` these frames, in order. With one left it is a still picture again. */
+/** Give `img` these frames, in order: a plain sequence, whatever it was made from. With one left it is a still picture again. */
 export function setFrames(img: HoloImage, [first, ...rest]: Layer[]) {
   // What a layer leaves out takes its default, so nothing of the old first frame may stay.
-  const { id, kind, colour, exposure } = img
+  const { id, kind, visible, colour, exposure } = img
   for (const k of Object.keys(img)) Reflect.deleteProperty(img, k)
-  Object.assign(img, first, { id, kind, colour: colour && !rest.length })
+  Object.assign(img, first, { id, kind, visible, colour: colour && !rest.length })
   if (exposure !== undefined) img.exposure = exposure
   if (!rest.length) return
   img.frames = rest
@@ -71,7 +74,7 @@ export function frameTime(k: number, n: number): number {
 
 /** How far the disc tilts either way for what moves in the view group `q` (`turntable::tilt_of`); null when nothing there does (`turntable::moves`). */
 export function tiltOf(q: HoloPosition): number | null {
-  if (q.spin || !q.items.some((i) => (isModel(i) ? i.visible : isAnimation(i)))) return null
+  if (q.spin || !q.items.some((i) => i.visible && (isModel(i) || isAnimation(i)))) return null
   return q.tiltDeg ? Math.min(MAX_SWEEP_DEG, q.tiltDeg) : DEFAULT_SWEEP_DEG
 }
 

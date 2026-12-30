@@ -280,8 +280,12 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'depth_model_remove': mockDepth = false; return null
     case 'relief_frames': {
       await wait(150)
-      const frames = Array.from({ length: a.relief.frames }, (_, k) => `/cache/frames/relief-${a.relief.angleDeg}-${a.relief.focus}-${k + 1}.jpg`)
-      return { source: a.imagePath, width: 1024, height: 1024, frames }
+      const frames = Array.from({ length: a.relief.frames }, (_, k) => `/cache/frames/relief-${a.relief.motion}-${a.relief.angleDeg}-${a.relief.thickness}-${k + 1}.jpg`)
+      return { width: 1024, height: 1024, frames }
+    }
+    case 'model_frames': {
+      await wait(150)
+      return { x: 0, y: -0.35, size: 0.2, width: 100, height: 100, frames: Array.from({ length: 40 }, (_, k) => `/cache/frames/model-${k + 1}.png`) }
     }
     case 'scene_check': return null
     case 'mcp_state': return mcpStateNow()

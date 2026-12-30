@@ -164,7 +164,7 @@ export function layText(l: Placed, t: DiscText, p: TextPlace, acrossMm: number):
 /** A new text at `p`, a straight one across the disc's centre. */
 export async function newText(text: DiscText, p: TextPlace, acrossMm: number, colour = false): Promise<HoloImage> {
   const drawn = await drawDiscText(text, colour)
-  const img: HoloImage = { ...makeLayer(drawn.path, { ...drawn, suggestInvert: false }, false), name: text.text, pixelated: false, kind: 'picture', colour, text }
+  const img: HoloImage = { ...makeLayer(drawn.path, { ...drawn, suggestInvert: false }, false), name: text.text, pixelated: false, kind: 'picture', visible: true, colour, text }
   layText(img, text, p, acrossMm)
   return img
 }

@@ -116,6 +116,10 @@ pub fn open(path: &Path) -> Result<(serde_json::Value, Option<PathBuf>), String>
         if let Some(p) = item.get_mut("path") {
             absolute(p);
         }
+        // A video is named where it is on this machine: always in full.
+        if let Some(p) = item.get_mut("made").and_then(|m| m.get_mut("path")) {
+            absolute(p);
+        }
         // A frame is placed on its own, so it carries its own path.
         for f in item.get_mut("frames").and_then(|f| f.as_array_mut()).into_iter().flatten() {
             if let Some(p) = f.get_mut("path") {
@@ -594,7 +598,7 @@ mod tests {
     }
 
     fn picture(path: &str, id: &str) -> SceneImage {
-        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, text: None, frames: vec![], layer: Layer { path: path.into(), ..Layer::plain() } }
+        SceneImage { id: id.into(), name: "p".into(), width: 4, height: 4, colour: false, exposure: None, text: None, visible: true, made: None, frames: vec![], layer: Layer { path: path.into(), ..Layer::plain() } }
     }
 
     /// A model and the built-in star (which is never copied) at one position, a picture at another.
@@ -604,6 +608,47 @@ mod tests {
             pos("a").holding(vec![Item::Model(model(model_path, "o")), Item::Model(model(BUILTIN_SAMPLE_PATH, "s"))]),
             pos("b").holding(vec![Item::Picture(picture(picture_path, "i"))]),
         ])
+    }
+
+    /// What an animation was made from stays with it: the picture as a file of the design, which a
+    /// later save must not take for unused, and the video where it is.
+    #[test]
+    fn an_animation_keeps_what_it_was_made_from() {
+        use crate::holo::model3d::Made;
+        let (design, outside) = (dir("made"), dir("made-outside"));
+        let file = |name: &str| {
+            let at = outside.join(name);
+            std::fs::write(&at, name).unwrap();
+            at.to_string_lossy().into_owned()
+        };
+        let mut relief = picture(&file("frame.png"), "r");
+        relief.visible = false;
+        relief.made = Some(Made::Relief {
+            path: file("photo.png"), width: 4, height: 4, colour: true, thickness: 0.3, depth_mm: 2.0,
+            motion: crate::depth::Turning::TiltX, angle_deg: 15.0, rotation_deg: 0.0,
+        });
+        let mut video = picture(&file("take.png"), "v");
+        let clip = Made::Video { path: file("clip.mp4"), start_s: 1.0, end_s: 2.5 };
+        video.made = Some(clip.clone());
+        let mut s = bare("unused");
+        s.positions.truncate(1);
+        s.positions[0].items = vec![Item::Picture(relief), Item::Picture(video)];
+        save(&design, &s).unwrap();
+        let reopened: Scene = serde_json::from_value(open(&design).unwrap().0).unwrap();
+        save(&design, &reopened).unwrap();
+        let back: Vec<_> = reopened.pictures().collect();
+        let Some(Made::Relief { path, .. }) = &back[0].made else { panic!("{:?}", back[0].made) };
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "photo.png");
+        assert!(Path::new(path).canonicalize().unwrap().starts_with(design.canonicalize().unwrap()) && !back[0].visible && back[1].visible);
+        assert_eq!(back[1].made, Some(clip));
+        assert!(!design.join(ASSETS_DIR).join("clip.mp4").exists(), "a video is never copied");
+        // A picture from before is shown, and made from nothing.
+        let mut old = serde_json::to_value(back[1]).unwrap();
+        for k in ["visible", "made"] {
+            old.as_object_mut().unwrap().remove(k);
+        }
+        let old: SceneImage = serde_json::from_value(old).unwrap();
+        assert!(old.visible && old.made.is_none());
     }
 
     /// A text's picture goes into the folder as any picture does, and its words stay with it.

@@ -339,6 +339,7 @@ export async function thanksScene(input: ThanksDiscInput): Promise<HoloScene> {
   const kit = await call<{ picture: string; lotus: string; leaf: string }>('thanks_kit', { png: s.canvas.toDataURL('image/png') })
   const picture: HoloImage = {
     kind: 'picture',
+    visible: true,
     colour: false,
     id: crypto.randomUUID(),
     path: kit.picture,
