@@ -10,6 +10,9 @@
         </TransitionGroup>
         <div class="foot">
           <McpDots />
+          <button v-if="update" type="button" class="update" :aria-label="t('update.available', { version: update.version })" :data-tooltip="t('update.available', { version: update.version })" :disabled="process.status === 'running'" @click="notesOpen = true">
+            <UiIcon :path="mdiArrowUpCircleOutline" :size="20" />
+          </button>
           <button type="button" :class="{ on: s.view === 'settings' }" :aria-label="t('nav.settings')" :aria-current="s.view === 'settings' ? 'page' : undefined" :data-tooltip="t('nav.settings')" @click="s.view = 'settings'">
             <UiIcon :path="mdiCogOutline" :size="20" />
           </button>
@@ -17,6 +20,7 @@
       </nav>
       <main class="content">
         <DiscStage />
+        <DriveDebug v-if="driveDebug" />
         <Transition name="page"><HomeView v-if="s.view === 'home'" /></Transition>
         <Transition name="page"><ModelsView v-show="s.view === 'models'" /></Transition>
         <Transition name="page"><CalibrateView v-show="s.view === 'calibrate'" /></Transition>
@@ -33,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { mdiAlertCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCloseCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
+import { mdiAlertCircleOutline, mdiArrowUpCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCloseCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, on } from './api'
 import { sizeCm } from './catalog'
@@ -48,12 +52,13 @@ import StarPrompt from './components/StarPrompt.vue'
 import ThanksPrompt from './components/ThanksPrompt.vue'
 import UiTutorial from './components/UiTutorial.vue'
 import { poseTuner } from './discPose'
+import { driveDebug } from './driveDebug'
 import UiIcon from './components/UiIcon.vue'
 import { useProcess } from './stores/process'
 import { useStudio, type View } from './stores/studio'
 import { starAsk } from './starPrompt'
 import { useTutorialHost } from './tutorial/host'
-import { startUpdater } from './updater'
+import { notesOpen, startUpdater, update } from './updater'
 import { reloadUserLocales } from './userLocales'
 import CalibrateView from './views/CalibrateView.vue'
 import HomeView from './views/HomeView.vue'
@@ -68,6 +73,7 @@ const HoloView = defineAsyncComponent(loadHolo)
 const HOLO_FETCH_MS = 1500
 // The decorative disc's pose tuner: loaded only once someone opens it.
 const DiscPosePanel = defineAsyncComponent(() => import('./components/DiscPosePanel.vue'))
+const DriveDebug = defineAsyncComponent(() => import('./components/DriveDebug.vue'))
 
 /** Often enough that inserting a disc feels noticed, with no refresh button to press. */
 const DRIVE_POLL_MS = 3000
@@ -142,6 +148,9 @@ onBeforeUnmount(() => clearTimeout(poll))
 .rail button.on { background-color: var(--oc-bg-active); color: var(--oc-fg-primary); }
 .foot { margin-top: auto; }
 .rail .foot > button { margin-bottom: 0; }
+.rail .foot > .update { margin-bottom: var(--oc-space-xs); background-color: var(--oc-bg-primary-subtle); color: var(--oc-fg-primary); }
+.rail .foot > .update:hover:enabled { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
+.rail .foot > .update:disabled { opacity: var(--oc-opacity-disabled); }
 .content { position: relative; flex: 1; min-width: 0; display: flex; background: var(--oc-bg-stage); }
 .content > :not(canvas, .lens) { position: relative; }
 </style>

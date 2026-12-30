@@ -245,6 +245,12 @@
               <div class="setting-label">{{ t('settings.autoUpdate') }}</div>
               <div class="setting-control"><UiSwitch v-model="autoCheck" :aria-label="t('settings.autoUpdate')" /></div>
             </div>
+            <UiAdvanced>
+              <div class="setting-row">
+                <div class="setting-label">{{ t('settings.driveDebug') }}</div>
+                <div class="setting-control"><UiSwitch v-model="driveDebug" :aria-label="t('settings.driveDebug')" /></div>
+              </div>
+            </UiAdvanced>
           </div>
         </section>
       </div>
@@ -279,6 +285,7 @@ import { localeDir, reloadUserLocales } from '../userLocales'
 import { useProcess } from '../stores/process'
 import { useStudio } from '../stores/studio'
 import { accent, ACCENTS, themePreference, type ThemePreference } from '../theme'
+import { driveDebug } from '../driveDebug'
 import { appVersion, autoCheck, canCheckUpdate, checkForUpdate, checking, notesOpen, update } from '../updater'
 
 const TOUR_NAMES: Record<TutorialId, string> = { overview: 'nav.home', models: 'nav.models', calibrate: 'nav.calibrate', design: 'nav.holo' }

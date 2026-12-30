@@ -35,8 +35,6 @@
         </section>
       </div>
 
-      <UiButton v-if="update" class="update" variant="ghost" :icon="mdiArrowUpCircleOutline" :disabled="p.status === 'running'" data-tauri-drag-region="false" @click="notesOpen = true"><span class="with-mark">{{ t('update.available', { version: update.version }) }}<VersionMark :version="update.version" /></span></UiButton>
-
       <div class="preset" data-tutorial="titlebar.disc" data-tauri-drag-region="false">
         <UiSelect class="picker" filterable :label="t('presets.label')" :placeholder="t(s.presets.length ? 'select.placeholder' : 'presets.none')" :model-value="s.preset?.id ?? ''" :options="presetOptions" :warn="!s.preset && s.presets.length > 0" :disabled="!!s.job" @update:model-value="s.choosePreset" @preview="preview" />
         <UiButton v-if="s.preset" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('presets.delete', { name: labelOf(s.preset) })" :disabled="!!s.job" @click="confirmDelete = true" />
@@ -83,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiClose, mdiCloseBoxOutline, mdiContentSaveOutline, mdiDotsGrid, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiNumeric2BoxMultipleOutline, mdiOpenInNew, mdiPlus, mdiRedo, mdiRulerSquareCompass, mdiSchoolOutline, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
+import { mdiArrowLeft, mdiClose, mdiCloseBoxOutline, mdiContentSaveOutline, mdiDotsGrid, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiNumeric2BoxMultipleOutline, mdiOpenInNew, mdiPlus, mdiRedo, mdiRulerSquareCompass, mdiSchoolOutline, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, isWindowMaximized, openInBrowser, windowControl } from '../api'
 import { fitsHere, optionOf } from '../calibrationOptions'
@@ -94,7 +92,6 @@ import { poseTuner } from '../discPose'
 import { locale, t } from '../i18n'
 import { headlineOf } from '../messages'
 import { notices, notifyError, notifySuccess } from '../notices'
-import { useProcess } from '../stores/process'
 import { useStudio, type HoloCommands } from '../stores/studio'
 import { replayTutorial } from '../tutorial/host'
 import { overallProgress, tasks } from '../tasks'
@@ -118,7 +115,6 @@ const PANEL_CLOSE_DELAY_MS = 120
 const mac = navigator.userAgent.includes('Mac')
 
 const s = useStudio()
-const p = useProcess()
 const notes = computed(() => (update.value ? releaseNotes(update.value, locale.value) : []))
 const confirmDelete = ref(false)
 const taskPanel = ref(false)
@@ -364,7 +360,6 @@ onBeforeUnmount(() => {
 .brand.busy:hover { background-color: var(--oc-bg-hover); }
 .right { display: flex; justify-content: flex-end; align-items: stretch; align-self: stretch; min-width: 0; gap: var(--oc-space-xs); }
 /* A newer release: centred like the picker beside it, and in the accent so it reads as news. */
-.update { align-self: center; background-color: var(--oc-bg-primary-subtle); color: var(--oc-fg-primary); }
 .preset { display: flex; align-items: center; align-self: center; gap: var(--oc-space-2xs); flex: 0 1 clamp(160px, 22vw, 260px); min-width: 120px; }
 .picker { flex: 1; min-width: 0; }
 .controls { display: flex; align-items: stretch; }
