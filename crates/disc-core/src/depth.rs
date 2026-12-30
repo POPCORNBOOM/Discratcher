@@ -242,9 +242,11 @@ pub fn frame(picture: &RgbaImage, depth: &DepthMap, r: &Relief, k: usize) -> Rgb
 
 /// The picture at `path`, no longer than `edge` on its long side.
 pub fn open(path: &Path, edge: u32) -> Result<RgbaImage, String> {
-    let img = crate::artwork::open_image(path)?;
-    let img = if img.width().max(img.height()) > edge { img.resize(edge, edge, FilterType::Triangle) } else { img };
-    Ok(img.to_rgba8())
+    let mut img = crate::artwork::open_image(path)?;
+    if img.width().max(img.height()) > edge {
+        img = img.resize(edge, edge, FilterType::Triangle);
+    }
+    Ok(img.into_rgba8())
 }
 
 /// One frame as a file's bytes, and the file's extension: small as JPEG, or PNG when part of it is

@@ -577,8 +577,12 @@ async fn check_calibration_disc(app: AppHandle, state: State<'_, Studio>, drive_
     .await
 }
 
+/// Pictures read at once: each is held whole in memory, and dozens can be asked for together.
+static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 #[tauri::command]
 async fn analyze_artwork(image_path: String) -> Result<ArtworkAnalysis, String> {
+    let _turn = READING.acquire().await.map_err(internal)?;
     blocking(move || artwork::analyze(Path::new(&image_path))).await
 }
 

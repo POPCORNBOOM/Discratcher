@@ -149,25 +149,23 @@ pub struct Picture {
 impl Picture {
     /// `max_edge` caps the long edge; `None` keeps the source size.
     pub fn load(path: &Path, max_edge: Option<u32>) -> Result<Self, String> {
-        let img = open_image(path)?;
+        let mut img = open_image(path)?;
         let (w, h) = img.dimensions();
         if w == 0 || h == 0 {
             return Err(say!("file.badImage", name = name_of(path)));
         }
-        let img = match max_edge {
-            Some(m) if w.max(h) > m => img.resize(m, m, FilterType::Triangle),
-            _ => img,
-        };
-        Ok(Self::from_rgba(&img.to_rgba8()))
+        if let Some(m) = max_edge.filter(|m| w.max(h) > *m) {
+            img = img.resize(m, m, FilterType::Triangle);
+        }
+        Ok(Self::of(&img))
     }
 
-    fn from_rgba(rgba: &image::RgbaImage) -> Self {
-        let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    fn of(img: &image::DynamicImage) -> Self {
+        let (w, h) = (img.width() as usize, img.height() as usize);
         let mut luma = Vec::with_capacity(w * h);
         let mut rgb = Vec::with_capacity(w * h);
         let mut alpha = Vec::with_capacity(w * h);
-        for p in rgba.pixels() {
-            let [r, g, b, a] = p.0;
+        for (_, _, image::Rgba([r, g, b, a])) in img.pixels() {
             // A fully clear pixel has no colour of its own; light keeps its edge from darkening.
             luma.push(if a == 0 { 255 } else { (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32).round() as u8 });
             rgb.push(if a == 0 { [255, 255, 255] } else { [r, g, b] });
@@ -587,12 +585,12 @@ pub const INVERT_SUGGEST_RATIO: f64 = 0.35;
 pub fn analyze(path: &Path) -> Result<ArtworkAnalysis, String> {
     let img = open_image(path)?;
     let (width, height) = img.dimensions();
-    let rgba = img.to_rgba8();
     let mut dark = 0u64;
     let mut has_alpha = false;
     let mut run = 0u32;
     let mut max_run = 0u32;
-    for (x, _, p) in rgba.enumerate_pixels() {
+    // Read where it is: a copy in RGBA of a picture of 60 megapixels is another 240 MB.
+    for (x, _, p) in img.pixels() {
         if x == 0 {
             run = 0;
         }
@@ -633,10 +631,12 @@ fn plain_jpeg(path: &Path) -> Option<Vec<u8>> {
     (bytes.starts_with(&[0xff, 0xd8, 0xff]) && !has(b"Exif\0") && !has(b"ICC_PROFILE") && !has(b"Adobe\0")).then_some(bytes)
 }
 
-fn png_thumbnail(img: image::DynamicImage, small: bool) -> Result<Vec<u8>, String> {
-    let thumb = if small { img } else { img.thumbnail(1024, 1024) }.to_rgba8();
+fn png_thumbnail(mut img: image::DynamicImage, small: bool) -> Result<Vec<u8>, String> {
+    if !small {
+        img = img.thumbnail(1024, 1024);
+    }
     let mut buf = Vec::new();
-    thumb
+    img.into_rgba8()
         .write_to(&mut Cursor::new(&mut buf), image::ImageFormat::Png)
         .map_err(internal)?;
     Ok(buf)
@@ -922,5 +922,25 @@ pub(crate) mod tests {
         assert_eq!(inv.sample_rgb_covered(0.15, 0.0), Some([255.0, 255.0, 0.0]));
         std::fs::remove_dir_all(&d).unwrap();
     }
-}
 
+    #[test]
+    fn a_picture_reads_the_same_in_every_pixel_format() {
+        let d = tmp("formats");
+        let grey = image::DynamicImage::from(image::GrayAlphaImage::from_fn(4, 2, |x, _| image::LumaA([[0, 0, 200, 255][x as usize], 255])));
+        for (name, img) in [
+            ("luma8", grey.to_luma8().into()),
+            ("lumaa8", grey.clone()),
+            ("rgb8", grey.to_rgb8().into()),
+            ("rgba8", grey.to_rgba8().into()),
+            ("rgb16", image::DynamicImage::from(grey.to_rgb16())),
+        ] {
+            let path = d.join(format!("{name}.png"));
+            img.save(&path).unwrap();
+            let a = analyze(&path).unwrap();
+            assert_eq!((a.width, a.height, a.has_alpha, a.dark_ratio, a.max_black_run_px), (4, 2, false, 0.5, 2), "{name}");
+            let p = Picture::load(&path, None).unwrap();
+            assert_eq!((&p.luma[..4], p.rgb[2], p.alpha[0]), (&[0, 0, 200, 255][..], [200; 3], 255), "{name}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
