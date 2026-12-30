@@ -577,39 +577,13 @@ async fn check_calibration_disc(app: AppHandle, state: State<'_, Studio>, drive_
     .await
 }
 
-const MAX_CONCURRENT_IMAGE_ANALYSES: usize = 2;
-static ANALYZE_GATE: std::sync::OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> = std::sync::OnceLock::new();
-
-struct AnalyzePermit;
-
-impl AnalyzePermit {
-    fn acquire() -> Self {
-        let (lock, cvar) = ANALYZE_GATE.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
-        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-        while *active >= MAX_CONCURRENT_IMAGE_ANALYSES {
-            active = cvar.wait(active).unwrap_or_else(|e| e.into_inner());
-        }
-        *active += 1;
-        Self
-    }
-}
-
-impl Drop for AnalyzePermit {
-    fn drop(&mut self) {
-        let (lock, cvar) = ANALYZE_GATE.get_or_init(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
-        let mut active = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *active = active.saturating_sub(1);
-        cvar.notify_one();
-    }
-}
+/// Pictures read at once: each is held whole in memory, and dozens can be asked for together.
+static READING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 #[tauri::command]
 async fn analyze_artwork(image_path: String) -> Result<ArtworkAnalysis, String> {
-    blocking(move || {
-        let _permit = AnalyzePermit::acquire();
-        artwork::analyze(Path::new(&image_path))
-    })
-    .await
+    let _turn = READING.acquire().await.map_err(internal)?;
+    blocking(move || artwork::analyze(Path::new(&image_path))).await
 }
 
 /// Load a 3D mesh (OBJ / glTF / GLB or `builtin:star`) into a normalized, size-limited binary
