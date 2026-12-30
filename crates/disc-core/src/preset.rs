@@ -16,9 +16,15 @@ pub struct DiscGeometryPreset {
     /// The recordable side's colour as the contributor sees it, `#rrggbb`; empty when not given.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub color: String,
+    /// The Discratcher version that measured it; empty when made before that was kept, or elsewhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub measured_with: String,
     /// Local only: when a real burn with this geometry last finished.
     #[serde(default)]
     pub burned_at: String,
+    /// What that burn was done with. It says the burn finished, not that the picture came out right.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn_record: Option<BurnRecord>,
     /// Left out of a DVD preset, so those read and write exactly as they always have.
     #[serde(default, skip_serializing_if = "Media::is_dvd")]
     pub media: Media,
@@ -29,6 +35,8 @@ pub struct DiscGeometryPreset {
     /// inner and outer edge. Kept from presets that carry it; None until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub along_track_frames: Option<f64>,
+    /// How long the calibration disc was, and as far as the spiral is known. Not the room on
+    /// the disc to be burned, which only the drive can say.
     pub total_sectors: u32,
     pub channel_bit_length_nm: f64,
     pub inner_radius_mm: f64,
@@ -45,6 +53,19 @@ pub struct DiscGeometryPreset {
     /// cubic fits, and for geometry from elsewhere. See `calib::correction`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub angle_correction: Vec<[f64; 2]>,
+}
+
+/// The setup of one finished burn. A calibration describes the disc alone, whatever drive or
+/// version writes it, so this is kept beside the geometry and never used with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BurnRecord {
+    pub app_version: String,
+    /// The system and its major version, such as `Windows 11`.
+    pub system: String,
+    pub drive_model: String,
+    /// The MID of the disc burned, which need not be the calibration's.
+    pub media_id: String,
 }
 
 impl DiscGeometryPreset {
@@ -80,14 +101,9 @@ impl DiscGeometryPreset {
         }
     }
 
-    /// Sectors an image built with this preset should have: the disc's own image size
-    /// (`OpticalDriveInfo::image_sectors`) when one is in the drive, otherwise the image the
-    /// calibration disc was burned from, less what this platform's burner adds after it.
-    pub fn image_sectors(&self, disc_image: Option<u32>) -> u32 {
-        match disc_image.filter(|&n| n > 0) {
-            Some(n) => n,
-            None => self.media.align(self.total_sectors.saturating_sub(crate::drive::burner_overhead(self.media))),
-        }
+    /// An 8 cm disc rather than a 12 cm one.
+    pub fn mini(&self) -> bool {
+        self.outer_radius_mm <= 45.0
     }
 }
 
@@ -144,6 +160,8 @@ impl DisDvdPreset {
             brand: String::new(),
             color: String::new(),
             burned_at: String::new(),
+            measured_with: String::new(),
+            burn_record: None,
             media: Media::Dvd,
             along_track_frames: None,
             total_sectors: self.total_sectors,
@@ -278,6 +296,8 @@ pub fn reference_preset() -> DiscGeometryPreset {
         brand: String::new(),
         color: String::new(),
         burned_at: String::new(),
+        measured_with: String::new(),
+        burn_record: None,
         media: Media::Dvd,
         along_track_frames: None,
         total_sectors: 2_295_104,
@@ -298,6 +318,20 @@ pub fn reference_preset() -> DiscGeometryPreset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_calibration_keeps_what_measured_and_burned_it() {
+        let mut p = reference_preset();
+        // Older files have neither, and stay as they were.
+        let old = serde_json::to_string(&p).unwrap();
+        assert!(!old.contains("measuredWith") && !old.contains("burnRecord"));
+        assert_eq!(serde_json::from_str::<DiscGeometryPreset>(&old).unwrap(), p);
+        p.measured_with = "0.3.15".into();
+        p.burn_record = Some(BurnRecord { app_version: "0.3.15".into(), system: "Windows 11".into(), drive_model: "A B 1".into(), media_id: "RITEKF1".into() });
+        let new = serde_json::to_string(&p).unwrap();
+        assert!(new.contains(r#""burnRecord":{"appVersion":"0.3.15","system":"Windows 11","driveModel":"A B 1","mediaId":"RITEKF1"}"#), "{new}");
+        assert_eq!(serde_json::from_str::<DiscGeometryPreset>(&new).unwrap(), p);
+    }
 
     #[test]
     fn exports_to_discimagestudio_and_reads_back() {
@@ -366,24 +400,5 @@ mod tests {
         let mut p = reference_preset();
         p.outer_radius_mm = p.inner_radius_mm;
         assert!(complete(p).is_err());
-    }
-
-    #[test]
-    fn image_sectors_follows_disc_and_falls_back_to_preset() {
-        let mut dvd = reference_preset();
-        dvd.total_sectors = 2_297_888;
-        // A disc in the drive: its own image size, whatever the calibration disc held.
-        assert_eq!(dvd.image_sectors(Some(2_295_104)), 2_295_104);
-        // No disc: the preset's image, rounded down to an ECC block.
-        let mut unaligned = reference_preset();
-        unaligned.total_sectors = 2_297_895;
-        assert_eq!(unaligned.image_sectors(None), 2_297_888);
-        assert_eq!(dvd.image_sectors(Some(0)), 2_297_888);
-
-        // CD without a disc: the preset's image, less what this platform's burner adds.
-        let cd = cd_test_preset();
-        let overhead = crate::drive::burner_overhead(Media::Cd);
-        assert_eq!(cd.image_sectors(None), cd.total_sectors - overhead);
-        assert_eq!(cd.image_sectors(Some(359_715)), 359_715);
     }
 }

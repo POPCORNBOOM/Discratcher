@@ -9,26 +9,40 @@ export interface OpticalDriveInfo {
   disc: DiscUse
   /** A rewritable disc this platform can erase: a stopped or failed burn costs a retry, not the disc. */
   rewritable?: boolean
-  /** Present when the write erases the disc in place. Return the ID shown at confirmation. */
-  overwriteId?: string
+  /** The disc itself: another one has another, and it changes with an erase. Sent back with a burn or an erase, which touch no other disc. */
+  discId?: string
+  /** Has to be erased before anything is written to it. */
+  eraseFirst?: boolean
   /** The kernel is still probing the inserted disc; burning is not offered until it settles. */
   probing?: boolean
-  /** Sectors an image burned to this disc should have, set by disc-core for the disc and this platform's burner; 0 when it cannot be burned. */
+  /** Sectors an image burned to this disc should have, set by disc-core for the disc and this platform's burner; 0 when it cannot be burned, or nobody knows how much it holds. */
   imageSectors?: number
 }
+/** Where a drive is on the way to being usable (`session::Seen`). */
+export type Seen = 'gone' | 'stuck' | 'busy' | 'settling' | 'empty' | 'ready'
+/** `trouble`: why the drives are not up to date. */
+export interface Drives { drives: OpticalDriveInfo[]; trouble: Seen | null }
+/** Which disc an image is made for: the one in the drive, by its `imageSectors`, or a file for a disc not known yet. */
+export type ImageFor = { disc: number } | 'file'
 /** `unreadable`: the first sectors did not read — a bad burn, or a drive still settling after one. */
 export type DiscKind = 'none' | 'unsupported' | 'blank' | 'calibration' | 'other' | 'unreadable'
 /** `erasable`: a written rewritable disc, quick-erased or overwritten by the burn. */
 export type DiscUse = 'none' | 'unsupported' | 'blank' | 'erasable' | 'written'
 export interface DiscCheck { sectors: number; foreign: boolean; unreadable: number }
+/** The setup of one finished burn: it says the burn finished, not that the picture came out right. */
+export interface BurnRecord { appVersion: string; system: string; driveModel: string; mediaId: string }
 export interface DiscGeometryPreset {
   id: string; driveModel: string; mediaId: string; stamperCode: string
   /** Disc brand, filled in by whoever shares the calibration. */
   brand?: string
   /** The recordable side's colour, `#rrggbb`, as whoever made or shared the calibration saw it. */
   color?: string
+  /** The Discratcher version that measured it; missing from older ones and those made elsewhere. */
+  measuredWith?: string
   /** Set locally when a real burn with this geometry has finished; sharing needs it. */
   burnedAt?: string
+  /** What that burn was done with; goes along when the calibration is shared. */
+  burnRecord?: BurnRecord
   /** Left out for a DVD. */
   media?: 'dvd' | 'cd'
   /** CD only: the drive's along-track constant, kept from presets that carry it. Unset until then. */
@@ -108,4 +122,4 @@ export interface ArtworkAnalysis {
   maxBlackRunPx: number; thumbnail: string
 }
 /** `erase` is the quick erase a written rewritable disc gets before the write: it reports apart, and never moves the picture. */
-export interface BurnProgress { phase: 'erase' | 'write'; percent: number | null; message: string }
+export interface BurnProgress { percent: number | null; message: string }

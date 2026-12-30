@@ -17,7 +17,7 @@
           <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="missingFiles = []" />
         </div>
 
-        <div v-if="loadError" class="notice danger">
+        <div v-if="loadError" class="notice error">
           <UiIcon :path="mdiAlertOctagonOutline" />
           <div class="grow">{{ loadError }}</div>
           <UiButton icon-only variant="ghost" :icon="mdiClose" :aria-label="t('common.cancel')" @click="loadError = ''" />
@@ -198,7 +198,6 @@ import { thanksScene } from '../holo/thanksDisc'
 import { mdiAlertOctagonOutline, mdiAlertOutline, mdiClose, mdiCrosshairsGps, mdiCursorDefaultOutline, mdiFilePlusOutline, mdiImageOutline, mdiLightbulbOutline, mdiMouse, mdiMouseLeftClickOutline, mdiMouseRightClickOutline, mdiMouseScrollWheel, mdiSpotlightBeam } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { call, on, defaultDesignLocation, pickDesign, pickImage, pickImages, pickModel, pickPngSave, pickFolder, pickSavePath, pickVideo, CANCELLED, revealPath, openInBrowser } from '../api'
-import { discImageFor } from '../disc'
 import type { LocalTemplate } from '../holo/templates'
 import { colourReachOf, type ZoneKind } from '../holo/usability'
 import AddImagesDialog, { type ImagesAs } from '../components/AddImagesDialog.vue'
@@ -286,6 +285,7 @@ import {
   lightOf,
 } from '../holo/scene'
 import { hasActiveCrop } from '../holo/cropGlsl'
+import { pickReason } from '../calibrationOptions'
 import { issueOf, mediaOf, sizeCm } from '../catalog'
 import { t } from '../i18n'
 import { notifyError, notifySuccess } from '../notices'
@@ -293,7 +293,7 @@ import { useProcess, type BurnPlan, type DiscPicture, type StepContext, type Vie
 import { COMPOSE_SECONDS } from '../etaModel'
 import { useStudio } from '../stores/studio'
 import { completeTutorialStep, tutorialSession } from '../tutorial/tutorials'
-import type { ArtworkAnalysis, Layer } from '../types'
+import type { ArtworkAnalysis, ImageFor, Layer } from '../types'
 import { fileName, makeLayer, nudge, resetPlacement } from '../layers'
 import { placedGroup } from '../holo/listDrag'
 import { frameAt, frameRows, frameTime, framesOf, isAnimation, MAX_ANIMATION_FRAMES, setFrames, wholeOf } from '../holo/animation'
@@ -453,7 +453,7 @@ const hasPreviewSource = computed(() => visibleObjects.value.length > 0 || scene
 const barHeight = ref(32)
 const canBurn = computed(() => ready.value && hasPreviewSource.value && !s.job)
 /** Why a design cannot be burned with the disc picked. */
-const burnReason = computed(() => (!s.preset ? t('holo.needPreset') : sizeMismatch.value ? t('holo.sizeMismatch', { design: designSize.value, preset: presetSize.value ?? 12 }) : ''))
+const burnReason = computed(() => (!s.preset ? pickReason(s) : sizeMismatch.value ? t('holo.sizeMismatch', { design: designSize.value, preset: presetSize.value ?? 12 }) : ''))
 const radii = computed(() => discRadiiMm(s.preset, designSize.value))
 function setDiscSize(next: DiscSizeCm) {
   if (next === designSize.value) return
@@ -474,7 +474,6 @@ const previewReadout = computed(() =>
 const ring = useDataRing({
   scene,
   preset: () => previewPreset(s.preset, designSize.value),
-  radii: () => radii.value,
   pushHistory,
 })
 
@@ -1343,6 +1342,7 @@ async function submitTemplate() {
   tab.value = 'edit'
   selectGroup()
   await nextTick()
+  await viewportRef.value?.loaded()
   const thumb = (await designThumb(512)) ?? ''
   if (!thumb) {
     notifyError(t('holo.submitNoPicture'))
@@ -1808,7 +1808,7 @@ function sceneChanged() {
   previewTimer = window.setTimeout(() => void solveScene(), tab.value === 'preview' ? 120 : 500)
 }
 
-/** What the disc is made from, read once when asked: burning and exporting make the same image. */
+/** What the disc is made from, read once when asked. Burning makes the image as long as the disc in the drive takes; a file fits any disc of its kind. */
 function discImage() {
   const preset = s.preset!
   const sceneSnapshot = cloneScene(scene.value)
@@ -1818,14 +1818,13 @@ function discImage() {
   const guidePos = positionModels.value.some((o) => o.visible)
     ? position.value
     : sceneSnapshot.positions.find((q) => q.items.some((o) => isModel(o) && o.visible)) ?? null
-  const sectors = discImageFor(s.drive, preset)
   // Counted now, worded when shown, so a change of language reaches the burn page.
   const models = visibleObjects.value.length
   const pictures = scenePictures.value.length
   const note = () => (models ? t('holo.burnNoteModels', { n: models }) : t('holo.burnNoteImages', { n: pictures }))
-  const build = async (path: string, ctx: StepContext) => {
+  const build = async (path: string, ctx: StepContext, image: ImageFor) => {
     ctx.report(5, () => t('holo.previewSolve'))
-    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, maxDarkDutyCycle, outputIsoPath: path, discImage: sectors })
+    await call('holo_build_scene_iso', { preset, scene: sceneSnapshot, options: sceneOpts, maxDarkDutyCycle, outputIsoPath: path, image })
   }
   return { guidePos, note, build }
 }
@@ -1859,11 +1858,11 @@ function burnPlan(): BurnPlan | null {
     note,
     fileName: 'holo.iso',
     prepareLabel: () => t('holo.compose'),
-    prepare: build,
+    prepare: (path, ctx, sectors) => build(path, ctx, { disc: sectors }),
     mid: preset.mediaId,
     rateIssue: issueOf(preset.id) ?? undefined,
     shareable: preset.id.startsWith('user-') ? preset : undefined,
-    onBurned: () => s.markBurned(preset),
+    onBurned: (record) => s.markBurned(preset, record),
     remake: burnPlan,
   }
 }
@@ -1872,7 +1871,7 @@ function burnDesign() {
   if (plan) p.openBurn({ ...plan, viewing: viewingOf(discImage().guidePos), picture: designPicture() })
 }
 
-/** The same image as a burn makes, written to a file the user picks; nothing touches a disc. */
+/** The design's image written to a file the user picks; nothing touches a disc. */
 async function exportDesignIso() {
   if (burnReason.value) {
     notifyError(burnReason.value)
@@ -1888,7 +1887,7 @@ function exportIsoTo(out: string) {
     note: fileName(out),
     writes: false,
     doneMessage: () => t('carve.exported', { name: fileName(out) }),
-    steps: [{ label: () => t('holo.compose'), estimate: () => COMPOSE_SECONDS, timing: () => ({ key: 'prepare', scope: 'holo.iso' }), run: (ctx) => build(out, ctx) }],
+    steps: [{ label: () => t('holo.compose'), estimate: () => COMPOSE_SECONDS, timing: () => ({ key: 'prepare', scope: 'holo.iso' }), run: (ctx) => build(out, ctx, 'file') }],
   })
 }
 

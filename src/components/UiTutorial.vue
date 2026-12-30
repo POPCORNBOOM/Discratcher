@@ -212,9 +212,9 @@ onBeforeUnmount(() => {
 .mask { position: fixed; inset: 0; width: 100%; height: 100%; }
 .shade { fill: var(--oc-bg-modal-backdrop); }
 .shield { fill: transparent; pointer-events: fill; }
-.outline { fill: none; stroke: var(--oc-accent); stroke-width: 2; }
-.connector { fill: none; stroke: var(--oc-accent); stroke-width: 1.5; }
-.click-hint { position: fixed; transform: translate(-50%, -50%); display: inline-flex; padding: var(--oc-space-2xs); color: var(--oc-fg-accent); background: var(--oc-bg-surface); border: 1px solid var(--oc-accent); border-radius: var(--oc-radius-control); }
+.outline { fill: none; stroke: var(--oc-primary); stroke-width: 2; }
+.connector { fill: none; stroke: var(--oc-primary); stroke-width: 1.5; }
+.click-hint { position: fixed; transform: translate(-50%, -50%); display: inline-flex; padding: var(--oc-space-2xs); color: var(--oc-fg-primary); background: var(--oc-bg-surface); border: 1px solid var(--oc-primary); border-radius: var(--oc-radius-control); }
 .card { position: fixed; overflow-y: auto; pointer-events: auto; background: var(--oc-bg-surface); border: 1px solid var(--oc-border-default); border-radius: var(--oc-radius-surface); box-shadow: var(--oc-shadow-lg); user-select: none; transition: left var(--oc-duration-layout) var(--oc-ease), top var(--oc-duration-layout) var(--oc-ease), width var(--oc-duration-layout) var(--oc-ease); }
 .body { display: flex; flex-direction: column; gap: var(--oc-space-sm); padding: var(--oc-space-md); }
 .body strong { font-weight: 600; }

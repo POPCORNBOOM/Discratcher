@@ -18,7 +18,7 @@ export function createEyeCamera(): EyeCamera {
   const solid = (token: string) => tint(new MeshStandardMaterial({ roughness: 0.55, metalness: 0.1, transparent: true }), token)
   const body = solid('--oc-3d-camera')
   const glass = tint(new MeshStandardMaterial({ roughness: 0.15, metalness: 0.3, transparent: true }), '--oc-3d-camera-lens')
-  const sight = tint(new LineBasicMaterial({ transparent: true }), '--oc-accent')
+  const sight = tint(new LineBasicMaterial({ transparent: true }), '--oc-primary')
   const materials: Material[] = [body, glass, sight]
   const sightOpacity = 0.45
 

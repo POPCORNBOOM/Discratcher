@@ -1,5 +1,6 @@
 /* Values follow the OpenCard design system: dark by default, light below. Everything that
-   follows from the accent is set over these by `src/theme.ts`. */
+   follows from the accent is set over these by `src/theme.ts`.
+   Four colours carry a meaning: primary (the accent the user picks), info, warning and error. */
 :root {
   color-scheme: dark;
   --oc-bg-base: #1e1e1e;
@@ -10,10 +11,11 @@
   --oc-bg-hover: #cccccc0f;
   --oc-bg-active: #9045f938;
   --oc-bg-selected: #9045f929;
-  --oc-bg-accent: #9045f9;
-  --oc-bg-accent-hover: #843fe5;
-  --oc-bg-accent-subtle: #9045f91f;
-  --oc-bg-danger-subtle: rgba(241, 76, 76, 0.12);
+  --oc-bg-primary: #9045f9;
+  --oc-bg-primary-hover: #843fe5;
+  --oc-bg-primary-subtle: #9045f91f;
+  --oc-bg-info-subtle: rgba(88, 166, 255, 0.12);
+  --oc-bg-error-subtle: rgba(241, 76, 76, 0.12);
   --oc-bg-warning-subtle: rgba(210, 153, 34, 0.12);
   --oc-bg-success-subtle: rgba(63, 185, 80, 0.12);
   --oc-bg-glass: rgba(28, 28, 28, 0.76);
@@ -21,16 +23,17 @@
   --oc-border-default: #3a3a3a;
   --oc-border-muted: #2f2f2f;
   --oc-border-strong: #4f4f4f;
-  --oc-accent: #9045f9;
-  --oc-accent-fg: #f5f2ff;
+  --oc-primary: #9045f9;
+  --oc-primary-fg: #f5f2ff;
   --oc-fg-strong: #f5f5f7;
   --oc-fg-default: #cccccc;
   --oc-fg-muted: #868686;
   --oc-fg-subtle: #606060;
-  --oc-fg-accent: #ae79fb;
+  --oc-fg-primary: #ae79fb;
   --oc-fg-success: #3fb950;
   --oc-fg-warning: #d29922;
-  --oc-fg-danger: #f85149;
+  --oc-fg-info: #58a6ff;
+  --oc-fg-error: #f85149;
   /* Behind the pages, where the disc is lit. */
   --oc-bg-stage: #060607;
   /* What sets a glass card off the stage: nothing on the dark one. */
@@ -40,7 +43,7 @@
   --oc-stage-text-shadow: 0 1px 14px rgba(0, 0, 0, 0.8);
   /* The home page's title: letters in the accent pressed into the stage, the "sc" the disc's
      rainbow. Only the colours differ between the schemes. */
-  --oc-hero-ink: var(--oc-fg-accent);
+  --oc-hero-ink: var(--oc-fg-primary);
   /* Pressed in: a dark edge along the top, a lit one along the bottom, and nothing more, so the
      letters sit in the stage rather than float over it. */
   --oc-hero-text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -163,7 +166,8 @@
   --oc-bg-input: #eceef4;
   --oc-knob: #ffffff;
   --oc-bg-hover: rgba(31, 36, 48, 0.05);
-  --oc-bg-danger-subtle: rgba(209, 67, 67, 0.1);
+  --oc-bg-info-subtle: rgba(47, 111, 222, 0.09);
+  --oc-bg-error-subtle: rgba(209, 67, 67, 0.1);
   --oc-bg-warning-subtle: rgba(183, 126, 24, 0.1);
   --oc-bg-success-subtle: rgba(31, 157, 104, 0.1);
   /* On the light stage a card is plain white, lifted by its shadow rather than outlined. */
@@ -179,11 +183,12 @@
   --oc-fg-subtle: #a0a6b7;
   --oc-fg-success: #1f9d68;
   --oc-fg-warning: #b77e18;
-  --oc-fg-danger: #cf4444;
+  --oc-fg-info: #2f6fde;
+  --oc-fg-error: #cf4444;
   --oc-bg-stage: #eff0f4;
   /* As OpenCard's welcome page: a tight edge of the page colour, not a glow. */
   --oc-stage-text-shadow: 0 1px 3px color-mix(in srgb, var(--oc-bg-base) 82%, transparent);
-  --oc-hero-ink: var(--oc-accent);
+  --oc-hero-ink: var(--oc-primary);
   --oc-btn-soft: var(--oc-bg-surface);
   --oc-btn-soft-edge: 0 0 0 1px var(--oc-border-default), var(--oc-shadow-sm);
   --oc-seg-track: var(--oc-bg-raised);

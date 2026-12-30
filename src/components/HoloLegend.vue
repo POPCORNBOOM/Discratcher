@@ -42,8 +42,8 @@ const graded = computed(() => props.zones === 'depth' || props.zones === 'colour
 .ramp, .unusable, .cropped { height: 8px; }
 /* As the zones are drawn (usability.ts): good, fair and poor, the accent and then its hue turned by
    half of ZONE_HUE_TURN_DEG and all of it, each fading into the next where they meet. */
-.ramp { grid-column: span 3; border-radius: var(--oc-radius-pill) 0 0 var(--oc-radius-pill); background: linear-gradient(in oklch 90deg, oklch(from var(--oc-accent) l c h / 0.85) 0% 25%, oklch(from var(--oc-accent) l c calc(h + 40) / 0.6) 42% 58%, oklch(from var(--oc-accent) l c calc(h + 80) / 0.35) 75% 100%), var(--oc-3d-disc-face); }
+.ramp { grid-column: span 3; border-radius: var(--oc-radius-pill) 0 0 var(--oc-radius-pill); background: linear-gradient(in oklch 90deg, oklch(from var(--oc-primary) l c h / 0.85) 0% 25%, oklch(from var(--oc-primary) l c calc(h + 40) / 0.6) 42% 58%, oklch(from var(--oc-primary) l c calc(h + 80) / 0.35) 75% 100%), var(--oc-3d-disc-face); }
 .unusable { border-radius: 0 var(--oc-radius-pill) var(--oc-radius-pill) 0; background: repeating-linear-gradient(45deg, var(--oc-zone-hatch) 0 1px, var(--oc-zone-ground) 1px 4px); }
 /* The crop's outline on the disc. */
-.cropped { box-sizing: border-box; margin: 0 var(--oc-space-sm); border: 1px dashed color-mix(in srgb, var(--oc-accent) 90%, transparent); border-radius: 2px; }
+.cropped { box-sizing: border-box; margin: 0 var(--oc-space-sm); border: 1px dashed color-mix(in srgb, var(--oc-primary) 90%, transparent); border-radius: 2px; }
 </style>

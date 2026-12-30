@@ -58,7 +58,7 @@ function buildDisc(discOuter: number): Group {
     keep(tint(new MeshBasicMaterial({ side: DoubleSide }), '--oc-3d-disc-edge')),
   )
   edge.position.z = 0.1
-  const mark = new Mesh(keep(new CircleGeometry(3, 24)), keep(tint(new MeshBasicMaterial(), '--oc-accent')))
+  const mark = new Mesh(keep(new CircleGeometry(3, 24)), keep(tint(new MeshBasicMaterial(), '--oc-primary')))
   mark.position.set(0, discOuter * 0.8, 0.2)
   disc.add(face, edge, mark)
   return disc

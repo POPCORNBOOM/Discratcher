@@ -24,11 +24,12 @@ Requires Rust, Node.js and pnpm.
 pnpm install
 pnpm tauri dev      # run the app
 pnpm build          # type-check and build the frontend
+pnpm test           # the stores against the mock drive
 cargo test -p disc-core --release
 cargo check -p discratcher
 ```
 
-CI runs the last three commands. They must pass.
+CI runs the last four commands. They must pass.
 
 Some oracle tests read a local checkout of `discprobe-macos` and skip when it is absent.
 

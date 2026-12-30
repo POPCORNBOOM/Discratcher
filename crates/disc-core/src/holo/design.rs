@@ -1012,7 +1012,7 @@ pub fn background_entry(cb: &Codebook) -> Option<usize> {
 /// is dark for every lamp and eye whose `|g_t|` stays below 0.5, all round the disc.
 pub fn uniform_background(solved: &mut Solved, input: &DesignInput, cb: &Codebook) -> Result<(), String> {
     let Some(bg) = background_entry(cb) else {
-        return Err("码本里没有背景序列".into());
+        return Err(crate::internal("码本里没有背景序列"));
     };
     let (n, k) = (solved.grid, solved.options);
     let targets: Vec<Target> = input.views.iter().map(|v| load_target(&v.image_path, n, 1.0)).collect::<Result<_, _>>()?;
@@ -1273,7 +1273,7 @@ pub fn build_iso(
     progress: &(dyn Fn(f64) + Sync),
 ) -> Result<DesignSummary, String> {
     if preset.media != cb.media {
-        return Err("码本与光盘类型不匹配".into());
+        return Err(crate::internal("码本与光盘类型不匹配"));
     }
     let total = image_sectors;
     if total == 0 || preset.media.align(total) != total {
@@ -1282,10 +1282,10 @@ pub fn build_iso(
     let plain = cb.entries.len();
     let k = solved.options;
     if k != plain + 1 {
-        return Err(format!("码本条目数 ({plain}) 与求解选项数 ({k}) 不匹配"));
+        return Err(crate::internal(format_args!("码本条目数 {plain}，求解选项数 {k}")));
     }
     if solved.weights.len() != solved.grid * solved.grid * k {
-        return Err("求解权重尺寸不匹配".into());
+        return Err(crate::internal("求解权重尺寸不匹配"));
     }
     let spiral = preset.spiral()?;
     let data_end = data.map_or(0, |d| d.end_sector);
@@ -1607,7 +1607,7 @@ mod tests {
         scene.volume_label = Some(" 我的光盘 ".into());
         let joliet: Vec<u8> = "我的光盘".encode_utf16().flat_map(u16::to_be_bytes).collect();
         for sources in [vec![], vec![crate::datafs::DataSource { path: song.to_string_lossy().into() }]] {
-            scene.data = Some(DataArea { sources, outer_mm: None });
+            scene.data = Some(DataArea { sources, room_bytes: None });
             let planned = plan_scene(&scene, &preset, total).unwrap().unwrap();
             let named_only = scene.data.as_ref().is_some_and(DataArea::is_empty);
             assert_eq!(picture_preset(&preset, Some(&planned)) == preset, named_only);
@@ -1638,7 +1638,7 @@ mod tests {
         scene.volume_label = Some("我的光盘 2026".into());
         for sources in [vec![], vec![crate::datafs::DataSource { path: song.to_string_lossy().into() }]] {
             let iso = dir.join(format!("named-{}.iso", sources.len()));
-            scene.data = Some(DataArea { sources, outer_mm: None });
+            scene.data = Some(DataArea { sources, room_bytes: None });
             let planned = plan_scene(&scene, &preset, total).unwrap();
             build_iso(&preset, total, &shared.0, &solved, None, planned.as_ref(), iso.to_str().unwrap(), &AtomicBool::new(false), &|_| {}).unwrap();
             let out = std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-plist"]).arg(&iso).output().unwrap();
@@ -1670,7 +1670,7 @@ mod tests {
         std::fs::create_dir_all(&src).unwrap();
         let song: Vec<u8> = (0..3_000_000u32).map(|i| (i * 7 % 251) as u8).collect();
         std::fs::write(src.join("第一首.mp3"), &song).unwrap();
-        let area = DataArea { sources: vec![crate::datafs::DataSource { path: src.to_string_lossy().into() }], outer_mm: None };
+        let area = DataArea { sources: vec![crate::datafs::DataSource { path: src.to_string_lossy().into() }], room_bytes: None };
         let planned = data_area::plan(&area, &preset, total, crate::iso9660::HOLO_VOLUME).unwrap().unwrap();
         let iso = dir.join("design.iso");
         build_iso(&preset, total, cb, &solved, None, Some(&planned), iso.to_str().unwrap(), &AtomicBool::new(false), &|_| {}).unwrap();

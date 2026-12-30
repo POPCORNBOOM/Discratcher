@@ -21,6 +21,7 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm test
       # Oracle tests skip themselves when ~/Github/discprobe-macos is absent.
       - run: cargo test -p disc-core --release
       - run: cargo check -p discratcher
@@ -32,3 +33,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p disc-core --release
+
+  # The parts only Windows compiles would otherwise be built for the first time at a release.
+  windows-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+      - run: pnpm install --frozen-lockfile
+      # The app embeds the built pages, so it does not compile without them.
+      - run: pnpm build
+      - run: cargo check -p discratcher

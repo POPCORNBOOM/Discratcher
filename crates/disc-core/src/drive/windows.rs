@@ -225,36 +225,25 @@ impl WinDrive {
         Ok(mmc::parse_inquiry(&b))
     }
 
-    /// TEMPORARY: which error the cheap check actually returns.
-    pub fn debug_check(&mut self) -> i32 {
-        let mut got = 0u32;
-        let ok = unsafe {
-            DeviceIoControl(self.h, IOCTL_STORAGE_CHECK_VERIFY, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut())
-        };
-        if ok != 0 {
-            return 0;
-        }
-        std::io::Error::last_os_error().raw_os_error().unwrap_or(-1)
-    }
-
     /// Same medium as the last full report? This ioctl reads no sectors, so poll it as
-    /// often as the page likes without the drive spinning up.
+    /// often as the page likes without the drive spinning up. A medium that is there comes with
+    /// the number of times the drive had one changed.
     fn media_event(&mut self) -> MediaEvent {
-        let mut got = 0u32;
+        let (mut got, mut changes) = (0u32, 0u32);
         let ok = unsafe {
             DeviceIoControl(
                 self.h,
                 IOCTL_STORAGE_CHECK_VERIFY,
                 std::ptr::null(),
                 0,
-                std::ptr::null_mut(),
-                0,
+                &mut changes as *mut u32 as *mut c_void,
+                std::mem::size_of::<u32>() as u32,
                 &mut got,
                 std::ptr::null_mut(),
             )
         };
         if ok != 0 {
-            return MediaEvent::Unchanged;
+            return MediaEvent::Present((got as usize >= std::mem::size_of::<u32>()).then(|| changes.to_string()));
         }
         match std::io::Error::last_os_error().raw_os_error().unwrap_or(0) {
             // ERROR_NOT_READY, ERROR_MEDIUM_NOT_PRESENT.
@@ -299,6 +288,13 @@ impl WinDrive {
         let mut b = [0u8; 40];
         self.exec(&mmc::read_track_info(track, b.len() as u16), Some(&mut b[..])).ok()?;
         mmc::parse_track_free_blocks(&b).filter(|&n| n > 0)
+    }
+
+    /// Sectors of the whole disc, for a rewritable one: what is written on it says less.
+    fn full_format(&mut self) -> Option<u32> {
+        let mut b = [0u8; mmc::FORMAT_CAPACITIES_BYTES];
+        self.exec(&mmc::READ_FORMAT_CAPACITIES, Some(&mut b[..])).ok()?;
+        mmc::parse_full_format(&b)
     }
 
     /// The disc's own identification code, out of the structure the drive reads
@@ -355,6 +351,9 @@ impl WinDrive {
             Some(n) => n,
             None => self.read_capacity().ok().filter(|&n| (2..=0x7FFF_FFFF).contains(&n)).unwrap_or(0),
         };
+        if free.is_none() && super::can_rewrite(&info.media_type) {
+            info.total_sectors = super::rewritable_room(self.full_format().unwrap_or(0), info.total_sectors);
+        }
         // The disc names itself, so the app can tell which disc is in the drive
         // without the user typing a code. A blank disc carries that code just as
         // a written one does: it is stamped on the disc, so the calibration of
@@ -439,7 +438,12 @@ fn open_handle(id: &str, access: u32) -> Result<WinDrive, i32> {
 }
 
 pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
-    Ok(Box::new(open_rw(id)?))
+    let mut drive = open_rw(id)?;
+    super::wait_ready(
+        || drive.exec_once(&TEST_UNIT_READY, None, TIMEOUT_S).map_err(|f| f.win32.is_none().then_some((f.sense_key, f.asc))),
+        || std::thread::sleep(super::READY_STEP),
+    );
+    Ok(Box::new(drive))
 }
 
 fn open_rw(id: &str) -> Result<WinDrive, String> {
@@ -583,8 +587,8 @@ fn device_number(id: &str) -> Option<StorageDeviceNumber> {
 
 /// What the cheap check can say about the medium since the last full report.
 enum MediaEvent {
-    /// Same medium, still loaded.
-    Unchanged,
+    /// A medium is loaded, by this name; None when the drive counts no changes.
+    Present(Option<String>),
     /// Nothing loaded, as far as the last report knows.
     Absent,
     /// Something was put in, taken out, or the drive cannot say: ask the drive properly.
@@ -611,10 +615,14 @@ pub fn list(force: bool) -> Vec<OpticalDriveInfo> {
         let cached = if force { None } else { slot.map(|s| reports[s].1.clone()) };
         // Only a change is worth a full probe: everything else would just wake the drive.
         let info = match (d.media_event(), cached) {
-            (MediaEvent::Unchanged, Some(info)) if info.media_present => info,
+            (MediaEvent::Present(id), Some(info)) if info.media_present && info.disc_id == id => info,
             (MediaEvent::Absent, Some(info)) if !info.media_present => info,
             _ => {
-                let info = d.info(&id);
+                let mut info = d.info(&id);
+                // Asked after the probe, whose own commands may be what tells Windows of a change.
+                if let (true, MediaEvent::Present(disc)) = (info.media_present, d.media_event()) {
+                    info.disc_id = disc;
+                }
                 match slot {
                     Some(s) => reports[s].1 = info.clone(),
                     None => reports.push((id.clone(), info.clone())),
@@ -644,9 +652,9 @@ pub fn burn(
 }
 
 /// Quick-erases a written rewritable disc before it is burned again.
-pub fn erase(drive_id: &str) -> Result<(), String> {
+pub fn erase(drive_id: &str, cancel: &AtomicBool) -> Result<(), String> {
     let letter = drive_letter(drive_id).ok_or_else(|| format!("{drive_id} 没有盘符，无法交给刻录机"))?;
-    super::imapi::erase(&letter)
+    super::imapi::erase(&letter, cancel)
 }
 
 #[cfg(test)]
@@ -683,7 +691,7 @@ mod tests {
                 eprintln!("{} imapi: {said}", d.media_type);
                 let free: u32 = said.split_whitespace().find_map(|w| w.strip_prefix("free_sectors=")).and_then(|v| v.parse().ok()).unwrap_or(0);
                 if let Some(m) = crate::media::Media::of_type(&d.media_type) {
-                    // This list is the raw one; `list_drives` sizes the image the same way.
+                    // This list is the raw one; `decorate` sizes the image the same way.
                     let image = super::super::image_sectors_for(m, d.total_sectors);
                     eprintln!("image_sectors={image} overhead={}", super::super::burner_overhead(m));
                     assert!(free > 0, "IMAPI 没有报可写扇区");

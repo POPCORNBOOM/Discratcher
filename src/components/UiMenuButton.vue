@@ -110,5 +110,5 @@ onBeforeUnmount(close)
 .item:hover:not(:disabled), .item:focus-visible { background-color: var(--oc-bg-hover); box-shadow: none; }
 .item:disabled { opacity: var(--oc-opacity-disabled); }
 .item svg { flex: none; color: var(--oc-fg-muted); }
-.item.danger, .item.danger svg { color: var(--oc-fg-danger); }
+.item.danger, .item.danger svg { color: var(--oc-fg-error); }
 </style>

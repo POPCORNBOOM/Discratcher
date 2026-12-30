@@ -35,10 +35,11 @@
 <script setup lang="ts">
 import { mdiAlertCircleOutline, mdiBookshelf, mdiCheckCircleOutline, mdiCogOutline, mdiHomeOutline, mdiLaserPointer, mdiProgressPencil, mdiRulerSquareCompass } from '@mdi/js'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { call } from './api'
+import { call, on } from './api'
 import { sizeCm } from './catalog'
 import { previewPreset } from './holo/referenceDiscs'
 import { say, t } from './i18n'
+import { notifyError, notifyWarning } from './notices'
 import { designerWanted, listenForAssistant } from './mcp'
 import McpDots from './components/McpDots.vue'
 import DiscStage from './components/DiscStage.vue'
@@ -109,11 +110,13 @@ const nav = computed<{ id: View; label: string; icon: string }[]>(() => [
 ])
 let poll = 0
 onMounted(async () => {
-  void reloadUserLocales()
-  await s.refreshPresets()
-  await s.refreshDrives(true)
+  // None of these waits for another to go well: without calibrations there is still a drive to watch.
   process.listen()
   listenForAssistant()
+  void reloadUserLocales()
+  await on<string>('app://calibrations-damaged', (path) => notifyWarning(t('models.damaged', { path })))
+  await s.refreshPresets().catch((e) => notifyError(String(e)))
+  await s.refreshDrives(true)
   void startUpdater()
   window.setTimeout(() => void loadHolo().catch(() => {}), HOLO_FETCH_MS)
   const tick = async () => {
@@ -133,7 +136,7 @@ onBeforeUnmount(() => clearTimeout(poll))
 /* A page joining or leaving the rail grows from nothing, as in OpenCard. */
 .rail .rail-item-enter-from, .rail .rail-item-leave-to { min-height: 0; max-height: 0; margin-bottom: 0; opacity: 0; }
 .rail button:hover { background-color: var(--oc-bg-hover); }
-.rail button.on { background-color: var(--oc-bg-active); color: var(--oc-fg-accent); }
+.rail button.on { background-color: var(--oc-bg-active); color: var(--oc-fg-primary); }
 .foot { margin-top: auto; }
 .rail .foot > button { margin-bottom: 0; }
 .content { position: relative; flex: 1; min-width: 0; display: flex; background: var(--oc-bg-stage); }

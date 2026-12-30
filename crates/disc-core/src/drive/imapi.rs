@@ -737,6 +737,23 @@ fn trace(step: &str) {
     }
 }
 
+/// Asks until the drive has got its disc ready, for up to two minutes: IMAPI answers at once with
+/// one of three codes while it has not. For questions before a write or an erase, never for those.
+fn when_ready<T>(cancel: &AtomicBool, mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    const NOT_YET: [&str; 3] = ["0xC0AA0205", "0xC0AA0206", "0xC0AA0207"];
+    for _ in 0..120 {
+        match ask() {
+            Err(e) if NOT_YET.iter().any(|c| e.contains(c)) => trace(&format!("not ready: {e}")),
+            answer => return answer,
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("已取消".into());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    ask()
+}
+
 /// Finds the recorder whose volume is this drive, so the rest can be set up against it.
 fn find_recorder(drive: &str) -> Result<Object, String> {
     trace("create master");
@@ -783,7 +800,7 @@ pub fn burn(
     format.put("ClientName", Variant::from_bstr("Discratcher")?)?;
     let _ = format.put("ForceMediaToBeClosed", Variant::from_bool(true));
     // A DVD+RW, or a DVD-RW in restricted overwrite, is written over from the start
-    // rather than refused as not blank. Only a disc check_burnable let through gets here.
+    // rather than refused as not blank. Only a disc `Session::burn` let through gets here.
     let _ = format.put("ForceOverwrite", Variant::from_bool(true));
 
     // Buffer underrun protection is IMAPI's default; asked for in so many words, in case a
@@ -793,21 +810,24 @@ pub fn burn(
     let verification = set_verification(&format, verify);
     trace(&format!("verification: {verification:?}"));
 
+    if !bool_of(format.call("IsRecorderSupported", vec![Variant::from_unknown(recorder.0)])?)? {
+        return Err("这台刻录机不受 Windows 刻录接口支持".into());
+    }
+    if !bool_of(when_ready(&cancel, || format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)]))?)? {
+        return Err("这张光盘不能写入".into());
+    }
     if speed > 0 {
         // Rotation is left to the drive: asking for pure CAV makes some drives refuse the
-        // whole burn before anything is written (issue #9; see set_write_speed).
-        choose_speed(&format, speed).map_err(|e| format!("无法设置写入速度：{e}"))?;
+        // whole burn before anything is written (issue #9; see set_write_speed). The speed is a
+        // wish: a drive that takes none of those it listed burns at its own.
+        if let Err(e) = choose_speed(&format, speed) {
+            trace(&format!("speed: left to the drive: {e}"));
+        }
         if let Ok(current) = format.number("CurrentWriteSpeed") {
             reporter(0.0, &format!("写入速度 {current} 扇区/秒"));
         }
     }
 
-    if !bool_of(format.call("IsRecorderSupported", vec![Variant::from_unknown(recorder.0)])?)? {
-        return Err("这台刻录机不受 Windows 刻录接口支持".into());
-    }
-    if !bool_of(format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)])?)? {
-        return Err("这张光盘不能写入".into());
-    }
     // IMAPI refuses an image larger than the free space only once Write starts, and then
     // as a bare exception; saying it here names both sizes. On a CD the free space has to
     // hold IMAPI's own postgap after the image as well (issue #92).
@@ -885,13 +905,13 @@ pub fn burn(
 
 /// Quick-erases a written rewritable disc so it can be burned again. A disc IMAPI's erase
 /// does not take, such as a DVD+RW, is left as it is: the burn writes over it.
-pub fn erase(drive: &str) -> Result<(), String> {
+pub fn erase(drive: &str, cancel: &AtomicBool) -> Result<(), String> {
     let recorder = find_recorder(drive)?;
     let format = Object::create(&CLSID_FORMAT2_ERASE)?;
     format.put("Recorder", Variant::from_unknown(recorder.0))?;
     format.put("ClientName", Variant::from_bstr("Discratcher")?)?;
     format.put("FullErase", Variant::from_bool(false))?;
-    if !bool_of(format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)])?)? {
+    if !bool_of(when_ready(cancel, || format.call("IsCurrentMediaSupported", vec![Variant::from_unknown(recorder.0)]))?)? {
         trace("erase: media not taken, written over instead");
         return Ok(());
     }

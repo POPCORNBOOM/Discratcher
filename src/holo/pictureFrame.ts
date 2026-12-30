@@ -86,7 +86,7 @@ export function createPictureFrame(groupFor: (positionId: string) => Group) {
     transparent: true,
     depthTest: false,
     depthWrite: false,
-  }), '--oc-accent')
+  }), '--oc-primary')
   const fillMat = new MeshBasicMaterial({
     color: themeColor('--oc-knob-on'),
     transparent: true,
@@ -148,7 +148,7 @@ export function createPictureFrame(groupFor: (positionId: string) => Group) {
   ): HandleVisual {
     const group = new Group()
     const borderMat = new MeshBasicMaterial({
-      color: themeColor('--oc-accent'),
+      color: themeColor('--oc-primary'),
       transparent: true,
       side: DoubleSide,
       depthTest: false,
@@ -202,7 +202,7 @@ export function createPictureFrame(groupFor: (positionId: string) => Group) {
       const boost = h.kind === hovered ? 1.15 : 1
       const s = handleSize * boost
       h.group.scale.set(s, s, 1)
-      h.borderMat.color.setHex(themeColor(h.kind === hovered ? '--oc-fg-accent' : '--oc-accent'))
+      h.borderMat.color.setHex(themeColor(h.kind === hovered ? '--oc-fg-primary' : '--oc-primary'))
     }
   }
 

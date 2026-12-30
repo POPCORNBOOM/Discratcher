@@ -100,7 +100,7 @@ fn config(app: &AppHandle) -> Config {
 
 fn keep(app: &AppHandle, c: &Config) -> Result<(), String> {
     let path = crate::data_file(app, "mcp.json")?;
-    crate::write_atomic(&path, &serde_json::to_vec(c).map_err(|e| e.to_string())?)
+    crate::store::write_atomic(&path, &serde_json::to_vec(c).map_err(|e| e.to_string())?)
 }
 
 #[derive(serde::Serialize)]

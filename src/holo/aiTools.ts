@@ -276,8 +276,8 @@ export function createAiTools(d: AiDesigner): AiTools {
     const light = lightOf(d.scene.value, q)
     return { number: d.scene.value.positions.findIndex((x) => x.id === q.id) + 1, light: { own: !!q.lampMm, preset: lampPresetOf(light), ...lightWords(light) } }
   }
-  /** What the files in the inner ring take; a ring that cannot hold them is an error. */
-  const dataRing = async (scene: HoloScene) => (scene.data ? call<{ files: number; bytes: number; neededMm: number; outerMm: number } | null>('holo_data_area', { data: scene.data, preset: previewPreset(s.preset, sceneDiscSize(scene)) }) : null)
+  /** What the files in the inner ring take. */
+  const dataRing = async (scene: HoloScene) => (scene.data ? call<{ files: number; bytes: number; maxBytes: number; outerMm: number } | null>('holo_data_area', { data: scene.data, preset: previewPreset(s.preset, sceneDiscSize(scene)) }) : null)
   /** Another design may take the place of the one open, or be saved: nothing the person has yet to answer is in the way. */
   function free() {
     if (d.asking()) throw 'The person has a dialog open about a design. Ask them to finish with it first.'
@@ -627,7 +627,7 @@ export function createAiTools(d: AiDesigner): AiTools {
     async update_design(a) {
       open()
       const set = checked(a, { description: 'string', volumeLabel: 'string', discSizeCm: [8, 12], deadZoneCarriers: 'boolean', light: 'object', data: 'object' }, 'update_design')
-      const data = checked(set.data, { paths: 'list', outerMm: { from: 0, to: Math.floor(d.radii().outer - 2) } }, 'data')
+      const data = checked(set.data, { paths: 'list', roomBytes: { from: 0, to: 9e9 } }, 'data')
       const paths = data.paths as unknown[] | undefined
       if (paths?.some((p) => typeof p !== 'string' || !/^(\/|\\\\|[a-z]:[\\/])/i.test(p))) throw 'data.paths are absolute paths'
       const label = (set.volumeLabel as string | undefined)?.trim()
@@ -641,8 +641,8 @@ export function createAiTools(d: AiDesigner): AiTools {
         if (set.deadZoneCarriers != null) draft.deadZoneCarriers = set.deadZoneCarriers as boolean
         if (set.light != null) Object.assign(draft, lightFrom(set.light, lightOf(draft, makePosition(0))))
         if (set.data != null) {
-          const outerMm = data.outerMm === 0 ? undefined : ((data.outerMm as number | undefined) ?? draft.data?.outerMm)
-          draft.data = tidyData({ sources: paths ? [...new Set(paths as string[])].map((path) => ({ path })) : (draft.data?.sources ?? []), outerMm })
+          const roomBytes = data.roomBytes === 0 ? undefined : ((data.roomBytes as number | undefined) ?? draft.data?.roomBytes)
+          draft.data = tidyData({ sources: paths ? [...new Set(paths as string[])].map((path) => ({ path })) : (draft.data?.sources ?? []), roomBytes })
         }
       })
       return getDesign()

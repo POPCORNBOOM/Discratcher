@@ -1,6 +1,6 @@
-// Development stand-in for the native commands. Never bundled into the Tauri app.
+// Development stand-in for the native commands. Never bundled into a released app.
 import type { CatalogEntry } from './catalog'
-import { DEFAULT_DISTANCE_MM, DEFAULT_HEAD_SPAN_MM, DEFAULT_TILT_DEG, LAMP_HELD_MM } from './holo/constants'
+import { DEFAULT_DISTANCE_MM, DEFAULT_HEAD_SPAN_MM, DEFAULT_TILT_DEG, LAMP_HELD_MM, REFERENCE_BYTES_PER_R2 } from './holo/constants'
 import { buildMockGemBuffer, buildSampleStarBuffer } from './holo/sampleMesh'
 import { sceneToDiscVec3, viewerEyeDiscMm } from './holo/scene'
 import type { DiscGeometryPreset } from './types'
@@ -11,12 +11,79 @@ export function on(e: string, cb: (p: unknown) => void) {
   handlers.get(e)!.add(cb)
   return () => handlers.get(e)!.delete(cb)
 }
-// Set from the console to try each state: 'none', 'blank', 'mini', 'written', 'cd', 'rw' or 'probing'.
-declare global { var __mockDisc: string | undefined }
+/**
+ * Every state of the drive and its disc that can be stood in for. `stuck` and `busy` are the drive
+ * not answering, `unsized` a disc whose size it does not say, `overwrite` a DVD+RW written over in
+ * place as on Linux, `swapped` a blank disc in another drive.
+ */
+export type MockDisc =
+  | 'nodrive' | 'stuck' | 'busy' | 'none' | 'probing'
+  | 'blank' | 'mini' | 'cd' | 'othermid' | 'nospeed' | 'unsized' | 'swapped'
+  | 'blank-rw' | 'rw' | 'unsized-rw' | 'overwrite'
+  | 'written' | 'other' | 'unreadable' | 'unsupported'
+// Set from the console to try each state.
+declare global { var __mockDisc: MockDisc | undefined; var __mockMid: string | undefined }
 const media = () => globalThis.__mockDisc ?? 'none'
+/** Names the disc in the drive, as the system does each one put in. */
+let discsPut = 0
+/** A rewritable disc burned here holds what was burned, not something else. */
+let burnedRw = false
 /** Browser-only: put a disc in the mock drive so the whole flow can run. */
-export function setMockDisc(state: 'none' | 'blank' | 'mini' | 'written' | 'cd' | 'rw' | 'probing') {
+export function setMockDisc(state: MockDisc) {
   globalThis.__mockDisc = state
+  discsPut++
+  burnedRw = false
+}
+/** The drive list for the state it is in, sized as disc-core does on macOS. */
+function mockDrives() {
+  const m = media()
+  if (m === 'stuck' || m === 'busy' || m === 'nodrive') return []
+  const written = m === 'written' || m === 'other' || m === 'unreadable'
+  const erasable = m === 'rw' || m === 'unsized-rw' || m === 'overwrite'
+  const rewritable = erasable || m === 'blank-rw'
+  const out = m === 'none' || m === 'probing'
+  const unsized = m === 'unsized' || m === 'unsized-rw'
+  const totalSectors = out || unsized ? 0 : m === 'cd' ? 359843 : m === 'mini' ? 713936 : 2295104
+  const disc = out ? 'none' : m === 'unsupported' ? 'unsupported' : written ? 'written' : erasable ? 'erasable' : 'blank'
+  const burnable = disc === 'blank' || disc === 'erasable'
+  const drive = {
+    key: 'mock-1', id: 'mock-1', vendor: 'HL-DT-ST', product: 'DVDRAM GUD1N', revision: '1.01',
+    mediaPresent: m !== 'none',
+    mediaType: m === 'none' ? 'None' : m === 'cd' ? 'CD-R' : m === 'unsupported' ? 'BD-R' : rewritable || m === 'probing' ? 'DVD+RW' : 'DVD-R',
+    mediaId: out || m === 'cd' || m === 'unsupported' ? '' : m === 'othermid' ? 'MOCK-OTHER-MID' : globalThis.__mockMid || 'CMC MAG. AM3',
+    totalSectors, isBlank: disc === 'blank',
+    writeSpeeds: m === 'cd' ? [10, 16, 24] : rewritable ? [2, 4] : m === 'probing' || !burnable ? [] : undefined,
+    // Below the slowest there is, which leaves nothing to offer.
+    maxWriteSpeed: m === 'nospeed' ? 1 : undefined,
+    supported: !out && m !== 'unsupported', disc, rewritable, probing: m === 'probing',
+    discId: m === 'none' ? undefined : `mock:${discsPut}`,
+    eraseFirst: erasable && m !== 'overwrite',
+    // A CD leaves 64 sectors at the outer edge.
+    imageSectors: !burnable ? 0 : m === 'cd' ? totalSectors - 64 : totalSectors,
+  }
+  if (m === 'swapped') return [{ ...drive, key: 'mock-9', id: 'mock-9', product: 'BU40N' }]
+  if (!globalThis.__mockSecondDrive) return [drive]
+  return [drive, { ...drive, key: 'mock-2', id: 'mock-2', vendor: 'PIONEER', product: 'BD-RW BDR-XD07', revision: '1.00', mediaPresent: false, mediaType: 'None', mediaId: '', totalSectors: 0, isBlank: false, supported: false, disc: 'none', rewritable: false, probing: false, imageSectors: 0, discId: undefined, eraseFirst: false }]
+}
+/** Nothing but the disc the page showed is written or erased. */
+function agreedDisc(id: string | undefined) {
+  if (mockDrives()[0]?.discId !== id) throw '光驱里的光盘已更换，请重新确认要刻录的光盘'
+}
+const mockLook = () => ({ drives: mockDrives(), trouble: media() === 'stuck' || media() === 'busy' ? media() : null })
+/** As disc-core does it: on once the drive knows its disc, an empty tray an answer after `emptySeconds`. */
+async function mockSettle(emptySeconds = 0) {
+  stop = false
+  for (let waited = 0; ; waited += 0.1) {
+    if (stop) throw '已取消'
+    const m = media()
+    const seen = m === 'nodrive' ? 'gone' : m === 'probing' ? 'settling' : m === 'none' ? 'empty' : m === 'stuck' || m === 'busy' ? m : 'ready'
+    if (seen === 'ready' || (seen === 'empty' && waited >= emptySeconds)) {
+      if (waited) emit('drive://waiting', ['ready', 0])
+      return mockLook()
+    }
+    emit('drive://waiting', [seen, waited])
+    await wait(100)
+  }
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const demo = {
@@ -145,20 +212,20 @@ globalThis.__mockAsk = (name, args = {}) => emit('mcp://call', { id: Date.now(),
 const drawnTexts: Record<string, string> = {}
 export async function call(cmd: string, a: Record<string, any>): Promise<unknown> {
   switch (cmd) {
-    case 'list_optical_drives': {
-      const m = media()
-      const probing = m === 'probing'
-      const totalSectors = m === 'cd' ? 359843 : m === 'mini' ? 713936 : 2295104
-      // As disc-core sizes it on macOS: a CD leaves 64 sectors at the outer edge.
-      const imageSectors = m === 'none' || probing ? 0 : m === 'cd' ? totalSectors - 64 : totalSectors
-      const others = globalThis.__mockSecondDrive ? [{ key: 'mock-2', id: '', vendor: 'PIONEER', product: 'BD-RW BDR-XD07', revision: '1.00', mediaPresent: false, mediaType: 'None', mediaId: '', totalSectors: 0, isBlank: false, supported: false, disc: 'none', rewritable: false, probing: false, imageSectors: 0 }] : []
-      return [{ key: 'mock-1', id: '', vendor: 'HL-DT-ST', product: 'DVDRAM GUD1N', revision: '1.01', mediaPresent: m !== 'none', mediaType: m === 'none' ? 'None' : m === 'cd' ? 'CD-R' : m === 'rw' || probing ? 'DVD+RW' : 'DVD-R', mediaId: m === 'none' || probing ? '' : 'CMC MAG. AM3', totalSectors, isBlank: m === 'blank' || m === 'mini' || m === 'cd', writeSpeeds: probing ? [] : m === 'cd' ? [10, 16, 24] : m === 'rw' ? [2, 4] : undefined, supported: m !== 'none' && !probing, disc: m === 'none' || probing ? 'none' : m === 'rw' ? 'erasable' : 'blank', rewritable: m === 'rw', probing, imageSectors }, ...others]
-    }
+    case 'list_optical_drives': return mockLook()
+    case 'settle_drive': return mockSettle(a.emptySeconds)
+    case 'system_info': return { os: 'macos', arch: 'aarch64', system: 'macOS 27', appVersion: '0.0.0-dev' }
     case 'eject_disc': setMockDisc('none'); return null
-    case 'erase_disc': await wait(1500); setMockDisc('blank'); return null
+    case 'erase_disc': {
+      agreedDisc(a.discId)
+      await wait(300)
+      setMockDisc('blank-rw')
+      return mockLook()
+    }
     case 'user_locales': return { dir: '/Users/demo/Library/Application Support/discratcher/locales', files: globalThis.__mockLocales ?? [], problems: [] }
+    case 'inspect_burned_disc': await mockSettle(Infinity) // falls through
     case 'inspect_disc':
-      return ({ none: 'none', cd: 'blank', blank: 'blank', mini: 'blank', written: 'calibration', rw: 'other' } as Record<string, string>)[media()] ?? 'none'
+      return ({ written: 'calibration', other: 'other', unreadable: 'unreadable', unsupported: 'unsupported' } as Record<string, string>)[media()] ?? { none: 'none', blank: 'blank', erasable: burnedRw ? 'calibration' : 'other' }[mockDrives()[0]?.disc ?? 'none'] ?? 'none'
     case 'check_calibration_disc':
       return { sectors: media() === 'mini' ? 713936 : 2295104, foreign: false, unreadable: 0 }
     case 'get_presets': return saved
@@ -168,11 +235,10 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'export_dis_preset': globalThis.__mockExported = a.path; return 0.42
     case 'holo_data_area': {
       // About 60 MB a file, laid out from 24.17 mm on the reference disc.
-      const n = a.data.sources.length, bytes = n * 60 * 2 ** 20
-      const needed = Math.sqrt(24.17 ** 2 + bytes / 2048 * 38688 * 133.3e-6 * 0.734e-3 / Math.PI)
-      const outer = a.data.outerMm ?? needed
-      if (outer < needed - 1e-3) throw `数据区外沿 ${outer.toFixed(1)} mm 装不下所选文件，至少需要 ${needed.toFixed(1)} mm`
-      return { files: n, bytes, neededMm: needed, outerMm: outer, pictureLost: (outer ** 2 - 24.17 ** 2) / (57.88 ** 2 - 24.17 ** 2), capacityBytes: Math.round((outer ** 2 - 24.17 ** 2) * Math.PI / 0.734e-3 / (38688 * 133.3e-6) * 2048) }
+      const files = a.data.sources.length, bytes = files * 60 * 2 ** 20
+      const maxBytes = Math.round((55.88 ** 2 - 24.17 ** 2) * REFERENCE_BYTES_PER_R2)
+      const room = Math.max(bytes, Math.min(a.data.roomBytes ?? 0, maxBytes))
+      return { files, bytes, maxBytes, outerMm: Math.sqrt(24.17 ** 2 + room / REFERENCE_BYTES_PER_R2) }
     }
     case 'read_preset_file': return [
       { name: 'CMC MAG. AM3 (56-rung Full-Span Cubic)', preset: { ...demo, id: '', stamperCode: '', mediaId: '', driveModel: '', createdAt: '' } },
@@ -263,7 +329,8 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
       return (globalThis as { __tables?: ArrayBuffer }).__tables ?? mockTables()
     case 'holo_build_scene_iso': {
       await wait(300)
-      const sectors = a.discImage ?? a.preset?.totalSectors ?? 2295104
+      const sectors = a.image === 'file' ? 2295104 : a.image?.disc
+      if (!sectors) throw '光驱里没有可以刻录的空白光盘'
       return { outputIsoPath: a.outputIsoPath, totalSectors: sectors, usage: [] }
     }
     case 'design_recents':
@@ -377,15 +444,25 @@ export async function call(cmd: string, a: Record<string, any>): Promise<unknown
     case 'set_temp_dir':
       if (cmd === 'set_temp_dir') mockTemp = typeof a.path === 'string' && a.path ? `${a.path}/Discratcher` : ''
       return { path: mockTemp || '/Users/demo/Library/Caches/discratcher', custom: !!mockTemp, missing: false }
-    case 'burn_iso_to_drive':
+    case 'burn_iso_to_drive': {
+      await mockSettle()
+      agreedDisc(a.discId)
+      const { rewritable } = mockDrives()[0]
       stop = false
       for (let p = 0; p <= 100; p += 4) {
-        if (stop) { stop = false; throw '已取消' }
+        if (stop) {
+          stop = false
+          // A disc written in part takes no other burn, unless it can be erased.
+          if (p) setMockDisc(rewritable ? 'rw' : 'other')
+          throw '已取消'
+        }
         emit('burn://progress', { percent: p, message: '正在写入' })
         await wait(250)
       }
-      globalThis.__mockDisc = 'written'
+      setMockDisc(rewritable ? 'rw' : 'written')
+      burnedRw = rewritable
       return null
+    }
     default: return null
   }
 }

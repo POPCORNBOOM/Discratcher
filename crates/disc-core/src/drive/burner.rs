@@ -12,21 +12,9 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long the tool gets to shut down before it is killed outright.
 const TERMINATE_GRACE: Duration = Duration::from_secs(10);
 
-/// Which part of the burn a progress report belongs to. A rewritable disc that has been
-/// written is erased first, by a tool of its own, and its progress must never pass for the
-/// write's: the page reveals the picture on the disc as the write goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum BurnPhase {
-    Erase,
-    #[default]
-    Write,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BurnProgress {
-    pub phase: BurnPhase,
     pub percent: Option<f64>,
     pub message: String,
 }
@@ -232,12 +220,6 @@ pub fn logged_failure(log: &str) -> Option<String> {
 /// Puts the step an error is about in front of it, unless it already says so.
 fn said(what: &str, e: String) -> String {
     if e == "已取消" || e.starts_with(what) { e } else { format!("{what}：{e}") }
-}
-
-/// The one report an erase makes, with no percentage: diskutil draws its progress as a bar
-/// on a single line, which only arrives once the erase is over, and IMAPI2 is not asked.
-pub fn erase_started() -> BurnProgress {
-    BurnProgress { phase: BurnPhase::Erase, percent: None, message: "正在擦除光盘…".into() }
 }
 
 /// Runs the erase tool. `cancel` only stops waiting for it, and nothing is burned after.
@@ -462,15 +444,11 @@ mod tests {
             assert!(erase_command("disk8").is_err());
             return;
         }
-        // The burn itself never erases: the erase runs first and reports as such.
+        // The burn itself never erases.
         let burn = burn_command("disk8", "a.iso", 4, true, DiscUse::Erasable).unwrap();
         assert!(!burn.iter().any(|a| a.contains("erase")), "{burn:?}");
         assert_eq!(erase_command("disk8").unwrap(), ["diskutil", "eraseOptical", "quick", "disk8"]);
         erase(&["true".to_string()], &AtomicBool::new(false)).unwrap();
-        let started = erase_started();
-        assert_eq!((started.phase, started.percent), (BurnPhase::Erase, None));
-        // And the write's progress says it is the write's.
-        assert_eq!(parse_hdiutil_line("PERCENT:3").unwrap().phase, BurnPhase::Write);
     }
 
     #[test]

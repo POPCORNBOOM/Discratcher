@@ -16,6 +16,12 @@ pub mod rng;
 pub mod spiral;
 pub mod trace;
 
+/// A failure nobody but a developer can do anything about: one sentence for the user, who can
+/// report it, and `what` went wrong for the report.
+pub fn internal(what: impl std::fmt::Display) -> String {
+    format!("程序内部出错，请反馈这个问题（{what}）")
+}
+
 /// The sibling discprobe checkout holds the real burned-image and real-run oracles.
 /// Those tests skip themselves when it is not on this machine; the home directory is
 /// read at run time so the suite still compiles where HOME is unset, as on Windows.

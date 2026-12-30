@@ -238,5 +238,5 @@ onBeforeUnmount(() => close())
 .row { display: flex; align-items: center; gap: var(--oc-space-xs); }
 .preview { width: var(--oc-size-md); height: var(--oc-size-md); flex: none; border-radius: var(--oc-radius-control); box-shadow: inset 0 0 0 1px var(--oc-border-default); }
 .hex { flex: 1; min-width: 0; height: var(--oc-size-md); padding: 0 var(--oc-space-sm); border: 1px solid transparent; border-radius: var(--oc-radius-control); background: var(--oc-bg-input); color: var(--oc-fg-default); font-family: var(--oc-font-mono); }
-.hex:focus { outline: none; border-color: var(--oc-accent); }
+.hex:focus { outline: none; border-color: var(--oc-primary); }
 </style>

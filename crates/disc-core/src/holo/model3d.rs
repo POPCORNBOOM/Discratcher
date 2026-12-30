@@ -1641,7 +1641,7 @@ fn thumbnail_data_url(img: &RgbaImage, thumb_size: u32) -> Result<String, String
     let mut buf = Cursor::new(Vec::new());
     DynamicImage::ImageRgba8(small)
         .write_to(&mut buf, ImageFormat::Png)
-        .map_err(|e| format!("无法编码缩略图：{e}"))?;
+        .map_err(|e| crate::internal(format_args!("无法编码缩略图：{e}")))?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(buf.into_inner());
     Ok(format!("data:image/png;base64,{b64}"))
 }

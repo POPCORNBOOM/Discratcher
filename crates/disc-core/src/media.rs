@@ -100,13 +100,31 @@ impl Media {
         lba / self.block() * self.block()
     }
 
-    /// Room a blank disc of this family offers when the drive will not say how much is
-    /// free. CD: what a blank 80-minute CD-R reported free on the GUD1N. DVD: a
-    /// single-layer DVD+R, the smaller of the two single-layer formats.
+    /// Room on the common 12 cm blank of this family: for an image made for no disc in
+    /// particular. CD: what a blank 80-minute CD-R reported
+    /// free on the GUD1N. DVD: a single-layer DVD+R, the smaller of the two formats.
     pub const fn nominal_room(self) -> u32 {
         match self {
             Self::Dvd => 2_295_104,
             Self::Cd => 359_843,
+        }
+    }
+
+    /// The same for an 8 cm disc. DVD: a DVD-R, which holds less than a DVD+R's 714,544.
+    /// CD: the common 21-minute CD-R.
+    pub const fn nominal_mini_room(self) -> u32 {
+        match self {
+            Self::Dvd => 712_891,
+            Self::Cd => 94_500,
+        }
+    }
+
+    /// The most an 8 cm disc holds: a rewritable disc with more on it is a 12 cm one. DVD: a DVD+R.
+    /// CD: a 24-minute disc.
+    pub const fn largest_mini_room(self) -> u32 {
+        match self {
+            Self::Dvd => 714_544,
+            Self::Cd => 108_000,
         }
     }
 

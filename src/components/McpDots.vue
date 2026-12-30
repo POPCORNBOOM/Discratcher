@@ -92,9 +92,9 @@ const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour12: fals
 .dots { width: 100%; height: var(--oc-size-lg); display: grid; grid-template-columns: repeat(3, 4px); place-content: center; gap: 4px; padding: 0; border: 0; border-radius: var(--oc-radius-control); background: transparent; color: var(--oc-fg-subtle); }
 .slot:hover .dots { background: var(--oc-bg-hover); }
 .dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; transition: background-color var(--oc-duration) var(--oc-ease); }
-.dots:is(.view, .edit, .render, .files, .prepare, .disc) { color: var(--oc-fg-accent); --round: 1.4s; }
+.dots:is(.view, .edit, .render, .files, .prepare, .disc) { color: var(--oc-fg-primary); --round: 1.4s; }
 .dots.disc { --round: 0.8s; }
-.dots.failed { color: var(--oc-fg-danger); }
+.dots.failed { color: var(--oc-fg-error); }
 .dots:is(.view, .edit, .render, .files, .prepare, .disc) i { animation: beat var(--round) var(--oc-ease) infinite both; animation-delay: calc(var(--at) * var(--round) - var(--round)); }
 .dots.disc i:nth-child(5) { animation: none; }
 @keyframes beat {
@@ -109,7 +109,7 @@ ol { min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; d
 li { display: flex; align-items: baseline; gap: var(--oc-space-sm); }
 li .mono { flex: none; font-size: 11px; }
 .what { flex: 1; min-width: 0; }
-.bad { color: var(--oc-fg-danger); }
+.bad { color: var(--oc-fg-error); }
 .why { display: block; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .dots i { animation: none !important; } .reach, .join-enter-active, .join-leave-active { transition: none; } }
 </style>

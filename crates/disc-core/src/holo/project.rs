@@ -373,7 +373,7 @@ pub fn save_thumb(dir: &Path, png: &[u8], seen: Option<&[u8]>) -> Result<(), Str
         return Err("不是设计文件夹".into());
     }
     if !png.starts_with(b"\x89PNG") || seen.is_some_and(|s| !s.starts_with(b"\x89PNG")) {
-        return Err("缩略图无效".into());
+        return Err(crate::internal("缩略图不是 PNG"));
     }
     std::fs::write(dir.join(THUMB_FILE), png).map_err(|e| e.to_string())?;
     match seen {

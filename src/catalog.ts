@@ -1,5 +1,5 @@
 import { t } from './i18n'
-import type { DiscGeometryPreset, OpticalDriveInfo, PresetLook } from './types'
+import type { BurnRecord, DiscGeometryPreset, OpticalDriveInfo, PresetLook } from './types'
 
 /** Calibration data lives in this repository's issues. A workflow publishes the library as files. */
 const REPOSITORY = 'POPCORNBOOM/Discratcher'
@@ -70,10 +70,32 @@ async function get<T>(path: string): Promise<T> {
   throw last
 }
 
-let index: { at: number; entries: CatalogEntry[] } | null = null
+const INDEX_KEY = 'discratcher.library'
+/** The library as last read, in an earlier session too: old enough then to be asked for again. */
+let index = keptIndex()
+
+function keptIndex(): { at: number; entries: CatalogEntry[] } | null {
+  try {
+    const entries = JSON.parse(localStorage.getItem(INDEX_KEY) ?? 'null')
+    return Array.isArray(entries) ? { at: 0, entries } : null
+  } catch {
+    return null
+  }
+}
+
+function keepIndex(entries: CatalogEntry[]) {
+  index = { at: Date.now(), entries }
+  try {
+    localStorage.setItem(INDEX_KEY, JSON.stringify(entries))
+  } catch {
+    // Storage unavailable or full; the copy still holds for this session.
+  }
+  return entries
+}
+
 let pulling: Promise<CatalogEntry[]> | null = null
 
-/** The index this session already holds, without going to the network; empty before the first fetch. */
+/** The index already here, without going to the network; empty before the first fetch ever. */
 export function cachedIndex(): CatalogEntry[] {
   return index?.entries ?? []
 }
@@ -82,7 +104,7 @@ export function cachedIndex(): CatalogEntry[] {
 export function fetchIndex(): Promise<CatalogEntry[]> {
   if (index && Date.now() - index.at < INDEX_TTL_MS) return Promise.resolve(index.entries)
   pulling ??= get<CatalogEntry[]>(INDEX_PATH)
-    .then((entries) => (index = { at: Date.now(), entries }).entries)
+    .then(keepIndex)
     .finally(() => (pulling = null))
   return pulling
 }
@@ -161,6 +183,9 @@ export function contributors(index: readonly CatalogEntry[]): string[] {
  *  marked as such, because a media ID is shared by many different stampers. */
 export const labelOf = (entry: PresetLook) => entry.stamperCode || (entry.mediaId ? t('models.noCodeOf', { mid: entry.mediaId }) : '—')
 
+/** What a calibration here is called in a list: a CD often has neither a code nor a MID, and goes by its date. */
+export const nameOf = (p: DiscGeometryPreset) => (!p.stamperCode && !p.mediaId && p.media === 'cd' ? `CD ${(p.createdAt || '').slice(0, 10) || '—'}` : labelOf(p))
+
 /** An empty query lists everything; any printed field may carry the rest. */
 export function matches(entry: PresetLook & { brand?: string }, query: string) {
   const q = normalizeCode(query)
@@ -185,6 +210,18 @@ export function calibrationsFor(mid: string, presets: readonly DiscGeometryPrese
     .filter((p) => normalizeCode(p.mediaId) === key)
     .map((preset) => ({ preset, rating: libraryRowOf(preset, index)?.rating ?? null }))
     .sort((a, b) => byScore(a, b) || Number(!!b.preset.burnedAt) - Number(!!a.preset.burnedAt) || b.preset.createdAt.localeCompare(a.preset.createdAt))
+}
+
+/**
+ * Which of the calibrations for a disc's MID (`calibrationsFor`, best first) to select without asking, or
+ * null when only the code printed on the disc can tell. The geometry belongs to the stamper, and many
+ * stampers share a MID: so the best of one code, else the one last burned with. Without a code, a
+ * calibration counts as a stamper of its own.
+ */
+export function certainOf(fits: readonly { preset: DiscGeometryPreset }[]): DiscGeometryPreset | null {
+  if (new Set(fits.map(({ preset: p }) => normalizeCode(p.stamperCode) || p.id)).size === 1) return fits[0].preset
+  const burned = fits.map((c) => c.preset).filter((p) => p.burnedAt)
+  return burned.sort((a, b) => Date.parse(b.burnedAt!) - Date.parse(a.burnedAt!))[0] ?? null
 }
 
 /** The GitHub page of a calibration from the library. */
@@ -213,8 +250,9 @@ export function bugReportUrl(version: string, drive?: BugReportDrive | null, ext
 }
 
 /** A pre-filled rating form for a downloaded calibration; GitHub supplies who is rating. */
-export function ratingUrl(target: string, score: number) {
-  const data = JSON.stringify({ target, score })
+export function ratingUrl(target: string, score: number, burn?: BurnRecord) {
+  // With the setup, a low score can be told apart from a drive or a version that burns badly.
+  const data = JSON.stringify({ target, score, burn })
   const query = new URLSearchParams({ template: RATING_TEMPLATE, title: `[评分] #${target} ${score}/5`, data })
   return `${REPOSITORY_URL}/issues/new?${query}`
 }

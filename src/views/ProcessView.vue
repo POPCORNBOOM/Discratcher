@@ -11,12 +11,22 @@
       <HoloViewingGuide v-if="guide" :key="guideAt" v-bind="guide" />
 
       <template v-if="p.status === 'confirm'">
-        <DrivePicker />
-        <div v-if="warning" class="notice warn">
-          <UiIcon :path="mdiAlertOutline" />
-          <div>{{ warning }}</div>
+        <div class="notices">
+          <DrivePicker :bare="!canBurn(s.drive)" />
+          <!-- The drive reads only the MID, which many stampers share: the code is left for the user to compare. -->
+          <div v-if="r.usesCalibration && s.preset" class="notice info">
+            <UiIcon :path="mdiInformationOutline" />
+            <div>{{ t(s.preset.stamperCode ? 'burn.using' : 'burn.usingNoCode', { name: nameOf(s.preset) }) }}</div>
+          </div>
+          <div class="notice info">
+            <UiIcon :path="mdiInformationOutline" />
+            <div>{{ t(s.drive?.rewritable ? 'burn.estimateRw' : 'burn.estimate', { n: minutes }) }}</div>
+          </div>
+          <div v-if="warning" class="notice warn">
+            <UiIcon :path="mdiAlertOutline" />
+            <div>{{ warning }}</div>
+          </div>
         </div>
-        <p class="small muted">{{ t(s.drive?.rewritable ? 'burn.estimateRw' : 'burn.estimate', { n: minutes }) }}</p>
         <UiAdvanced>
           <div class="field">
             <div class="field-head">
@@ -34,7 +44,7 @@
           <UiSwitch v-model="b.verify">{{ t('burn.verify') }}</UiSwitch>
         </UiAdvanced>
         <div class="actions">
-          <UiButton variant="solid" size="lg" :icon="mdiFire" :disabled="!usable" @click="p.start()">{{ t('burn.start') }}</UiButton>
+          <UiButton variant="solid" size="lg" :icon="mdiFire" :disabled="!usable || (r.usesCalibration && !s.preset)" @click="p.start()">{{ t('burn.start') }}</UiButton>
           <UiButton variant="ghost" size="lg" @click="p.close()">{{ t('common.back') }}</UiButton>
         </div>
       </template>
@@ -52,16 +62,22 @@
         </div>
         <div class="bar"><i :style="{ width: `${p.percent ?? 0}%` }" /></div>
 
-        <div v-if="p.status === 'failed'" class="notice danger">
+        <div v-if="p.status === 'failed'" class="notice error">
           <UiIcon :path="mdiAlertOctagonOutline" />
           <div class="selectable">{{ p.failure }}</div>
         </div>
         <div v-if="p.status === 'failed' && imapiError" class="actions-inline">
           <UiButton variant="ghost" external :data-tooltip="IMAPI_CODES_URL" @click="openImapiCodes">{{ t('burn.errorCodes') }}</UiButton>
         </div>
-        <div v-if="p.redo" class="notice warn">
-          <UiIcon :path="mdiRestart" />
-          <div class="selectable">{{ say(p.redo.note) }}</div>
+        <div v-if="p.redo" class="notices">
+          <div v-if="say(p.redo.note)" class="notice info">
+            <UiIcon :path="mdiInformationOutline" />
+            <div class="selectable">{{ say(p.redo.note) }}</div>
+          </div>
+          <div v-if="sizeUnknown(s.drive)" class="notice warn">
+            <UiIcon :path="mdiAlertOutline" />
+            <div>{{ t('burn.warnNoSize') }}</div>
+          </div>
         </div>
         <div v-if="confirmStop" class="notice warn">
           <UiIcon :path="mdiAlertOutline" />
@@ -83,7 +99,7 @@
 
         <div class="actions">
           <template v-if="p.redo">
-            <UiButton variant="solid" size="lg" :icon="mdiRestart" @click="p.redo.run()">{{ say(p.redo.label) }}</UiButton>
+            <UiButton variant="solid" size="lg" :icon="mdiRestart" :disabled="sizeUnknown(s.drive)" @click="p.redo.run()">{{ say(p.redo.label) }}</UiButton>
             <UiButton v-if="p.status === 'failed' && p.canReport" variant="ghost" size="lg" :icon="mdiMessageAlertOutline" external :disabled="reporting" :data-tooltip="t('diag.reportTip')" @click="reportIssue">{{ t('diag.report') }}</UiButton>
             <UiButton variant="ghost" size="lg" @click="p.close()">{{ t('common.back') }}</UiButton>
           </template>
@@ -107,13 +123,14 @@
       <div v-if="switchOptions.length" class="field">
         <span class="small muted">{{ t('burn.midSwitch') }}</span>
         <UiSelect v-model="switchTo" :label="t('burn.midSwitch')" :options="switchOptions" />
+        <span class="small muted">{{ t('burn.checkCode') }}</span>
       </div>
       <p v-else>{{ t('burn.midNone') }}<a class="library" role="button" tabindex="0" @click="toLibrary" @keydown.enter="toLibrary">{{ t('burn.midLibrary') }}</a></p>
     </template>
     <template #actions>
       <UiButton variant="ghost" size="lg" @click="p.answerAsk(false)">{{ t('common.cancel') }}</UiButton>
       <UiButton v-if="p.pendingAsk.accept" variant="danger" size="lg" @click="p.answerAsk(true)">{{ p.pendingAsk.accept }}</UiButton>
-      <UiButton v-if="p.pendingAsk.switches && switchOptions.length" variant="solid" size="lg" @click="burnSwitched">{{ t('burn.midUse') }}</UiButton>
+      <UiButton v-if="p.pendingAsk.switches && switchOptions.length" variant="solid" size="lg" :disabled="!switchTo" @click="burnSwitched">{{ t('burn.midUse') }}</UiButton>
     </template>
   </UiDialog>
   <ContributeDialog v-if="sharing && shareable" :preset="shareable" @close="sharing = false" />
@@ -121,7 +138,7 @@
 </template>
 
 <script setup lang="ts">
-import { mdiAlertOctagonOutline, mdiAlertOutline, mdiCheck, mdiCircleOutline, mdiClose, mdiFire, mdiMessageAlertOutline, mdiOpenInNew, mdiProgressClock, mdiRestart, mdiStar, mdiStarOutline } from '@mdi/js'
+import { mdiAlertOctagonOutline, mdiAlertOutline, mdiCheck, mdiCircleOutline, mdiClose, mdiFire, mdiInformationOutline, mdiMessageAlertOutline, mdiOpenInNew, mdiProgressClock, mdiRestart, mdiStar, mdiStarOutline } from '@mdi/js'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import ContributeDialog from '../components/ContributeDialog.vue'
 import DrivePicker from '../components/DrivePicker.vue'
@@ -133,8 +150,9 @@ import UiSelect from '../components/UiSelect.vue'
 import UiSwitch from '../components/UiSwitch.vue'
 import VersionMark from '../components/VersionMark.vue'
 import { openInBrowser } from '../api'
-import { labelOf, ratingUrl, sizeCm } from '../catalog'
-import { burnSpeeds, canBurn, settledSpeed } from '../disc'
+import { fitsHere, optionOf, pickReason } from '../calibrationOptions'
+import { certainOf, nameOf, ratingUrl } from '../catalog'
+import { burnSpeeds, canBurn, settledSpeed, sizeUnknown } from '../disc'
 import { openDiagnosticsReport } from '../diag'
 import { notifyError } from '../notices'
 import { say, t } from '../i18n'
@@ -163,7 +181,7 @@ const sharing = ref(false)
 
 async function rate(score: number) {
   try {
-    await openInBrowser(ratingUrl(rating.value!, score))
+    await openInBrowser(ratingUrl(rating.value!, score, p.burnRecord))
   } catch (e) {
     notifyError(String(e))
   }
@@ -194,17 +212,14 @@ async function reportIssue() {
 }
 // ---- The disc is not the one the calibration was made on ----
 /** The calibrations here that are for this disc, best rated first, of the size the design is made for. */
-const switchOptions = computed(() =>
-  s.fitting
-    .filter((c) => s.preset && sizeCm(c.preset) === sizeCm(s.preset))
-    .map(({ preset, rating }) => ({ value: preset.id, label: rating ? `${labelOf(preset)} · ${t('burn.midRated', { score: rating.average.toFixed(1), n: rating.count })}` : labelOf(preset) })),
-)
+const switchOptions = computed(() => fitsHere(s).map((c) => optionOf(c.preset, c.rating)))
+/** Empty where only the code on the disc can tell which. */
 const switchTo = ref('')
 watch(() => p.pendingAsk, (asked) => {
-  if (asked?.switches) switchTo.value = switchOptions.value[0]?.value ?? ''
+  if (asked?.switches) switchTo.value = certainOf(fitsHere(s))?.id ?? ''
 }, { immediate: true })
 function burnSwitched() {
-  s.presetId = switchTo.value
+  s.choosePreset(switchTo.value)
   p.answerAsk(true)
 }
 /** The library opens searching for the disc in the drive. */
@@ -215,18 +230,21 @@ function toLibrary() {
 }
 const minutes = computed(() => Math.ceil(p.totalSeconds / 60))
 
-const usable = computed(() => canBurn(s.drive) && speedOptions.value.length > 0)
+const usable = computed(() => canBurn(s.drive) && !sizeUnknown(s.drive) && speedOptions.value.length > 0)
+/** The first thing that stops the burn, or else what it will wipe. */
 const warning = computed(() => {
   const d = s.drive
-  if (!d) return t('burn.warnNoDrive')
+  if (!d) return t(s.driveStuck ? 'drive.stuck' : s.driveBusy ? 'drive.busy' : 'burn.warnNoDrive')
   if (d.probing) return t('drive.probing')
   switch (d.disc) {
     case 'none': return t('burn.warnNoDisc')
     case 'unsupported': return t('drive.unsupported', { type: d.mediaType })
     case 'written': return t('burn.warnNotBlank')
-    case 'erasable': return t('burn.warnErase')
   }
-  return speedOptions.value.length ? '' : t('burn.warnNoSpeed')
+  if (sizeUnknown(d)) return t('burn.warnNoSize')
+  if (!speedOptions.value.length) return t('burn.warnNoSpeed')
+  if (r.value?.usesCalibration && !s.preset) return pickReason(s)
+  return d.disc === 'erasable' ? t('burn.warnErase') : ''
 })
 
 const speedOptions = computed(() => {
@@ -270,7 +288,7 @@ function stepIcon(i: number) {
 </script>
 
 <style scoped>
-.library { color: var(--oc-fg-accent); cursor: pointer; }
+.library { color: var(--oc-fg-primary); cursor: pointer; }
 .library:hover { text-decoration: underline; }
 .guides { display: flex; flex-wrap: wrap; align-items: center; gap: var(--oc-space-2xs); }
 .process { position: relative; flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; padding-left: var(--oc-page-gutter); }
@@ -281,15 +299,15 @@ function stepIcon(i: number) {
 .steps .past { color: var(--oc-fg-muted); }
 .steps .past svg { color: var(--oc-fg-success); }
 .steps .current { color: var(--oc-fg-default); }
-.steps .current svg { color: var(--oc-fg-accent); }
+.steps .current svg { color: var(--oc-fg-primary); }
 .steps .failed { color: var(--oc-fg-default); }
-.steps .failed svg { color: var(--oc-fg-danger); }
+.steps .failed svg { color: var(--oc-fg-error); }
 .figure { font-size: 64px; line-height: 1; font-weight: 500; letter-spacing: -0.03em; color: var(--oc-fg-strong); }
 .actions { display: flex; flex-wrap: wrap; gap: var(--oc-space-sm); margin-top: var(--oc-space-sm); }
 .rate { display: flex; flex-direction: column; gap: var(--oc-space-xs); padding: var(--oc-space-sm) var(--oc-space-md); border-radius: var(--oc-radius-control); background: var(--oc-bg-glass); box-shadow: var(--oc-glass-edge); backdrop-filter: blur(18px); }
 .actions-inline { display: flex; }
 .stars { display: flex; align-items: center; gap: 2px; }
 .star { width: var(--oc-size-md); height: var(--oc-size-md); display: grid; place-items: center; border: 0; border-radius: var(--oc-radius-control); background: transparent; color: var(--oc-fg-muted); }
-.star.on { color: var(--oc-fg-accent); }
+.star.on { color: var(--oc-fg-primary); }
 .field-head { display: flex; justify-content: space-between; align-items: baseline; }
 </style>

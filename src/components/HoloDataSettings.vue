@@ -14,20 +14,19 @@
     <div v-if="summary" class="facts">
       <div class="fact">
         <span>{{ t('holo.dataUsed') }}</span>
-        <span class="mono muted">{{ byHand ? `${bytesText(summary.bytes)} / ${bytesText(summary.capacityBytes)}` : bytesText(summary.bytes) }}</span>
+        <span class="mono muted">{{ bytesText(summary.bytes) }}</span>
       </div>
-      <div v-if="byHand" class="bar"><i :style="{ width: `${Math.min(100, (100 * summary.bytes) / Math.max(1, summary.capacityBytes))}%` }" /></div>
-      <div v-else class="fact">
+      <div class="fact">
         <span>{{ t('holo.dataOuter') }}</span>
         <span class="mono muted">{{ mm(summary.outerMm) }}</span>
       </div>
     </div>
-    <div v-if="ring.dataError.value" class="notice danger">
+    <div v-if="ring.dataError.value" class="notice error">
       <UiIcon :path="mdiAlertOutline" />
       <div class="grow">{{ ring.dataError.value }}</div>
     </div>
-    <UiSwitch :model-value="!byHand" @update:model-value="ring.setDataAuto">{{ t('holo.dataAuto') }}</UiSwitch>
-    <UiSlider v-if="byHand" :model-value="scene.data!.outerMm!" :label="t('holo.dataOuter')" :min="ring.dataMinMm.value" :max="ring.dataMaxMm.value" :step="0.1" :format="mm" @pointerdown="$emit('edit')" @update:model-value="ring.setDataOuter" />
+    <UiSwitch :model-value="scene.data?.roomBytes == null" @update:model-value="ring.setDataAuto">{{ t('holo.dataAuto') }}</UiSwitch>
+    <UiSlider v-if="summary && scene.data?.roomBytes != null" :model-value="Math.min(Math.max(scene.data.roomBytes, summary.bytes), summary.maxBytes)" :label="t('holo.dataRoom')" :min="summary.bytes" :max="summary.maxBytes" :step="2 ** 20" :format="bytesText" @pointerdown="$emit('edit')" @update:model-value="ring.setDataRoom" />
     <label class="field">
       <span>{{ t('holo.volumeLabel') }}</span>
       <input class="text-input" :value="scene.volumeLabel ?? ''" :maxlength="MAX_VOLUME_LABEL" placeholder="DISCRATCHER_HOLO" autocomplete="off" spellcheck="false" @change="ring.setVolumeLabel($event.target as HTMLInputElement)" @keydown.enter.prevent="($event.target as HTMLInputElement).blur()" />
@@ -54,7 +53,6 @@ defineEmits<{ edit: [] }>()
 
 const sources = computed(() => props.ring.dataSources.value)
 const summary = computed(() => props.ring.dataSummary.value)
-const byHand = computed(() => props.scene.data?.outerMm != null)
 
 const mm = (x: number) => `${x.toFixed(1)} mm`
 function bytesText(n: number): string {

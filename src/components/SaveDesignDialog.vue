@@ -15,7 +15,7 @@
     <div v-if="target" class="small muted ellipsis" :data-tooltip="target" data-tooltip-overflow>
       {{ t('holo.willCreate', { path: target }) }}
     </div>
-    <div v-if="error" class="notice danger">
+    <div v-if="error" class="notice error">
       <UiIcon :path="mdiAlertOctagonOutline" />
       <div class="grow">{{ error }}</div>
     </div>
@@ -115,7 +115,7 @@ async function confirmOverwrite() {
 </script>
 
 <style scoped>
-.field-error { color: var(--oc-fg-danger); }
+.field-error { color: var(--oc-fg-error); }
 .location-row { display: flex; align-items: center; gap: var(--oc-space-sm); min-width: 0; }
 .location-row > :not(.grow) { flex: none; }
 </style>

@@ -209,7 +209,7 @@
 import { mdiAccountOutline, mdiAlertOutline, mdiAngleAcute, mdiCheckCircleOutline, mdiChevronRight, mdiDotsHorizontal, mdiCloudOutline, mdiDiameterVariant, mdiDiscPlayer, mdiDownload, mdiExportVariant, mdiFileImportOutline, mdiHarddisk, mdiIdentifier, mdiInformationOutline, mdiOpenInNew, mdiPencilOutline, mdiRefresh, mdiRulerSquareCompass, mdiShareVariantOutline, mdiStar, mdiTagOutline, mdiTrashCanOutline } from '@mdi/js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type CSSProperties } from 'vue'
 import { call, loadIndex, openInBrowser, pickDataPath } from '../api'
-import { byRating, byScore, issueOf, issueUrl, isValidDiscCode, labelOf, libraryRowOf, matches, mediaOf, normalizeCode, sanitizeDiscCode, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
+import { byRating, byScore, cachedIndex, issueOf, issueUrl, isValidDiscCode, labelOf, libraryRowOf, matches, mediaOf, normalizeCode, sanitizeDiscCode, sizeCm, sizeLabel, type CatalogEntry, type Rating } from '../catalog'
 import ContributeDialog from '../components/ContributeDialog.vue'
 import DiscLabelFields from '../components/DiscLabelFields.vue'
 import ImportPresetDialog from '../components/ImportPresetDialog.vue'
@@ -304,7 +304,7 @@ watch(tutorialSession, (now) => {
 const query = ref('')
 /** What the list is built from: the field settles first. */
 const settled = ref('')
-const index = shallowRef<CatalogEntry[]>([])
+const index = shallowRef<CatalogEntry[]>(cachedIndex())
 const syncing = ref(false)
 const offline = ref(false)
 const saving = ref('')
@@ -672,7 +672,7 @@ async function use(r: Row) {
       return
     }
     // Chosen here and kept: the page stays, the row shows it is the one in use.
-    s.presetId = r.preset.id
+    s.choosePreset(r.preset.id)
   } catch (e) {
     notifyError(String(e))
   } finally {
@@ -739,7 +739,7 @@ async function remove() {
   if (!id) return
   try {
     await call('delete_preset', { id })
-    if (s.presetId === id) s.presetId = ''
+    if (s.presetId === id) s.choosePreset('')
     await s.refreshPresets()
     notifySuccess(t('presets.deleted'))
   } catch (e) {
@@ -765,13 +765,13 @@ input::placeholder { color: var(--oc-fg-muted); }
    children scrolling when there are too many to fit. Below UiDialog (1000) and the overlay menus
    (--oc-z-overlay, 2000), above the page, so those layers always draw over it. */
 .group-popover { position: fixed; z-index: 999; width: min(400px, calc(100vw - 16px)); min-width: min(380px, calc(100vw - 16px)); max-height: calc(100vh - 16px); display: flex; flex-direction: column; gap: var(--oc-space-sm); padding: var(--oc-space-sm); background: var(--oc-bg-glass); border: 0; border-radius: var(--oc-radius-surface); box-shadow: var(--oc-glass-edge), var(--oc-shadow-lg); outline: none; backdrop-filter: blur(var(--oc-glass-blur)); }
-.stage-row.summary.open { --row-hover: var(--oc-bg-accent-subtle); }
+.stage-row.summary.open { --row-hover: var(--oc-bg-primary-subtle); }
 .group-popover:focus-visible { box-shadow: var(--oc-shadow-lg); }
 .group-popover-head { display: flex; align-items: baseline; gap: var(--oc-space-sm); padding: 0 var(--oc-space-2xs); }
 .group-popover-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; display: flex; flex-direction: column; gap: var(--oc-card-gap); }
 /* Rows inside the card sit on it directly, not as glass on glass. */
 .pop-row { background-color: transparent; backdrop-filter: none; box-shadow: none; }
-.pop-row.current { box-shadow: inset 0 0 0 1px var(--oc-accent); }
+.pop-row.current { box-shadow: inset 0 0 0 1px var(--oc-primary); }
 .stage-row > .lead.disc-cycle { background: none; }
 .cycle-disc { position: absolute; inset: 0; opacity: 0; transition: opacity 700ms var(--oc-ease); }
 .cycle-disc.on { opacity: 1; }
@@ -783,7 +783,7 @@ input::placeholder { color: var(--oc-fg-muted); }
 .state { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--oc-bg-surface); color: var(--oc-fg-muted); }
 .state svg { width: 12px; height: 12px; }
 .state.contributed, .said.contributed { color: var(--oc-fg-success); }
-.state.tested, .said.tested { color: var(--oc-fg-accent); }
+.state.tested, .said.tested { color: var(--oc-fg-primary); }
 .state.unverified, .said.unverified { color: var(--oc-fg-warning); }
 /* The library's facts as badges, each with its icon; a long one ends in an ellipsis and shows in full on hover. */
 .stage-row .meta.badges { gap: var(--oc-space-2xs); }
@@ -791,12 +791,12 @@ input::placeholder { color: var(--oc-fg-muted); }
 .stage-row .meta.badges > span + span::before { content: none; }
 .stage-row .meta.badges svg { flex: none; }
 .stage-row .meta.badges .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meta.badges > .corrected { color: var(--oc-fg-accent); background: var(--oc-bg-accent-subtle); }
+.meta.badges > .corrected { color: var(--oc-fg-primary); background: var(--oc-bg-primary-subtle); }
 .meta.badges > .said.contributed { background: var(--oc-bg-success-subtle); }
-.meta.badges > .said.tested { background: var(--oc-bg-accent-subtle); }
+.meta.badges > .said.tested { background: var(--oc-bg-primary-subtle); }
 .meta.badges > .said.unverified { background: var(--oc-bg-warning-subtle); }
 .fallback { display: flex; align-items: center; gap: var(--oc-space-sm); padding-top: var(--oc-space-md); border-top: 1px solid var(--oc-border-muted); }
-.rating { display: inline-flex; align-items: center; gap: 2px; color: var(--oc-fg-accent); }
+.rating { display: inline-flex; align-items: center; gap: 2px; color: var(--oc-fg-primary); }
 .rating svg { width: 14px; height: 14px; }
 .retry { flex: none; align-self: center; }
 </style>

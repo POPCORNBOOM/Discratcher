@@ -2,6 +2,7 @@
 //! unchanged on real hardware and on the tests' simulator.
 
 pub mod burner;
+pub mod session;
 #[cfg(test)]
 pub mod sim;
 
@@ -18,14 +19,14 @@ use crate::media::Media;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::AtomicBool;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpticalDriveInfo {
     /// What the drive is opened by. On macOS it names the disc, so it changes with the disc and
     /// is empty without one.
     pub id: String,
     /// The drive itself, the same whatever disc is in it: what a user's choice of drive is kept
-    /// by. Filled in by `list_drives` where a backend has nothing better than the `id`.
+    /// by. Filled in by `decorate` where a backend has nothing better than the `id`.
     #[serde(default)]
     pub key: String,
     pub vendor: String,
@@ -34,8 +35,8 @@ pub struct OpticalDriveInfo {
     pub media_present: bool,
     pub media_type: String,
     pub media_id: String,
-    /// On a disc that can be burned, the sectors the drive says are free to write; on a
-    /// written one, the sectors written. 0 when the drive would not say.
+    /// On a disc that can be burned, the sectors a burn can write, a rewritable one counted
+    /// whole; on a written one, the sectors written. 0 when the drive would not say.
     pub total_sectors: u32,
     pub is_blank: bool,
     #[serde(default)]
@@ -43,10 +44,10 @@ pub struct OpticalDriveInfo {
     #[serde(default)]
     pub max_write_speed: u8,
     /// The loaded disc is one Discratcher can calibrate and carve. Filled in by
-    /// `list_drives`, so no backend can forget it.
+    /// `decorate`, so no backend can forget it.
     #[serde(default)]
     pub supported: bool,
-    /// What the disc is good for. Filled in by `list_drives`, so no backend can forget it,
+    /// What the disc is good for. Filled in by `decorate`, so no backend can forget it,
     /// and the one thing every page and the burn itself decide by.
     #[serde(default)]
     pub disc: DiscUse,
@@ -54,17 +55,22 @@ pub struct OpticalDriveInfo {
     /// retry, not the disc. Only decides what the pages say, never what is burned.
     #[serde(default)]
     pub rewritable: bool,
-    /// Identifies the disc approved for in-place overwrite, where erasing and writing
-    /// are a single operation. A different disc must get its own confirmation.
+    /// The disc itself, told from any other put in before or after it, one of the same model too:
+    /// only the disc the user agreed to is written or erased. It stays through what the app
+    /// itself does to the disc (`session::name`). Some systems never tell one disc from another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub overwrite_id: Option<String>,
+    pub disc_id: Option<String>,
+    /// It has to be erased, by a command of its own, before anything is written to it.
+    #[serde(default)]
+    pub erase_first: bool,
     /// True while the OS is still probing an inserted disc (e.g. macOS IODVDMedia /
     /// IOCDMedia is busy or has no BSD Name yet). Burning is never offered while set.
     #[serde(default)]
     pub probing: bool,
     /// Sectors an image burned to this disc should have: what the burner can still put on
     /// it, the one size every image and every check goes by. 0 when nothing can be burned
-    /// on it. Filled in by `list_drives`, so no backend can forget it.
+    /// on it, or nobody knows how much it holds. Filled in by `decorate`, so no backend
+    /// can forget it.
     #[serde(default)]
     pub image_sectors: u32,
 }
@@ -82,7 +88,7 @@ pub enum DiscUse {
     Unsupported,
     /// Can be burned as it is.
     Blank,
-    /// A written rewritable disc: the burn either quick-erases it or overwrites it in place.
+    /// A written rewritable disc: quick-erased before a burn, or overwritten in place by it.
     Erasable,
     /// Written once and for good: it can be read and measured, never burned again.
     Written,
@@ -142,58 +148,6 @@ pub fn cd_user_offset() -> usize {
     }
 }
 
-/// Refuses a burn on anything but a disc the app supports, whatever the page allowed, and
-/// an image that does not fit the disc. Every image Discratcher makes covers the whole
-/// disc, so one much smaller than the disc was made for another disc (issue #8).
-pub fn check_burnable(id: &str, iso: &str, overwrite_id: Option<&str>) -> Result<DiscUse, String> {
-    // The disc as it is now, not as the poll last saw it: a burn that failed partway left it
-    // written, and only a fresh answer says whether it has to be erased first.
-    let d = list_drives_fresh().into_iter().find(|d| d.id == id).ok_or_else(|| format!("找不到光驱 {id}"))?;
-    check_disc(&d, overwrite_id)?;
-    let image = std::fs::metadata(iso).map_err(|e| format!("读不到镜像：{e}"))?.len().div_ceil(2048);
-    let room = match Media::of_type(&d.media_type) {
-        Some(m) if d.total_sectors > 0 => d.total_sectors.saturating_sub(burner_overhead(m)),
-        _ => 0,
-    };
-    image_fits(image, room as u64)?;
-    Ok(d.disc)
-}
-
-/// Refuses an erase of anything but a written rewritable disc, on a platform with an erase of its own.
-pub fn check_erasable(id: &str, overwrite_id: Option<&str>) -> Result<(), String> {
-    let d = list_drives_fresh().into_iter().find(|d| d.id == id).ok_or_else(|| format!("找不到光驱 {id}"))?;
-    check_disc(&d, overwrite_id)?;
-    if d.disc != DiscUse::Erasable {
-        return Err("这张光盘是空白的，不需要擦除".into());
-    }
-    if !erases_before_burn() {
-        return Err("这个平台不能单独擦除光盘，刻录时会直接覆盖".into());
-    }
-    Ok(())
-}
-
-fn check_disc(d: &OpticalDriveInfo, overwrite_id: Option<&str>) -> Result<(), String> {
-    if d.probing {
-        return Err("系统正在读取这张光盘，请稍候".into());
-    }
-    match d.disc {
-        DiscUse::None => return Err("光驱里没有光盘".into()),
-        DiscUse::Unsupported => return Err(format!("目前只支持 DVD 和 CD 光盘，这张是 {}", d.media_type)),
-        DiscUse::Written => return Err("这张盘已经刻过，不能再写。请换一张空白光盘".into()),
-        DiscUse::Blank | DiscUse::Erasable => {}
-    }
-    if cfg!(target_os = "linux") && Media::of_type(&d.media_type) == Some(Media::Cd) {
-        return Err("Linux 暂不支持刻录 CD 光盘，目前仅支持 DVD".into());
-    }
-    if cfg!(target_os = "linux") && d.disc == DiscUse::Erasable && d.overwrite_id.is_none() {
-        return Err("无法取得光盘的换盘序号，不能安全地覆盖这张光盘".into());
-    }
-    if d.overwrite_id.as_deref() != overwrite_id {
-        return Err("光驱里的光盘已更换，请重新确认要刻录的光盘".into());
-    }
-    Ok(())
-}
-
 /// Sectors this platform's burner writes after the image on a disc of `media`, which the
 /// room the drive reports has to hold as well. IMAPI ends a CD data track with a postgap
 /// of two seconds (150 sectors) of its own unless told the image already has one.
@@ -208,23 +162,61 @@ fn burner_overhead_on(windows: bool, media: Media) -> u32 {
     }
 }
 
-/// The image a disc of `media` takes when the drive reports `free` sectors to write. When
-/// the drive would not say, or said something no disc of the family holds, the smallest
-/// blank of the family stands in for the disc, and the check before the burn has the last word.
+/// The image a disc of `media` takes when it has room for `free` sectors. 0 when that is
+/// unknown, or is no disc of the family: nothing stands in for the size of a disc, because an
+/// image of the wrong length is only found out once the disc is being written.
 pub fn image_sectors_for(media: Media, free: u32) -> u32 {
     image_sectors_with(burner_overhead(media), media, free)
 }
 
+/// The image made for no disc in particular, such as one saved to a file: what the smallest
+/// common blank of the family takes, so it fits whichever is burned. It never follows the
+/// calibration, whose own disc may have been longer than the one the image ends up on.
+pub fn standard_image_sectors(media: Media, mini: bool) -> u32 {
+    let room = if mini { media.nominal_mini_room() } else { media.nominal_room() };
+    media.image_for_room(room - burner_overhead(media)).unwrap_or(0)
+}
+
+/// Which disc an image is made for. There is no default: a burn without the disc's size is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFor {
+    /// The disc in the drive, by its `OpticalDriveInfo::image_sectors`.
+    Disc(u32),
+    /// A file, burned later on a disc nobody knows yet.
+    File,
+}
+
+impl ImageFor {
+    pub fn sectors(self, media: Media, mini: bool) -> Result<u32, String> {
+        match self {
+            Self::Disc(0) => Err("光驱里没有可以刻录的空白光盘".into()),
+            Self::Disc(n) => Ok(n),
+            Self::File => Ok(standard_image_sectors(media, mini)),
+        }
+    }
+}
+
 fn image_sectors_with(overhead: u32, media: Media, free: u32) -> u32 {
-    media
-        .image_for_room(free.saturating_sub(overhead))
-        .or_else(|| media.image_for_room(media.nominal_room() - overhead))
-        .unwrap_or(0)
+    media.image_for_room(free.saturating_sub(overhead)).unwrap_or(0)
+}
+
+/// Room on a rewritable DVD, which every burn takes whole. `whole` is the size of the entire disc
+/// where the drive gave one, `part` the most it has said about any part of it, such as what is
+/// written. A part larger than any 8 cm disc still tells a 12 cm one; a smaller part tells
+/// nothing, and the size is then unknown (0).
+fn rewritable_room(whole: u32, part: u32) -> u32 {
+    let known = whole.max(part);
+    if known > Media::Dvd.largest_mini_room() {
+        known.max(Media::Dvd.nominal_room())
+    } else {
+        whole
+    }
 }
 
 pub fn image_fits(image: u64, disc: u64) -> Result<(), String> {
     if disc == 0 {
-        return Ok(());
+        return Err("光驱没有报出这张光盘的容量，不能确认镜像放得下".into());
     }
     if image > disc {
         return Err(format!("镜像有 {image} 个扇区，光盘只有 {disc} 个，放不下"));
@@ -298,16 +290,7 @@ pub fn busy() -> bool {
     false
 }
 
-pub fn list_drives() -> Vec<OpticalDriveInfo> {
-    decorate(native_list(false))
-}
-
-/// Asks the drive about the disc even if it is the one already known. For a user's own
-/// refresh, or the end of a job: what changed is the disc itself.
-pub fn list_drives_fresh() -> Vec<OpticalDriveInfo> {
-    decorate(native_list(true))
-}
-
+/// Fills in what every backend leaves to this one place.
 fn decorate(mut v: Vec<OpticalDriveInfo>) -> Vec<OpticalDriveInfo> {
     for d in &mut v {
         if d.key.is_empty() {
@@ -320,35 +303,30 @@ fn decorate(mut v: Vec<OpticalDriveInfo>) -> Vec<OpticalDriveInfo> {
             DiscUse::of(d.media_present, &d.media_type, d.is_blank)
         };
         d.rewritable = !d.probing && d.media_present && can_rewrite(&d.media_type);
-        // Erasing or overwriting reclaims the whole disc, even when the drive
-        // reports only the sectors written in the previous session.
-        if d.rewritable {
-            if let Some(m) = Media::of_type(&d.media_type) {
-                d.total_sectors = d.total_sectors.max(m.nominal_room());
-            }
-        }
+        d.erase_first = d.disc == DiscUse::Erasable && erases_before_burn();
         d.image_sectors = match Media::of_type(&d.media_type) {
             Some(m) if d.disc.burnable() => image_sectors_for(m, d.total_sectors),
             _ => 0,
         };
+        if d.disc.burnable() && d.image_sectors == 0 {
+            // What the drive said is no size of such a disc, so it is not left to be used either.
+            d.total_sectors = 0;
+        }
     }
     v
 }
 
-/// Quick-erases a written rewritable disc: `burn_iso_to_drive` before it burns one again, and
-/// `erase_disc`, both only when the user, or an assistant they let near discs, asked for it. The erase cannot
-/// be stopped once started; `cancel` only stops waiting for it.
-pub fn erase(id: &str, cancel: &AtomicBool, on_progress: &mut dyn FnMut(burner::BurnProgress)) -> Result<(), String> {
-    on_progress(burner::erase_started());
+/// Quick-erases the disc in the drive. It cannot be stopped once started; `cancel` only stops
+/// waiting for it. Reached through `Session::erase` alone, which says which disc may be.
+fn erase(id: &str, cancel: &AtomicBool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
-    {
-        let _ = cancel;
-        windows::erase(id)
-    }
+    return windows::erase(id, cancel);
     #[cfg(not(target_os = "windows"))]
     burner::erase(&burner::erase_command(id)?, cancel)
 }
 
+/// Lists the drives and the discs in them. `force` asks each about its disc even if it is the one
+/// already known. Only `session` asks this, so nothing else is talking to a drive meanwhile.
 fn native_list(force: bool) -> Vec<OpticalDriveInfo> {
     #[cfg(target_os = "macos")]
     return macos::list(force);
@@ -360,8 +338,26 @@ fn native_list(force: bool) -> Vec<OpticalDriveInfo> {
     Vec::new()
 }
 
+/// Waits out what a drive answers when it is first opened: that its disc is new to this program,
+/// or that it is still getting ready. Asked for once here, so no read has to wait or be repeated.
+/// `ask` sends TEST UNIT READY and gives the sense key and code it fails with, None for another failure.
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos", target_os = "linux")), allow(dead_code))]
+fn wait_ready(mut ask: impl FnMut() -> Result<(), Option<(u8, u8)>>, mut pause: impl FnMut()) {
+    for _ in 0..60 {
+        match ask() {
+            // UNIT ATTENTION is told once and then over.
+            Err(Some((6, _))) => {}
+            Err(Some((2, 4))) => pause(),
+            // Whatever else is wrong, the read that comes next says it better.
+            _ => return,
+        }
+    }
+}
+
+const READY_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Open a drive for timing reads.
-pub fn open_timed(id: &str) -> Result<Box<dyn TimedDrive>, String> {
+fn open_timed(id: &str) -> Result<Box<dyn TimedDrive>, String> {
     #[cfg(target_os = "macos")]
     return macos::open(id);
     #[cfg(target_os = "linux")]
@@ -374,7 +370,7 @@ pub fn open_timed(id: &str) -> Result<Box<dyn TimedDrive>, String> {
 
 /// Open the tray. On macOS the drive's own button does nothing while a disc is mounted,
 /// and the Finder cannot eject a disc that an interrupted session left unmounted.
-pub fn eject(id: &str) -> Result<(), String> {
+fn eject(id: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     return macos::eject(id);
     #[cfg(target_os = "linux")]
@@ -464,11 +460,10 @@ pub(crate) fn wake_cav_sequence(
 /// Open a drive to read one disc, leaving the drive to the system where the platform can.
 /// The timing path takes the drive exclusively on macOS, and with it the ability to eject
 /// it, so a read that only decides what the disc is must not go through it.
-pub fn open_reader(id: &str) -> Result<Box<dyn TimedDrive>, String> {
+fn open_reader(id: &str) -> Result<Box<dyn TimedDrive>, String> {
     #[cfg(target_os = "macos")]
-    if let Ok(d) = macos::open_reader(id) {
-        return Ok(d);
-    }
+    return macos::open_reader(id);
+    #[allow(unreachable_code)]
     open_timed(id)
 }
 
@@ -669,6 +664,24 @@ pub mod mmc {
 
     pub fn read_capacity() -> [u8; 10] {
         [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+
+    /// Bytes asked of READ FORMAT CAPACITIES: its header and the 31 descriptors that fit.
+    pub const FORMAT_CAPACITIES_BYTES: usize = 252;
+    pub const READ_FORMAT_CAPACITIES: [u8; 10] = [0x23, 0, 0, 0, 0, 0, 0, 0, FORMAT_CAPACITIES_BYTES as u8, 0];
+
+    /// Sectors of a whole rewritable DVD, from a READ FORMAT CAPACITIES reply: its largest full
+    /// format, 00h and 10h on a DVD-RW and 26h on a DVD+RW. The first descriptor is left out, as
+    /// it is what is formatted now: a DVD+RW stopped partway says 2,244,288 there and 2,295,104
+    /// under 26h (https://lists.debian.org/cdwrite/2004/03/msg00167.html).
+    pub fn parse_full_format(b: &[u8]) -> Option<u32> {
+        let end = 4 + *b.get(3)? as usize;
+        b.get(12..end.min(b.len()))?
+            .chunks_exact(8)
+            .filter(|d| matches!(d[4] >> 2, 0x00 | 0x10 | 0x26))
+            .map(|d| u32::from_be_bytes([d[0], d[1], d[2], d[3]]))
+            .max()
+            .filter(|&n| n > 0)
     }
 
     pub const PROFILE_DVDR_SEQ: u16 = 0x0011;
@@ -985,6 +998,27 @@ pub mod mmc {
         }
 
         #[test]
+        fn a_whole_disc_is_its_largest_full_format() {
+            let reply = |list: &[(u32, u8)]| {
+                let mut b = vec![0, 0, 0, (list.len() * 8) as u8];
+                for (blocks, kind) in list {
+                    b.extend_from_slice(&blocks.to_be_bytes());
+                    b.extend_from_slice(&[*kind, 0, 8, 0]);
+                }
+                b.resize(FORMAT_CAPACITIES_BYTES, 0xEE);
+                b
+            };
+            // A DVD+RW formatted partway, then a DVD-RW whose other formats only grow a session.
+            assert_eq!(parse_full_format(&reply(&[(2_244_288, 2), (2_295_104, 0x26 << 2)])), Some(2_295_104));
+            let rw = [(400_000, 2), (2_297_888, 0), (2_297_888, 0x10 << 2), (9_999_999, 0x13 << 2)];
+            assert_eq!(parse_full_format(&reply(&rw)), Some(2_297_888));
+            // Only what is formatted now, or no answer.
+            assert_eq!(parse_full_format(&reply(&[(2_244_288, 2)])), None);
+            assert_eq!(parse_full_format(&[]), None);
+            assert_eq!(parse_full_format(&[0, 0, 0, 16, 1]), None);
+        }
+
+        #[test]
         fn inquiry_fields_are_trimmed() {
             let mut b = [0u8; 36];
             b[..8].copy_from_slice(&[0x05, 0x80, 0x00, 0x32, 0x5B, 0x00, 0x00, 0x00]);
@@ -1254,7 +1288,7 @@ mod tests {
     fn an_image_must_fill_the_disc_it_is_burned_to() {
         assert!(image_fits(2_295_104, 2_295_104).is_ok());
         assert!(image_fits(2_295_104, 2_297_888).is_ok());
-        assert!(image_fits(2_295_104, 0).is_ok());
+        assert!(image_fits(2_295_104, 0).unwrap_err().contains("没有报出"));
         assert!(image_fits(2_295_105, 2_295_104).unwrap_err().contains("放不下"));
         // Issue #8: a CD-sized calibration image on a DVD.
         assert!(image_fits(359_849, 2_295_104).unwrap_err().contains("别的光盘"));
@@ -1271,12 +1305,63 @@ mod tests {
         }
         let dvd = image_sectors_for(Media::Dvd, 2_298_496);
         assert_eq!((dvd, dvd % 16), (2_298_496, 0));
-        // A drive that will not say stands the smallest blank of the family in for the disc.
-        assert_eq!(image_sectors_for(Media::Dvd, 0), 2_295_104);
-        assert!(image_sectors_for(Media::Cd, 0) <= 359_843 - burner_overhead(Media::Cd) - crate::media::CD_MARGIN_SECTORS);
-        // A size left over from the other family is none of this one's (issue #8).
-        assert_eq!(image_sectors_for(Media::Dvd, 359_843), 2_295_104);
-        assert_eq!(image_sectors_for(Media::Cd, 2_295_104), image_sectors_for(Media::Cd, 0));
+        // No size is guessed for a drive that will not say, nor for a size left over from the
+        // other family (issue #8).
+        for (media, free) in [(Media::Dvd, 0), (Media::Cd, 0), (Media::Dvd, 359_843), (Media::Cd, 2_295_104)] {
+            assert_eq!(image_sectors_for(media, free), 0, "{media:?} {free}");
+        }
+    }
+
+    #[test]
+    fn a_rewritable_disc_is_sized_whole_or_not_at_all() {
+        // The drive names the whole disc, 12 cm or 8 cm, whatever is written on it.
+        assert_eq!(rewritable_room(2_297_888, 400_000), 2_297_888);
+        assert_eq!(rewritable_room(714_544, 400_000), 714_544);
+        // It does not, but more is written than any 8 cm disc holds.
+        assert_eq!(rewritable_room(0, 2_000_000), 2_295_104);
+        assert_eq!(rewritable_room(2_244_288, 0), 2_295_104);
+        // Either size could hold this much.
+        assert_eq!(rewritable_room(0, 712_880), 0);
+        assert_eq!(rewritable_room(0, 0), 0);
+    }
+
+    /// A size no such disc has counts as none: it is neither used nor replaced by a likely one.
+    #[test]
+    fn a_disc_of_unknown_size_stays_unknown() {
+        for said in [0, 359_843] {
+            let d = decorate(vec![OpticalDriveInfo {
+                media_present: true,
+                is_blank: true,
+                media_type: "DVD-R".into(),
+                total_sectors: said,
+                ..Default::default()
+            }]).pop().unwrap();
+            assert_eq!((d.disc, d.total_sectors, d.image_sectors), (DiscUse::Blank, 0, 0), "{said}");
+        }
+    }
+
+    /// Discs of one MID come in several lengths, and calibrations of RITEKF1 in the library were
+    /// made on all three of these.
+    #[test]
+    fn an_image_for_no_disc_in_particular_fits_every_disc_of_its_kind() {
+        let dvd = standard_image_sectors(Media::Dvd, false);
+        for disc in [2_295_104, 2_297_888, 2_298_496] {
+            assert!(image_fits(dvd as u64, disc).is_ok(), "{disc}");
+        }
+        let mini = standard_image_sectors(Media::Dvd, true);
+        for disc in [712_891, 713_936, 714_544] {
+            assert!(image_fits(mini as u64, disc).is_ok(), "{disc}");
+        }
+        assert_eq!((dvd % 16, mini % 16), (0, 0));
+        assert!(standard_image_sectors(Media::Cd, true) < 94_500 && standard_image_sectors(Media::Cd, false) < 359_843);
+    }
+
+    #[test]
+    fn an_image_is_never_made_for_a_disc_of_unknown_size() {
+        let read = |s: &str| serde_json::from_str::<ImageFor>(s).unwrap();
+        assert_eq!(read(r#"{"disc":2297888}"#).sectors(Media::Dvd, false), Ok(2_297_888));
+        assert_eq!(read(r#""file""#).sectors(Media::Dvd, false), Ok(2_295_104));
+        assert!(read(r#"{"disc":0}"#).sectors(Media::Dvd, false).is_err());
     }
 
     /// Issue #92 on Windows, where IMAPI writes a 150-sector postgap after a CD image. The
@@ -1319,31 +1404,18 @@ mod tests {
         assert!(!DiscUse::Written.burnable() && !DiscUse::None.burnable() && !DiscUse::Unsupported.burnable());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn an_overwrite_only_applies_to_the_disc_confirmed_by_the_user() {
-        let mut d = decorate(vec![OpticalDriveInfo {
-            media_present: true,
-            media_type: "DVD+RW".into(),
-            total_sectors: 400_000,
-            overwrite_id: Some("/dev/sr0:42".into()),
-            ..Default::default()
-        }]).pop().unwrap();
-        assert_eq!(d.image_sectors, Media::Dvd.nominal_room());
-        assert!(check_disc(&d, Some("/dev/sr0:42")).is_ok());
-        assert!(check_disc(&d, Some("/dev/sr0:41")).is_err());
-        assert!(check_disc(&d, None).is_err());
-        d.overwrite_id = None;
-        assert!(check_disc(&d, None).is_err());
-
-        let cd = decorate(vec![OpticalDriveInfo {
-            media_present: true,
-            media_type: "CD-R".into(),
-            is_blank: true,
-            total_sectors: 359_849,
-            ..Default::default()
-        }]).pop().unwrap();
-        assert!(check_disc(&cd, None).unwrap_err().contains("CD"));
+    fn a_drive_just_opened_is_waited_for_and_no_failure_is() {
+        let run = |answers: &[Result<(), Option<(u8, u8)>>]| {
+            let (mut asked, mut waited) = (0, 0);
+            wait_ready(|| { asked += 1; answers[(asked - 1).min(answers.len() - 1)] }, || waited += 1);
+            (asked, waited)
+        };
+        assert_eq!(run(&[Ok(())]), (1, 0));
+        assert_eq!(run(&[Err(Some((6, 0x28))), Err(Some((2, 4))), Err(Some((2, 4))), Ok(())]), (4, 2));
+        assert_eq!(run(&[Err(Some((2, 0x3A)))]), (1, 0));
+        assert_eq!(run(&[Err(None)]), (1, 0));
+        assert_eq!(run(&[Err(Some((2, 4)))]), (60, 60));
     }
 
     #[test]
@@ -1356,19 +1428,18 @@ mod tests {
         }
     }
 
-    /// A written DVD-RW reports only its written part; the disc it is burned as is whole.
+    /// An 8 cm DVD+RW stays one, and the written part of a DVD-R is left as it is.
     #[test]
-    fn a_written_rewritable_disc_counts_as_whole() {
-        let written = |media: &str| OpticalDriveInfo {
+    fn a_disc_is_never_made_larger_than_the_drive_said() {
+        let written = |media: &str, sectors: u32| OpticalDriveInfo {
             media_present: true,
             media_type: media.into(),
-            total_sectors: 400_000,
+            total_sectors: sectors,
             ..Default::default()
         };
-        let v = decorate(vec![written("DVD-RW"), written("DVD-R")]);
-        let whole = if erases_before_burn() { Media::Dvd.nominal_room() } else { 400_000 };
-        assert_eq!(v[0].total_sectors, whole);
-        assert_eq!(v[1].total_sectors, 400_000);
+        let v = decorate(vec![written("DVD+RW", 714_544), written("DVD-R", 400_000)]);
+        assert_eq!((v[0].total_sectors, v[0].image_sectors), (714_544, 714_544));
+        assert_eq!((v[1].total_sectors, v[1].image_sectors), (400_000, 0));
     }
 
     #[test]

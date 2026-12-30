@@ -1468,6 +1468,8 @@ fn run_ladder_inner(
         brand: String::new(),
         color: String::new(),
         burned_at: String::new(),
+        measured_with: String::new(),
+        burn_record: None,
         media,
         along_track_frames: None,
         total_sectors: total,

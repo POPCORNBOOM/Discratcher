@@ -97,6 +97,6 @@ defineExpose({ cancel })
 .line:hover .btn, .line:focus-within .btn { opacity: 1; }
 .placeholder { color: var(--oc-fg-subtle); }
 .typed { flex: 1; }
-.error { color: var(--oc-fg-danger); }
+.error { color: var(--oc-fg-error); }
 .size { margin-top: var(--oc-space-xs); }
 </style>

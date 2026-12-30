@@ -29,6 +29,7 @@ import { mdiFileImportOutline } from '@mdi/js'
 import { computed, reactive, ref, watch } from 'vue'
 import { call, pickDataFile } from '../api'
 import { t } from '../i18n'
+import { driveModelOf } from '../disc'
 import { notifyError, notifySuccess } from '../notices'
 import { useStudio } from '../stores/studio'
 import type { DiscGeometryPreset } from '../types'
@@ -111,10 +112,12 @@ async function save() {
     basePitchUm: keep ? keep.basePitchUm : 0,
     rmsResidualDeg: keep ? keep.rmsResidualDeg : 0,
     burnedAt: keep?.burnedAt ?? '',
+    burnRecord: keep?.burnRecord,
+    measuredWith: keep?.measuredWith,
     id: keep?.id || `import-${Date.now()}`,
     stamperCode: code.value,
     mediaId: from?.mediaId || d?.mediaId || '',
-    driveModel: from?.driveModel || (d ? `${d.vendor} ${d.product} ${d.revision}`.trim() : ''),
+    driveModel: from?.driveModel || (d ? driveModelOf(d) : ''),
     createdAt: keep?.createdAt || new Date().toISOString(),
   }
   saving.value = true
@@ -122,7 +125,7 @@ async function save() {
     const preset = await call<DiscGeometryPreset>('complete_preset', { preset: draft })
     await call('save_preset', { preset })
     await s.refreshPresets()
-    s.presetId = preset.id
+    s.choosePreset(preset.id)
     notifySuccess(t('import.saved'))
     emit('close')
   } catch (e) {

@@ -5,7 +5,7 @@
 import { nextTick } from 'vue'
 import { call, loadIndex } from '../api'
 import { byScore, cachedIndex, isLibraryId, labelOf, libraryRowOf, matches, mediaOf, normalizeCode, sizeCm, type CatalogEntry } from '../catalog'
-import { burnSpeeds, canBurn, midMismatch, settledSpeed } from '../disc'
+import { burnSpeeds, canBurn, midMismatch, settledSpeed, sizeUnknown } from '../disc'
 import { isCd } from '../etaModel'
 import { say as word } from '../i18n'
 import type { AiTools } from '../mcp'
@@ -35,13 +35,10 @@ export function createDiscTools(d: AiDesigner): AiTools {
     const why = d.notBurnable()
     if (why) throw why
   }
-  /** The drive in use, just asked about its disc. */
+  /** The drive in use, once it knows its disc. */
   async function driveNow() {
-    await s.refreshDrives(true)
-    if (s.driveBusy) throw 'The drive is busy reading its disc. Try again in a moment.'
-    const drive = s.drive
+    const drive = await s.settle()
     if (!drive) throw 'No drive is attached'
-    if (drive.probing) throw 'The computer is still reading the disc. Try again in a moment.'
     return drive
   }
 
@@ -107,7 +104,7 @@ export function createDiscTools(d: AiDesigner): AiTools {
         await s.download(id)
         idle()
       }
-      s.presetId = id
+      s.choosePreset(id)
       await nextTick()
       const now = s.preset!
       const other = s.drive?.mediaPresent && (isCd(s.drive) !== (now.media === 'cd') || midMismatch(now.mediaId, s.drive.mediaId))
@@ -142,6 +139,7 @@ export function createDiscTools(d: AiDesigner): AiTools {
       const drive = await driveNow()
       if (drive.disc === 'none') throw 'There is no disc in the drive'
       if (!canBurn(drive)) throw drive.disc === 'written' ? 'This disc is written already and cannot be written again. Ask for a blank one.' : `This kind of disc cannot be used: ${drive.mediaType}`
+      if (sizeUnknown(drive)) throw 'The drive does not say how much this disc holds, so nothing is burned. Ask the person to put it in again or try another drive'
       if (drive.disc === 'erasable' && !erase) throw 'The disc holds something, and burning erases it. Ask the person, then give erase: true'
       if (what === 'design' && isCd(drive) !== (s.preset?.media === 'cd')) throw `The calibration in use is for a ${s.preset?.media === 'cd' ? 'CD' : 'DVD'}, and the disc is a ${drive.mediaType}. Choose another with use_calibration`
       const speeds = burnSpeeds(drive)
@@ -159,7 +157,11 @@ export function createDiscTools(d: AiDesigner): AiTools {
       if (p.status !== 'confirm') throw 'The burn page did not open'
       p.burnSettings.speed = speed ?? settledSpeed(speeds, p.burnSettings.speed)
       if (verify != null) p.burnSettings.verify = verify
-      return say(await begun(p.start()))
+      let over = false
+      const now = await begun(p.start().finally(() => (over = true)))
+      // Still waiting for the drive, it may yet start.
+      if (over && p.status === 'confirm') throw 'Nothing was burned: the disc changed, and with it the calibration. Look at get_setup, then try again'
+      return say(now)
     },
     async erase_disc() {
       idle()

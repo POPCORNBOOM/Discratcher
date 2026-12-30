@@ -79,6 +79,6 @@ const drag = useListDrag({
 /* Square, like the add button beside them. */
 .pos { width: var(--oc-size-md); padding: 0; touch-action: none; }
 /* With several picked, the one shown is ringed. */
-.pos.lead { box-shadow: inset 0 0 0 1px var(--oc-accent); }
-.pos.dragging { position: relative; z-index: 1; cursor: grabbing; box-shadow: inset 0 0 0 1px var(--oc-accent), var(--oc-shadow-md); }
+.pos.lead { box-shadow: inset 0 0 0 1px var(--oc-primary); }
+.pos.dragging { position: relative; z-index: 1; cursor: grabbing; box-shadow: inset 0 0 0 1px var(--oc-primary), var(--oc-shadow-md); }
 </style>

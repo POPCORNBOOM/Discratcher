@@ -13,10 +13,10 @@ const inTauri = '__TAURI_INTERNALS__' in window
 /** Browser-only stand-in, so the interface can be developed without the native shell. */
 const mock = !inTauri && import.meta.env.DEV ? await import('./mock') : null
 
-/** Browser-only development build; there is no native shell to talk to. */
 /** What the native side reports when a job is cancelled; compared against, never shown. */
 export const CANCELLED = '已取消'
 
+/** Browser-only development build; there is no native shell to talk to. */
 export const isMock = !!mock
 export const mockDev = mock
 

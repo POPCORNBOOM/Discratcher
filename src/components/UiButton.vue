@@ -33,11 +33,11 @@ withDefaults(
 }
 .btn:hover:not(:disabled) { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
 .btn:disabled { opacity: var(--oc-opacity-disabled); cursor: default; }
-.solid { background-color: var(--oc-bg-accent); color: var(--oc-accent-fg); }
-.solid:hover:not(:disabled) { background-image: none; background-color: var(--oc-bg-accent-hover); }
+.solid { background-color: var(--oc-bg-primary); color: var(--oc-primary-fg); }
+.solid:hover:not(:disabled) { background-image: none; background-color: var(--oc-bg-primary-hover); }
 .soft { background-color: var(--oc-btn-soft); box-shadow: var(--oc-btn-soft-edge); }
 .soft:focus-visible { box-shadow: var(--oc-focus-ring); }
-.danger { background-color: var(--oc-bg-danger-subtle); color: var(--oc-fg-danger); }
+.danger { background-color: var(--oc-bg-error-subtle); color: var(--oc-fg-error); }
 .icon { width: var(--oc-size-md); padding: 0; }
 .icon.external { width: auto; gap: 2px; padding: 0 var(--oc-space-2xs); }
 .leaves { flex: none; opacity: 0.7; }

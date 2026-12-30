@@ -11,21 +11,24 @@ use serde::{Deserialize, Serialize};
 
 /// A DVD ECC block: the data area ends on one, as the image is written block by block.
 const BLOCK: u32 = 16;
+/// What room asked for by hand leaves of the disc to the picture, mm.
+const MIN_PICTURE_MM: f64 = 2.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataArea {
     #[serde(default)]
     pub sources: Vec<DataSource>,
-    /// Where the area ends, set by hand, mm. None sizes it to the files.
+    /// Bytes of files the area is given room for by hand. Files that need more get more. How far
+    /// out that reaches is the disc's to say, so it is worked out for each and never kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outer_mm: Option<f64>,
+    pub room_bytes: Option<u64>,
 }
 
 impl DataArea {
-    /// Nothing to write and no ring asked for: the disc is all picture.
+    /// Nothing to write and no room asked for: the disc is all picture.
     pub fn is_empty(&self) -> bool {
-        self.sources.is_empty() && self.outer_mm.is_none()
+        self.sources.is_empty() && self.room_bytes.is_none()
     }
 }
 
@@ -35,14 +38,10 @@ impl DataArea {
 pub struct DataSummary {
     pub files: usize,
     pub bytes: u64,
-    /// The smallest ring that holds the files, mm.
-    pub needed_mm: f64,
-    /// Where the area ends, mm: `needed_mm`, or the radius set by hand.
+    /// The most room this disc can give, leaving some of it to the picture.
+    pub max_bytes: u64,
+    /// Where the area ends on this disc, mm.
     pub outer_mm: f64,
-    /// Share of the picture's area the ring takes, 0..1.
-    pub picture_lost: f64,
-    /// File bytes the ring holds in all: `bytes` plus the room left past them.
-    pub capacity_bytes: u64,
 }
 
 pub struct Planned {
@@ -78,20 +77,13 @@ fn lay_out(area: &DataArea, preset: &DiscGeometryPreset, image_sectors: u32, lab
     let files = entries.len();
     let layout = datafs::plan(entries, label, total)?;
     let needed_end = layout.end_sector();
-    let needed_mm = spiral.radius_of_lba(needed_end.min(model));
-    let last = total.saturating_sub(SYSTEM_TAIL_SECTORS as u32) / BLOCK * BLOCK;
-    let end_sector = match area.outer_mm {
-        None => needed_end,
-        Some(r) if r + 1e-3 < needed_mm => {
-            return Err(format!("数据区外沿 {r:.1} mm 装不下所选文件，至少需要 {needed_mm:.1} mm"));
-        }
-        Some(r) => sector_at(&spiral, r, total.min(model)).div_ceil(BLOCK).saturating_mul(BLOCK).clamp(needed_end, last),
-    };
+    let bytes = layout.content_bytes();
+    let last = sector_at(&spiral, preset.outer_radius_mm - MIN_PICTURE_MM, total.min(model)).min(total.saturating_sub(SYSTEM_TAIL_SECTORS as u32)) / BLOCK * BLOCK;
+    let spare = (last.saturating_sub(needed_end)) as u64 * SECTOR_BYTES as u64;
+    let asked = area.room_bytes.unwrap_or(0).saturating_sub(bytes).min(spare);
+    let end_sector = needed_end + (asked.div_ceil(SECTOR_BYTES as u64) as u32).div_ceil(BLOCK) * BLOCK;
     let outer_mm = spiral.radius_of_lba(end_sector.min(model));
-    let (ri, ro) = (preset.inner_radius_mm, preset.outer_radius_mm);
-    let picture_lost = ((outer_mm * outer_mm - ri * ri) / (ro * ro - ri * ri)).clamp(0.0, 1.0);
-    let spare = (end_sector - needed_end) as u64 * SECTOR_BYTES as u64;
-    let summary = DataSummary { files, bytes: layout.content_bytes(), needed_mm, outer_mm, picture_lost, capacity_bytes: layout.content_bytes() + spare };
+    let summary = DataSummary { files, bytes, max_bytes: bytes + spare, outer_mm };
     Ok(Planned { layout, end_sector, summary })
 }
 
@@ -140,32 +132,39 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_grows_with_the_files_and_can_be_set_wider_by_hand() {
+    fn the_ring_grows_with_the_files_and_can_be_given_more_room_by_hand() {
         let p = reference_preset();
         let path = temp_file("a.bin", 50 << 20);
-        let auto = DataArea { sources: vec![DataSource { path: path.clone() }], outer_mm: None };
+        let auto = DataArea { sources: vec![DataSource { path: path.clone() }], room_bytes: None };
+        let given = |room: u64, p: &DiscGeometryPreset| plan(&DataArea { room_bytes: Some(room), ..auto.clone() }, p, p.total_sectors, "T").unwrap().unwrap();
         let a = plan(&auto, &p, p.total_sectors, "T").unwrap().unwrap();
         // About 0.6 mm for 50 MB on this disc.
-        assert!((a.summary.needed_mm - 24.8).abs() < 0.2, "{}", a.summary.needed_mm);
+        assert!((a.summary.outer_mm - 24.8).abs() < 0.2, "{}", a.summary.outer_mm);
         assert_eq!(a.summary.outer_mm, Spiral::new(p.spiral_params()).unwrap().radius_of_lba(a.end_sector));
         assert_eq!(a.end_sector % BLOCK, 0);
         assert!(picture_preset(&p, Some(&a)).inner_radius_mm > p.inner_radius_mm);
 
-        let wide = plan(&DataArea { outer_mm: Some(30.0), ..auto.clone() }, &p, p.total_sectors, "T").unwrap().unwrap();
-        assert!((wide.summary.outer_mm - 30.0).abs() < 0.01, "{}", wide.summary.outer_mm);
-        assert!(wide.summary.picture_lost > a.summary.picture_lost);
-        assert_eq!(a.summary.capacity_bytes, a.summary.bytes);
-        // 24.8 to 30 mm holds about 480 MB more: (30² - 24.8²) π / pitch, over 5.16 mm a sector.
-        let more = wide.summary.capacity_bytes - wide.summary.bytes;
-        assert!((440 << 20..480 << 20).contains(&more), "{more}");
+        let wide = given(500 << 20, &p);
+        assert_eq!(wide.end_sector - a.end_sector, (450 << 20) / SECTOR_BYTES as u32);
+        assert!((wide.summary.outer_mm - 29.8).abs() < 0.3, "{}", wide.summary.outer_mm);
 
-        let Err(err) = plan(&DataArea { outer_mm: Some(24.5), ..auto }, &p, p.total_sectors, "T") else { panic!("a ring too narrow was accepted") };
-        assert!(err.contains("装不下"), "{err}");
+        // The same room is the same bytes on a disc that starts elsewhere, and reaches elsewhere on it.
+        let other = DiscGeometryPreset { inner_radius_mm: p.inner_radius_mm - 0.1, ..p.clone() };
+        let there = given(500 << 20, &other);
+        assert_eq!(there.end_sector, wide.end_sector);
+        assert!(there.summary.outer_mm < wide.summary.outer_mm - 0.05);
 
-        // A ring asked for before any file is added.
-        let empty = plan(&DataArea { sources: vec![], outer_mm: Some(28.0) }, &p, p.total_sectors, "T").unwrap().unwrap();
+        // Room for less than the files need gives them what they need.
+        assert_eq!(given(1 << 20, &p).end_sector, a.end_sector);
+        // Nor does more than the disc holds take the whole picture.
+        let over = given(u64::MAX, &p);
+        assert!((over.summary.outer_mm - (p.outer_radius_mm - MIN_PICTURE_MM)).abs() < 0.01, "{}", over.summary.outer_mm);
+        assert_eq!(given(over.summary.max_bytes, &p).end_sector, over.end_sector);
+
+        // Room asked for before any file is added.
+        let empty = plan(&DataArea { sources: vec![], room_bytes: Some(300 << 20) }, &p, p.total_sectors, "T").unwrap().unwrap();
         assert_eq!(empty.summary.files, 0);
-        assert!((empty.summary.outer_mm - 28.0).abs() < 0.01);
+        assert!(empty.end_sector as u64 * SECTOR_BYTES as u64 >= 300 << 20);
         std::fs::remove_file(path).ok();
     }
 }

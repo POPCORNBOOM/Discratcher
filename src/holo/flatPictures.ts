@@ -189,7 +189,7 @@ export function createFlatPictures(groupFor: (positionId: string) => Group, redr
   }
   const square = new BufferGeometry().setAttribute('position', new Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3))
   // Transparent, so `renderOrder` puts it over the (transparent) pictures.
-  const outlineMaterial = tint(new LineBasicMaterial({ transparent: true, depthTest: false }), '--oc-accent')
+  const outlineMaterial = tint(new LineBasicMaterial({ transparent: true, depthTest: false }), '--oc-primary')
   const plane = new PlaneGeometry(1, 1)
   /** Never drawn: there for the shader to be made before the first picture needs it. */
   const standIn = new Mesh(plane, pictureMaterial(null))

@@ -5,6 +5,8 @@
 
 /** Channel bit length of the reference DVD, nm: the preview's until a DVD calibration is chosen. */
 export const REFERENCE_DVD_BIT_NM = 133.3
+/** Bytes of files between two radii of the reference DVD, for each mm² their squares differ by: a sector is 38688 channel bits of a track 0.734 µm wide. */
+export const REFERENCE_BYTES_PER_R2 = (2048 * Math.PI) / (38688 * REFERENCE_DVD_BIT_NM * 1e-6 * 0.734e-3)
 
 export type Vec3 = [number, number, number]
 

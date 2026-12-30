@@ -11,13 +11,21 @@ def payload:
 def printable: type == "string" and length > 0;
 def finite: [.totalSectors, .channelBitLengthNm, .innerRadiusMm, .outerRadiusMm, .pitchLinear, .pitchQuadratic, .pitchCubic, .basePitchUm, .rmsResidualDeg];
 
+def text($n): if type == "string" then .[0:$n] else "" end;
+
+# What measured it and what burned it, only as text: the app refuses a file of any other shape.
+def setup($p):
+  (if ($p.measuredWith | printable) then { measuredWith: ($p.measuredWith | text(20)) } else {} end)
+  + (if ($p.burnRecord | type) == "object" then { burnRecord: ($p.burnRecord | {
+      appVersion: (.appVersion | text(20)), system: (.system | text(40)), driveModel: (.driveModel | text(80)), mediaId: (.mediaId | text(40)) }) } else {} end);
+
 # Anyone can open an issue: keep only the ones carrying the full numeric shape.
 def preset($issue):
   $issue | payload as $p
   | select($issue.pull_request == null and ($p | type) == "object")
   | select(($p | finite | map(type == "number") | all) and ($p.stamperCode | printable))
   | select(($p.measuredSpanMm | type) == "array" and ($p.measuredSpanMm | length) == 2 and ($p.measuredSpanMm | map(type == "number") | all))
-  | $p | del(.name) | . + {
+  | $p | del(.name, .measuredWith, .burnRecord) | . + setup($p) + {
       id: "issue-\($issue.number)",
       mediaId: ($p.mediaId // "" | tostring),
       brand: ($p.brand // "" | tostring | .[0:40]),

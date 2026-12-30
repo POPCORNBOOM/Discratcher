@@ -459,8 +459,8 @@ function buildDisc() {
   // The data band in the accent; the disc's own edges in grey.
   const ringSpecs: [number, string, number][] = [
     [DISC_HOLE_RADIUS_MM, '--oc-3d-hole-edge', 0.65],
-    [rIn, '--oc-accent', 0.55],
-    [rOut, '--oc-accent', 0.65],
+    [rIn, '--oc-primary', 0.55],
+    [rOut, '--oc-primary', 0.65],
     [discOuter, '--oc-3d-disc-edge', 0.7],
   ]
   for (const [radius, colour, opacity] of ringSpecs) {
@@ -545,7 +545,7 @@ function paintMarkers() {
     const mat = (m.children[0] as Line).material as LineBasicMaterial
     const here = id === props.positionId
     const hot = id === hoveredMarker.value
-    mat.color.setHex(here ? themeColor('--oc-fg-accent') : themeColor(hot ? '--oc-3d-marker-hot' : '--oc-3d-marker'))
+    mat.color.setHex(here ? themeColor('--oc-fg-primary') : themeColor(hot ? '--oc-3d-marker-hot' : '--oc-3d-marker'))
     mat.opacity = here || hot ? 1 : 0.7
   }
 }
@@ -616,14 +616,14 @@ function updateZones() {
 function ensureDropIndicator() {
   if (!scene) return
   const lineGeo = new BufferGeometry().setFromPoints([new Vector3(0, 0, 0), new Vector3(0, 0, 1)])
-  const lineMat = tint(new LineBasicMaterial({ transparent: true, opacity: 0.85 }), '--oc-accent')
+  const lineMat = tint(new LineBasicMaterial({ transparent: true, opacity: 0.85 }), '--oc-primary')
   dropLine = new Line(lineGeo, lineMat)
   dropLine.visible = false
   dropLine.renderOrder = 5
   scene.add(dropLine)
 
   const dotGeo = new CircleGeometry(1.4, 24)
-  const dotMat = tint(new MeshBasicMaterial({ transparent: true, opacity: 0.9, side: DoubleSide, depthWrite: false }), '--oc-accent')
+  const dotMat = tint(new MeshBasicMaterial({ transparent: true, opacity: 0.9, side: DoubleSide, depthWrite: false }), '--oc-primary')
   dropDot = new Mesh(dotGeo, dotMat)
   dropDot.position.z = 0.12
   dropDot.visible = false
@@ -680,7 +680,7 @@ function applyThemeColors() {
   }
   retint(scene)
   const zones = (usabilityMesh?.material as ShaderMaterial | undefined)?.uniforms
-  zones?.accent?.value.setHex(themeColor('--oc-accent'), LinearSRGBColorSpace)
+  zones?.accent?.value.setHex(themeColor('--oc-primary'), LinearSRGBColorSpace)
   zones?.hatch?.value.setHex(themeColor('--oc-3d-zone-hatch'), LinearSRGBColorSpace)
   paintMarkers()
   updateObjectMaterials()
@@ -710,7 +710,7 @@ function updateObjectMaterials() {
           mat.color.setHex(themeColor('--oc-3d-model-rest'))
         }
       }
-      mat.emissive.setHex(lit ? themeColor('--oc-accent') : 0)
+      mat.emissive.setHex(lit ? themeColor('--oc-primary') : 0)
       mat.emissiveIntensity = lit
     }
     entry.mesh.castShadow = here
@@ -1994,8 +1994,8 @@ onMounted(() => {
   cropMasks.sync(props.positions, props.thumbnails)
   pictures = createFlatPictures(groupFor, () => {})
   pictureFrame = createPictureFrame(groupFor)
-  pickedMark = createCropMark(groupFor, '--oc-fg-accent', 0.65)
-  hoverMark = createCropMark(groupFor, '--oc-accent', 0.5)
+  pickedMark = createCropMark(groupFor, '--oc-fg-primary', 0.65)
+  hoverMark = createCropMark(groupFor, '--oc-primary', 0.5)
   camera = new PerspectiveCamera(CAMERA_FOV_DEG, 1, 1, 8000)
   // Scene space: +x right, +y up (12 o'clock), +z toward viewer.
   camera.up.set(0, 0, 1)

@@ -45,6 +45,6 @@ const id = `brand-${useId()}`
 
 <style scoped>
 /* As the icon's #A56BFF to #7B36F2, made from whichever accent is chosen. */
-.top { stop-color: color-mix(in oklab, var(--oc-accent) 72%, white); }
-.bottom { stop-color: var(--oc-accent); }
+.top { stop-color: color-mix(in oklab, var(--oc-primary) 72%, white); }
+.bottom { stop-color: var(--oc-primary); }
 </style>

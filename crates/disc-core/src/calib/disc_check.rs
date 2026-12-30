@@ -2,7 +2,8 @@
 //! disc holds what was written, and whether a measured geometry is a DVD at all.
 //! Everything here only reads.
 
-use crate::drive::{list_drives, open_reader, open_timed, DiscUse, TimedDrive};
+use crate::drive::session::Session;
+use crate::drive::{DiscUse, TimedDrive};
 use crate::media::Media;
 use crate::iso9660::{calibration_sector, CALIBRATION_VOLUME, FS_LAST_LBA};
 use crate::preset::DiscGeometryPreset;
@@ -27,31 +28,30 @@ pub enum DiscKind {
     Unreadable,
 }
 
-/// What the drive holds, decided from its listing and, for a written disc, the volume
+/// What the drive holds, decided from what it settled on and, for a written disc, the volume
 /// descriptor at LBA 16.
-pub fn inspect(id: &str) -> Result<DiscKind, String> {
-    let d = list_drives().into_iter().find(|d| d.id == id).ok_or_else(|| format!("找不到光驱 {id}"))?;
-    match d.disc {
-        DiscUse::None => return Ok(DiscKind::None),
-        DiscUse::Unsupported => return Ok(DiscKind::Unsupported),
-        DiscUse::Blank => return Ok(DiscKind::Blank),
+pub fn inspect(s: &Session) -> DiscKind {
+    match s.drive.disc {
+        DiscUse::None => return DiscKind::None,
+        DiscUse::Unsupported => return DiscKind::Unsupported,
+        DiscUse::Blank => return DiscKind::Blank,
         DiscUse::Erasable | DiscUse::Written => {}
     }
     // A DVD's raw node counts in the 2048-byte sectors this reader addresses, so one can
     // be read without taking it off the desktop. A CD's counts in 2352, so a CD goes
     // through the timing path, which was written for its layout.
-    let opened = if Media::of_type(&d.media_type) == Some(Media::Dvd) { open_reader(id) } else { open_timed(id) };
+    let opened = if Media::of_type(&s.drive.media_type) == Some(Media::Dvd) { s.open_reader() } else { s.open_timed() };
     let mut b = [0u8; 2048];
     let read = opened.and_then(|mut drive| drive.read_sector(16, &mut b));
     // Unreadable is its own answer, never "another disc": right after a burn the drive takes
     // a while to read the disc, and a bad burn on a rewritable disc is simply burned again.
-    Ok(match read {
+    match read {
         Ok(()) => match parse_pvd(&b) {
             Some((label, _)) if label == CALIBRATION_VOLUME => DiscKind::Calibration,
             _ => DiscKind::Other,
         },
         Err(_) => DiscKind::Unreadable,
-    })
+    }
 }
 
 /// Sectors in the calibration image this disc was burned from, when it is one.

@@ -54,15 +54,15 @@ onMounted(() => first.value?.focus())
 <style scoped>
 .ways { display: grid; grid-template-columns: 1fr 1fr; gap: var(--oc-space-sm); }
 .way { display: flex; flex-direction: column; gap: var(--oc-space-2xs); padding: var(--oc-space-md); border: 1px solid var(--oc-border-default); border-radius: var(--oc-radius-surface); background: transparent; text-align: left; transition: border-color var(--oc-duration-quick) var(--oc-ease), background-color var(--oc-duration-quick) var(--oc-ease); }
-.way:hover:not(:disabled) { border-color: var(--oc-accent); background: var(--oc-bg-hover); }
+.way:hover:not(:disabled) { border-color: var(--oc-primary); background: var(--oc-bg-hover); }
 .way:focus-visible { outline: none; box-shadow: var(--oc-focus-ring); }
 .way:disabled { cursor: default; }
 .way:disabled svg, .way:disabled .name { opacity: var(--oc-opacity-disabled); }
 .name { color: var(--oc-fg-strong); font-weight: 600; }
 svg { width: 100%; margin-bottom: var(--oc-space-xs); }
 .card { fill: var(--oc-bg-surface); stroke: var(--oc-border-strong); }
-.sheet { fill: var(--oc-accent); fill-opacity: 0.08; stroke: var(--oc-border-strong); }
-.full { fill: var(--oc-accent); }
-.soft { fill: var(--oc-accent); opacity: 0.4; }
+.sheet { fill: var(--oc-primary); fill-opacity: 0.08; stroke: var(--oc-border-strong); }
+.full { fill: var(--oc-primary); }
+.soft { fill: var(--oc-primary); opacity: 0.4; }
 .ground { stroke: var(--oc-border-strong); }
 </style>

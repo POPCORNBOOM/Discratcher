@@ -1,13 +1,18 @@
 <template>
   <UiSelect v-if="s.severalDrives && s.drives.length" :model-value="s.driveKey" :label="t('drive.label')" :options="options" :disabled="!!s.job" @update:model-value="s.chooseDrive" />
-  <div v-if="!bare" class="small muted">{{ status }}<span v-if="mid" class="mono mid" :data-tooltip="t('drive.midTip')">&nbsp; {{ mid }}</span></div>
+  <div v-if="!bare" class="notice info">
+    <UiIcon :path="mdiInformationOutline" />
+    <div>{{ status }}<span v-if="mid" class="mid" :data-tooltip="t('drive.midTip')">MID {{ mid }}</span></div>
+  </div>
 </template>
 
 <script setup lang="ts">
+import { mdiInformationOutline } from '@mdi/js'
 import { computed } from 'vue'
 import { t } from '../i18n'
 import { useStudio } from '../stores/studio'
 import type { OpticalDriveInfo } from '../types'
+import UiIcon from './UiIcon.vue'
 import UiSelect from './UiSelect.vue'
 
 /** `bare` leaves the disc's state to the page, which has more to say about it. */
@@ -25,7 +30,7 @@ const options = computed(() =>
     // Two of one model, neither with a disc, have nothing but their order to go by.
     const twin = !id && s.drives.some((x) => x !== d && modelOf(x) === model) ? ` #${i + 1}` : ''
     const base = model ? (id && id !== model ? `${model} (${id})` : `${model}${twin}`) : id
-    return { value: s.keyOf(d), label: `${base} · ${media}` }
+    return { value: s.keyOf(d), label: `${base}\u2003${media}` }
   }),
 )
 // The disc names itself; the drive only says what it can see of it.
@@ -45,5 +50,5 @@ const status = computed(() => {
 </script>
 
 <style scoped>
-.mid { margin-left: 0.3em; }
+.mid { margin-left: 0.8em; }
 </style>

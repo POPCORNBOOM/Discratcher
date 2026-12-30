@@ -102,14 +102,14 @@ export function accentTokens(hex: string, s: Scheme): Record<string, string> {
   const dark = s === 'dark'
   const surface: Rgb = dark ? [40, 40, 40] : WHITE
   return {
-    '--oc-accent': value,
-    '--oc-bg-accent': value,
-    '--oc-bg-accent-hover': toHex(mix(a, lightTextOn(a) ? BLACK : WHITE, 0.08)),
-    '--oc-bg-accent-subtle': withAlpha(value, dark ? 0.12 : 0.1),
+    '--oc-primary': value,
+    '--oc-bg-primary': value,
+    '--oc-bg-primary-hover': toHex(mix(a, lightTextOn(a) ? BLACK : WHITE, 0.08)),
+    '--oc-bg-primary-subtle': withAlpha(value, dark ? 0.12 : 0.1),
     '--oc-bg-active': withAlpha(value, dark ? 0.22 : 0.18),
     '--oc-bg-selected': withAlpha(value, dark ? 0.16 : 0.12),
-    '--oc-accent-fg': toHex(lightTextOn(a) ? LIGHT_TEXT : DARK_TEXT),
-    '--oc-fg-accent': readableOn(dark ? mix(a, WHITE, 0.25) : a, surface),
+    '--oc-primary-fg': toHex(lightTextOn(a) ? LIGHT_TEXT : DARK_TEXT),
+    '--oc-fg-primary': readableOn(dark ? mix(a, WHITE, 0.25) : a, surface),
     '--oc-focus-ring': `0 0 0 2px ${withAlpha(value, dark ? 0.4 : 0.5)}`,
   }
 }

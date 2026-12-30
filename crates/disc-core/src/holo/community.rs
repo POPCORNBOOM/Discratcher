@@ -122,7 +122,7 @@ pub fn export(scene: &Scene, name: &str, description: &str, thumb_png: &[u8], ap
     let lamp_mm = scene.lamp_mm.ok_or("设计没有记录灯光位置")?;
     let distance_mm = scene.distance_mm.unwrap_or(350.0);
     if !thumb_png.starts_with(b"\x89PNG") {
-        return Err("缩略图不是 PNG".into());
+        return Err(crate::internal("缩略图不是 PNG"));
     }
     let staging = std::env::temp_dir().join(format!("discratcher-submit-{}-{}", std::process::id(), sha256_hex(out.to_string_lossy().as_bytes()).get(..8).unwrap_or("x")));
     let _ = std::fs::remove_dir_all(&staging);

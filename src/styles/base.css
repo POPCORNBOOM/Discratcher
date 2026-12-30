@@ -56,9 +56,9 @@ button, input, select { font: inherit; color: inherit; }
 /* Hover lays a translucent accent over the card; chosen draws an accent edge. Neither touches the
    other, so a chosen row still lights on hover. */
 .stage-row[role='button'] { cursor: pointer; }
-.stage-row[role='button']:hover { --row-hover: var(--oc-bg-accent-subtle); }
+.stage-row[role='button']:hover { --row-hover: var(--oc-bg-primary-subtle); }
 .stage-row:focus-visible { box-shadow: var(--oc-focus-ring); }
-.stage-row.current { --row-ring: var(--oc-accent); }
+.stage-row.current { --row-ring: var(--oc-primary); }
 .stage-row > .lead { position: relative; width: var(--oc-row-disc); height: var(--oc-row-disc); flex: none; display: grid; place-items: center; border-radius: var(--oc-radius-control); background: var(--oc-bg-raised); color: var(--oc-fg-muted); }
 .stage-row > .lead.disc-thumb { background: none; }
 /* A small disc: its sheen, the spectrum, and --dye laid over the sheen (transparent for none).
@@ -98,13 +98,22 @@ button, input, select { font: inherit; color: inherit; }
   align-items: flex-start;
 }
 .notice svg { flex: none; margin-top: 1px; }
-.notice.info { background: var(--oc-bg-accent-subtle); color: var(--oc-fg-default); }
+.notice.info { background: var(--oc-bg-info-subtle); color: var(--oc-fg-default); }
+.notice.info svg { color: var(--oc-fg-info); }
 .notice.warn { background: var(--oc-bg-warning-subtle); color: var(--oc-fg-default); }
 .notice.warn svg { color: var(--oc-fg-warning); }
-.notice.danger { background: var(--oc-bg-danger-subtle); color: var(--oc-fg-default); }
-.notice.danger svg { color: var(--oc-fg-danger); }
+.notice.error { background: var(--oc-bg-error-subtle); color: var(--oc-fg-default); }
+.notice.error svg { color: var(--oc-fg-error); }
 .notice.good { background: var(--oc-bg-success-subtle); color: var(--oc-fg-default); }
 .notice.good svg { color: var(--oc-fg-success); }
+/* Several at once: errors on top, then warnings, then the rest, whatever order they are written in.
+   Those of one kind stack as the rows of an accordion do: flat where they meet, a hairline between. */
+.notices { display: flex; flex-direction: column; gap: var(--oc-space-sm); }
+.notices > .error { order: 1; }
+.notices > .warn { order: 2; }
+.notices > .info { order: 3; }
+.notices > :is(.error ~ .error, .warn ~ .warn, .info ~ .info) { margin-top: calc(-1 * var(--oc-space-sm)); border-top: 1px solid var(--oc-border-muted); border-top-left-radius: 0; border-top-right-radius: 0; }
+.notices > :is(.error:has(~ .error), .warn:has(~ .warn), .info:has(~ .info)) { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 
 table.data { width: 100%; border-collapse: collapse; font-size: var(--oc-text-sm); }
 table.data th {
@@ -119,7 +128,7 @@ table.data tr.clickable:hover td { background: var(--oc-bg-hover); }
 table.data tr.selected td { background: var(--oc-bg-selected); }
 
 .bar { height: 4px; background: var(--oc-bg-raised); border-radius: var(--oc-radius-pill); overflow: hidden; }
-.bar > i { display: block; height: 100%; background: var(--oc-accent); transition: width var(--oc-duration) var(--oc-ease); }
+.bar > i { display: block; height: 100%; background: var(--oc-primary); transition: width var(--oc-duration) var(--oc-ease); }
 
 .app-tooltip-layer {
   position: fixed; left: 0; top: 0;

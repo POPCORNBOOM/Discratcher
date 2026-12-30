@@ -75,7 +75,7 @@ const place = computed(() => {
 .rail {
   position: absolute; left: 0; right: 0; top: 50%; height: 4px; transform: translateY(-50%);
   border-radius: var(--oc-radius-pill);
-  background: linear-gradient(to right, var(--oc-accent) var(--at), var(--oc-bg-input) var(--at));
+  background: linear-gradient(to right, var(--oc-primary) var(--at), var(--oc-bg-input) var(--at));
   transition: height 240ms var(--oc-ease);
 }
 input { position: relative; display: block; appearance: none; width: 100%; height: 16px; margin: 0; background: transparent; }
@@ -100,8 +100,8 @@ input::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margi
   transition: transform 280ms var(--oc-ease), opacity 160ms var(--oc-ease);
 }
 /* The left end sits on the filled part, the right on the empty part. */
-.lo { left: 0; --tuck: 8px; --base: color-mix(in srgb, var(--oc-accent-fg) 78%, transparent); --glint: var(--oc-accent-fg); animation-name: flow-left; }
-.hi { right: 0; --tuck: -8px; --base: var(--oc-fg-default); --glint: var(--oc-fg-accent); animation-name: flow-right; }
+.lo { left: 0; --tuck: 8px; --base: color-mix(in srgb, var(--oc-primary-fg) 78%, transparent); --glint: var(--oc-primary-fg); animation-name: flow-left; }
+.hi { right: 0; --tuck: -8px; --base: var(--oc-fg-default); --glint: var(--oc-fg-primary); animation-name: flow-right; }
 .end.squeezed { opacity: 0; }
 /* While dragging they keep up with the handle instead of easing after it. */
 .sl:has(input:active) .end { transition-property: opacity; }

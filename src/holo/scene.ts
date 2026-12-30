@@ -7,6 +7,7 @@ import {
   DEFAULT_OBJECT_DEPTH_MM,
   DEFAULT_OBJECT_SCALE_MM,
   DEFAULT_DISTANCE_MM,
+  REFERENCE_BYTES_PER_R2,
   LAMP_HELD_MM,
   MINI_DISC_THRESHOLD_MM,
   defaultDataOuterMm,
@@ -250,8 +251,8 @@ export function sceneDiscSize(scene: Pick<HoloScene, 'discSizeCm'> | null | unde
 export interface HoloDataArea {
   /** Files and folders by path, not copied into the design: videos are large. */
   sources: { path: string }[]
-  /** Where the ring ends, set by hand, mm; absent sizes it to the files. */
-  outerMm?: number
+  /** Bytes of files it is given room for, more when the files need it; absent sizes it to them. */
+  roomBytes?: number
 }
 
 /** What a disc's name holds at most: a Joliet volume identifier's 16 UCS-2 characters. */
@@ -262,10 +263,10 @@ export function asVolumeLabel(raw: unknown): string {
   return typeof raw === 'string' ? raw.replace(/[\p{Cc}\p{Cs}\u{10000}-\u{10ffff}]/gu, '').trim().slice(0, MAX_VOLUME_LABEL).trim() : ''
 }
 
-/** The area, or nothing when it holds nothing and asks for no ring. */
+/** The area, or nothing when it holds nothing and asks for no room. */
 export function tidyData(d: HoloDataArea | undefined): HoloDataArea | undefined {
-  if (!d || (!d.sources.length && d.outerMm == null)) return undefined
-  return { sources: d.sources.map((s) => ({ path: s.path })), ...(d.outerMm != null ? { outerMm: d.outerMm } : {}) }
+  if (!d || (!d.sources.length && d.roomBytes == null)) return undefined
+  return { sources: d.sources.map((s) => ({ path: s.path })), ...(d.roomBytes != null ? { roomBytes: d.roomBytes } : {}) }
 }
 
 /**
@@ -719,6 +720,9 @@ export function validateScene(raw: unknown): HoloScene {
 
 const asDistance = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.round(Math.min(600, Math.max(150, v))) : DEFAULT_DISTANCE_MM)
 
+/** Bytes of files the reference disc holds inside radius `r`, in whole MB. */
+const bytesWithin = (r: number) => Math.round((Math.max(0, r ** 2 - DEFAULT_DATA_INNER_MM ** 2) * REFERENCE_BYTES_PER_R2) / 2 ** 20) * 2 ** 20
+
 function asData(raw: unknown): HoloDataArea | undefined {
   const d = raw as Record<string, unknown> | null
   if (!d || typeof d !== 'object') return undefined
@@ -726,6 +730,10 @@ function asData(raw: unknown): HoloDataArea | undefined {
     .map((s) => (s as Record<string, unknown> | null)?.path)
     .filter((p): p is string => typeof p === 'string' && !!p)
     .map((path) => ({ path }))
-  const outerMm = typeof d.outerMm === 'number' && Number.isFinite(d.outerMm) ? d.outerMm : undefined
-  return tidyData({ sources, outerMm })
+  const given = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+  const outerMm = given(d.outerMm)
+  // Designs saved by 0.3.15 and before kept the radius it reached, on the reference disc.
+  const kept = given(d.roomBytes)
+  const roomBytes = kept != null ? Math.round(kept) : (outerMm == null ? undefined : bytesWithin(outerMm))
+  return tidyData({ sources, roomBytes })
 }

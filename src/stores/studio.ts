@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, readonly, ref, shallowRef, watch } from 'vue'
 import { call, CANCELLED, loadIndex, loadPreset } from '../api'
-import { cachedIndex, calibrationsFor, normalizeCode, type CatalogEntry } from '../catalog'
+import { cachedIndex, calibrationsFor, certainOf, normalizeCode, type CatalogEntry } from '../catalog'
 import { captureDrive, captureJob, recordDiag, recordFailure } from '../diag'
 import { midMismatch } from '../disc'
 import { isCd } from '../etaModel'
@@ -9,7 +9,7 @@ import { t } from '../i18n'
 import { notifyError } from '../notices'
 import { tutorialSession } from '../tutorial/tutorials'
 import type { DiscSizeCm } from '../holo/constants'
-import type { DiscGeometryPreset, DiscKind, OpticalDriveInfo, PresetLook } from '../types'
+import type { BurnRecord, DiscGeometryPreset, DiscKind, Drives, OpticalDriveInfo, PresetLook } from '../types'
 import type { BurnPlan } from './process'
 
 export type View = 'home' | 'models' | 'calibrate' | 'holo' | 'settings' | 'process'
@@ -103,6 +103,7 @@ export const useStudio = defineStore('studio', () => {
   const chosenDrive = ref(loadChosenDrive())
   /** More than one drive has been plugged in since the app opened, so pages say which one is in use. */
   const severalDrives = ref(false)
+  /** The calibration in use; empty while only the user can tell which is right. Set by `choosePreset`. */
   const presetId = ref('')
   const error = ref('')
   /** Name of the long job in flight; the machine has one drive and one output at a time. */
@@ -119,7 +120,7 @@ export const useStudio = defineStore('studio', () => {
   const codeFocus = ref(false)
 
   const drive = computed(() => drives.value.find((d) => keyOf(d) === driveKey.value) ?? null)
-  const preset = computed(() => presets.value.find((p) => p.id === presetId.value) ?? presets.value[0] ?? null)
+  const preset = computed(() => presets.value.find((p) => p.id === presetId.value) ?? null)
 
   /** The burn settings. */
   const config = ref(loadBurnSafety())
@@ -154,36 +155,37 @@ export const useStudio = defineStore('studio', () => {
     return d ? calibrationsFor(d.mediaId, presets.value, library.value).filter((c) => (c.preset.media === 'cd') === isCd(d)) : []
   })
 
-  // A disc put in is burned with the best rated calibration here made on its kind, unless the one
-  // in use is for it already. Once per disc: what the user picks after that stays.
+  const midNow = () => normalizeCode(drive.value?.mediaId ?? '')
+  /** The MID a calibration was last settled for. Kept while the drive reads or is empty, so the same kind of disc put back changes nothing. */
   let settledFor = ''
-  watch([() => normalizeCode(drive.value?.mediaId ?? ''), fitting, job] as const, ([mid, fits]) => {
-    if (!mid) settledFor = ''
-    if (!mid || mid === settledFor || job.value || !fits.length) return
+  /** The one in use was picked by the user, not filled in here. */
+  let picked = false
+
+  /** The user's own choice, which stays until a disc of another MID is put in; '' when the one in use is gone. */
+  function choosePreset(id: string) {
+    presetId.value = id
+    picked = !!id
+    settledFor = id ? midNow() || settledFor : ''
+  }
+
+  // A disc of another MID put in selects the calibration that is surely its own (`certainOf`), or
+  // none, and then the user picks by the code on the disc.
+  watch([midNow, fitting, job] as const, ([mid, fits]) => {
+    if (!mid || job.value || !fits.length || (mid === settledFor && preset.value)) return
+    const fresh = mid !== settledFor
     settledFor = mid
-    if (fits.some((c) => c.preset.id === preset.value?.id)) return
-    const first = (presetId.value = fits[0].preset.id)
-    if (fits.length < 2) return
+    if (picked && fits.some((c) => c.preset.id === presetId.value)) return
+    const first = (presetId.value = certainOf(fits)?.id ?? '')
+    picked = false
+    if (!fresh || !first || fits.length < 2) return
     // The ratings may not have been read yet, or be old: look again once they are.
     loadIndex()
       .then((entries) => {
         library.value = entries
-        if (!job.value && settledFor === mid && presetId.value === first) presetId.value = fitting.value[0]?.preset.id ?? first
+        if (!job.value && !picked && settledFor === mid && presetId.value === first) presetId.value = certainOf(fitting.value)?.id ?? first
       })
       .catch(() => {}) // Offline: chosen without them.
   })
-
-  // A calibration for the other kind of disc can only fail, so when the disc in the drive
-  // changes kind and exactly one calibration fits it, that one is selected.
-  watch(
-    // The calibrations may load after the drive is first seen.
-    [() => (drive.value && drive.value.disc !== 'none' && drive.value.disc !== 'unsupported' ? isCd(drive.value) : null), () => presets.value.length] as const,
-    ([cd]) => {
-      if (cd === null || (preset.value?.media === 'cd') === cd) return
-      const fits = presets.value.filter((p) => (p.media === 'cd') === cd)
-      if (fits.length === 1) presetId.value = fits[0].id
-    },
-  )
 
   // Every route into a page is recorded, so one back button serves the whole app.
   const trail = ref<View[]>([])
@@ -218,16 +220,15 @@ export const useStudio = defineStore('studio', () => {
     (disc) => {
       const d = drive.value
       const p = preset.value
-      if (!disc || !d || !p || job.value) return
+      if (!disc || !d || !presets.value.length || job.value) return
       // Burning asks about a mismatch itself, a new disc is calibrated whatever is
       // selected, and a tour is not cut short.
       if (view.value === 'process' || view.value === 'calibrate' || tutorialSession.value) return
-      if (isCd(d) !== (p.media === 'cd') || midMismatch(p.mediaId, d.mediaId)) view.value = 'models'
+      // With none selected, either several here may be the one, or there is nothing here for it.
+      if (p ? isCd(d) !== (p.media === 'cd') || midMismatch(p.mediaId, d.mediaId) : !fitting.value.length) view.value = 'models'
     },
     { flush: 'post' },
   )
-
-  /** The disc in the drive can be written over, so a bad burn costs time rather than a disc. */
 
   /** Names the drive itself, whatever disc is in it (`OpticalDriveInfo::key`). */
   function keyOf(d: OpticalDriveInfo) {
@@ -263,54 +264,39 @@ export const useStudio = defineStore('studio', () => {
     if (drive.value) lastModel = modelOf(drive.value)
   }
 
-  /** Answers in a row without a drive before it counts as gone. */
-  const MISSES_BEFORE_GONE = 3
-  let misses = 0
-  let lastDriveError = ''
+  let trouble: Drives['trouble'] = null
+  /** Takes up the drives as the app last saw them. */
+  function take(found: Drives) {
+    // Polled every few seconds: one entry per change, not a flood.
+    if (found.trouble && found.trouble !== trouble) {
+      recordDiag('drive', found.trouble, { drive: captureDrive(drive.value), view: view.value, ...(job.value ? { job: job.value } : {}) })
+    }
+    trouble = found.trouble
+    driveBusy.value = trouble === 'busy'
+    driveStuck.value = trouble === 'stuck'
+    drives.value = found.drives
+    settleDrive()
+  }
   /** `fresh` asks the drive about the disc even when it is the one already known: worth it
    *  for a user's refresh or the end of a job, not for the poll, which a slow disc would cost. */
   async function refreshDrives(fresh = false) {
-    let found: OpticalDriveInfo[] = []
-    let stuck = false
-    try {
-      found = await call<OpticalDriveInfo[]>('list_optical_drives', { fresh })
-      driveBusy.value = false
-      lastDriveError = ''
-    } catch (e) {
-      // Busy with its disc: the drive and disc are still what they were.
-      const message = String(e)
-      if (message === 'busy') {
-        if (!driveBusy.value) recordDiag('drive', 'busy', { drive: captureDrive(drive.value), view: view.value })
-        driveBusy.value = true
-        if (drives.value.length) return
-      } else {
-        // The system stopped answering about drives: the drive may well be plugged in.
-        stuck = true
-        // Polled every few seconds: one entry per transition into the stuck state, not a flood.
-        if (!driveStuck.value || message !== lastDriveError) {
-          recordFailure('drive', e, {
-            fresh,
-            view: view.value,
-            ...(job.value ? { job: job.value } : {}),
-            drive: captureDrive(drive.value),
-          })
-        }
-        lastDriveError = message
-      }
-    }
-    // A drive busy with a bad sector, or just let go by a job, misses an answer or two
-    // without being gone: keep what was known, and only believe it gone when it stays so.
-    if (!found.length && drives.value.length && ++misses < MISSES_BEFORE_GONE) return
-    if (found.length) misses = 0
-    drives.value = found
-    driveStuck.value = stuck
-    settleDrive()
+    take(await call<Drives>('list_optical_drives', { fresh }))
+  }
+  /** The drive in use once it knows its disc: the one wait there is before anything is done with it.
+   *  A tray that stays empty for `emptySeconds` is taken for empty. */
+  async function settle(emptySeconds = 0): Promise<OpticalDriveInfo | null> {
+    if (!driveKey.value) await refreshDrives(true)
+    if (driveKey.value) take(await call<Drives>('settle_drive', { driveKey: driveKey.value, emptySeconds }))
+    return drive.value
   }
 
   async function refreshPresets() {
     presets.value = await call<DiscGeometryPreset[]>('get_presets')
-    if (!preset.value && presets.value.length) presetId.value = presets.value[0].id
-    if (!presetId.value && presets.value.length) presetId.value = presets.value[0].id
+    // Something to look at until a disc says more; with calibrations for the disc in the drive, the watcher above decides.
+    if (!preset.value && !fitting.value.length) {
+      presetId.value = presets.value[0]?.id ?? ''
+      picked = false
+    }
   }
 
   /** Keeps a calibration of the library on this machine, under the same id. */
@@ -325,14 +311,14 @@ export const useStudio = defineStore('studio', () => {
   /** Opens the tray of the drive in use. */
   async function eject() {
     if (!drive.value) return
-    await call('eject_disc', { driveId: drive.value.id })
+    await call('eject_disc', { driveKey: drive.value.key })
     await refreshDrives(true)
   }
 
   /** A real burn finished with these parameters, of a design: only now may they be shared. */
-  async function markBurned(preset: DiscGeometryPreset) {
+  async function markBurned(preset: DiscGeometryPreset, burnRecord?: BurnRecord) {
     try {
-      await call('save_preset', { preset: { ...preset, burnedAt: new Date().toISOString() } })
+      await call('save_preset', { preset: { ...preset, burnedAt: new Date().toISOString(), burnRecord } })
       await refreshPresets()
     } catch (e) {
       // Only gates sharing later; the burn itself went fine.
@@ -370,5 +356,5 @@ export const useStudio = defineStore('studio', () => {
     }
   }
 
-  return { fitting, view, drives, driveStuck, driveBusy, presets, driveKey, presetId, drive, preset, config, designLocation, error, job, holo, calibration, canBack, back, pendingCode, discPreview, thanksOpen, codeFocus, severalDrives, chooseDrive, keyOf, refreshDrives, refreshPresets, download, eject, markBurned, run }
+  return { fitting, view, drives, driveStuck, driveBusy, presets, driveKey, presetId: readonly(presetId), choosePreset, drive, preset, config, designLocation, error, job, holo, calibration, canBack, back, pendingCode, discPreview, thanksOpen, codeFocus, severalDrives, chooseDrive, keyOf, take, refreshDrives, settle, refreshPresets, download, eject, markBurned, run }
 })

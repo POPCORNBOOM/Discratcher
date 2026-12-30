@@ -4,25 +4,25 @@
 mod community;
 mod depth_model;
 mod mcp;
+mod store;
 
 use disc_core::artwork::{self, ArtworkAnalysis};
 use disc_core::calib::disc_check::{self, DiscCheck, DiscKind};
 use disc_core::calib::ladder::{self, CalibrationResult, LadderConfig};
-use disc_core::drive::{self, burner, OpticalDriveInfo};
+use disc_core::drive::session::{self, Drives, Seen, Session};
 use disc_core::iso9660;
 use disc_core::media::Media;
 use disc_core::preset::DiscGeometryPreset;
 use disc_core::spiral::Spiral;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
 struct Studio {
     cancel: Arc<AtomicBool>,
-    /// Jobs holding a drive exclusively. Quitting waits for them to let go.
-    holding: Arc<AtomicUsize>,
 }
 
 fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
@@ -35,75 +35,69 @@ fn presets_path(app: &AppHandle) -> Result<PathBuf, String> {
     data_file(app, "presets.json")
 }
 
-/// Temp file then rename: a crash mid-write must not cost hours of measuring.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
-}
+type Presets = store::List<DiscGeometryPreset>;
 
-fn user_presets(app: &AppHandle) -> Result<Vec<DiscGeometryPreset>, String> {
-    match std::fs::read(presets_path(app)?) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("预设文件已损坏：{e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.to_string()),
+fn user_presets(app: &AppHandle) -> Result<Presets, String> {
+    let kept = Presets::read(&presets_path(app)?)?;
+    if let Some(aside) = &kept.aside {
+        let _ = app.emit("app://calibrations-damaged", aside.to_string_lossy());
     }
+    Ok(kept)
 }
 
-fn write_presets(app: &AppHandle, v: &[DiscGeometryPreset]) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
-    write_atomic(&presets_path(app)?, &text)
+fn log_path(app: &AppHandle) -> Result<PathBuf, String> {
+    data_file(app, "calibrations.json")
 }
 
-fn calibration_log(app: &AppHandle) -> Result<Vec<serde_json::Value>, String> {
-    match std::fs::read(data_file(app, "calibrations.json")?) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("标定记录已损坏：{e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn write_calibration_log(app: &AppHandle, log: &[serde_json::Value]) -> Result<(), String> {
-    let text = serde_json::to_vec_pretty(log).map_err(|e| e.to_string())?;
-    write_atomic(&data_file(app, "calibrations.json")?, &text)
+fn calibration_log(app: &AppHandle) -> Result<store::List<serde_json::Value>, String> {
+    store::List::read(&log_path(app)?)
 }
 
 /// One calibration attempt, kept whatever its outcome; the rung timings can refit the ETA model.
 #[tauri::command]
 fn add_calibration_record(app: AppHandle, record: serde_json::Value) -> Result<(), String> {
     let mut log = calibration_log(&app)?;
-    log.push(record);
-    write_calibration_log(&app, &log)
+    log.items.push(record);
+    log.write(&log_path(&app)?)
 }
 
 /// Probing a drive costs tens of milliseconds, and the page asks every three
 /// seconds, so it runs on a blocking thread rather than the UI one.
 #[tauri::command]
-async fn list_optical_drives(fresh: Option<bool>) -> Result<Vec<OpticalDriveInfo>, String> {
+async fn list_optical_drives(fresh: Option<bool>) -> Result<Drives, String> {
+    // A disc the drive struggles to read answers drutil in seconds, so a poll reads the
+    // one already known; only a user's refresh or the end of a job asks the drive again.
+    blocking(move || Ok(session::look(fresh.unwrap_or(false)))).await
+}
+
+/// Waits until the drive knows its disc and gives the drives as they are then. An empty tray is
+/// an answer at once, or after `empty_seconds` for a drive that may only not have found its disc yet.
+#[tauri::command]
+async fn settle_drive(app: AppHandle, state: State<'_, Studio>, drive_key: String, empty_seconds: Option<u64>) -> Result<Drives, String> {
+    let cancel = fresh_cancel(&state);
     blocking(move || {
-        // A disc the drive struggles to read answers drutil in seconds, so a poll reads the
-        // one already known; only a user's refresh or the end of a job asks the drive again.
-        let drives = if fresh.unwrap_or(false) { drive::list_drives_fresh() } else { drive::list_drives() };
-        // An empty list from a service that stopped answering is not "no drive".
-        if drives.is_empty() && drive::stuck() {
-            return Err("stuck".into());
-        }
-        // Nor is one from a drive busy with its disc: the page keeps what it last saw.
-        if drives.is_empty() && drive::busy() {
-            return Err("busy".into());
-        }
-        Ok(drives)
+        let wait = &mut waiting(&app);
+        Session::claim(&drive_key, &cancel)?.settle(Duration::from_secs(empty_seconds.unwrap_or(0)), &cancel, wait)?;
+        Ok(session::known())
     })
     .await
+}
+
+/// Tells the page what the drive is being waited for, and for how many seconds it has been that.
+fn waiting(app: &AppHandle) -> impl FnMut(Seen, Duration) + '_ {
+    |seen, so_far| {
+        let _ = app.emit("drive://waiting", (seen, so_far.as_secs()));
+    }
 }
 
 #[tauri::command]
 fn get_presets(app: AppHandle) -> Result<Vec<DiscGeometryPreset>, String> {
     let mut v = user_presets(&app)?;
-    if correct_from_records(&mut v, &calibration_log(&app).unwrap_or_default()) {
-        write_presets(&app, &v)?;
+    let changed = calibration_log(&app).is_ok_and(|log| correct_from_records(&mut v.items, &log.items));
+    if changed {
+        v.write(&presets_path(&app)?)?;
     }
-    Ok(v)
+    Ok(v.items)
 }
 
 /// Calibrations made before angle corrections were kept get one from the rungs their
@@ -144,18 +138,18 @@ fn save_preset(app: AppHandle, preset: DiscGeometryPreset) -> Result<(), String>
     Spiral::new(preset.spiral_params())?;
     disc_core::calib::correction::check(&preset.angle_correction)?;
     let mut v = user_presets(&app)?;
-    match v.iter_mut().find(|p| p.id == preset.id) {
+    match v.items.iter_mut().find(|p| p.id == preset.id) {
         Some(p) => *p = preset,
-        None => v.push(preset),
+        None => v.items.push(preset),
     }
-    write_presets(&app, &v)
+    v.write(&presets_path(&app)?)
 }
 
 /// One calibration, written where the user points, so it can be carried to another machine.
 #[tauri::command]
 fn export_preset(path: String, preset: DiscGeometryPreset) -> Result<(), String> {
     let text = serde_json::to_vec_pretty(&preset).map_err(|e| e.to_string())?;
-    write_atomic(Path::new(&path), &text)
+    store::write_atomic(Path::new(&path), &text)
 }
 
 /// A DVD calibration as a DiscImageStudio preset. Returns the degrees left out because
@@ -163,7 +157,7 @@ fn export_preset(path: String, preset: DiscGeometryPreset) -> Result<(), String>
 #[tauri::command]
 fn export_dis_preset(path: String, preset: DiscGeometryPreset, name: String) -> Result<f64, String> {
     let out = disc_core::preset::to_dis(&preset, &name)?;
-    write_atomic(Path::new(&path), out.json.as_bytes())?;
+    store::write_atomic(Path::new(&path), out.json.as_bytes())?;
     Ok(out.dropped_deg)
 }
 
@@ -183,8 +177,8 @@ fn complete_preset(preset: DiscGeometryPreset) -> Result<DiscGeometryPreset, Str
 #[tauri::command]
 fn delete_preset(app: AppHandle, id: String) -> Result<(), String> {
     let mut v = user_presets(&app)?;
-    v.retain(|p| p.id != id);
-    write_presets(&app, &v)
+    v.items.retain(|p| p.id != id);
+    v.write(&presets_path(&app)?)
 }
 
 #[tauri::command]
@@ -197,30 +191,10 @@ fn fresh_cancel(state: &State<Studio>) -> Arc<AtomicBool> {
     state.cancel.clone()
 }
 
-/// Counts a job as holding the drive for as long as it lives. Declared before the drive, so
-/// it is dropped after it: the count falls only once the drive is released and remounted.
-struct Holding(Arc<AtomicUsize>);
-
-impl Holding {
-    fn new(state: &State<Studio>) -> Self {
-        state.holding.fetch_add(1, Ordering::SeqCst);
-        Self(state.holding.clone())
-    }
-}
-
-impl Drop for Holding {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
 /// How long quitting waits for a job to release the drive. A timed read gives up after 30 s,
 /// but the ladder checks for cancel between reads, which take milliseconds.
-const RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
-/// Quitting while a job holds the drive would leave the drive held and the disc unmounted:
-/// the tray then will not open until the drive is replugged. So the job is cancelled, the
-/// window goes away at once, and the app exits once the drive is let go.
 /// The designer holds changes not yet saved: closing the window or quitting asks the page first.
 static UNSAVED: AtomicBool = AtomicBool::new(false);
 
@@ -246,23 +220,32 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// The app is on its way out: work the user cannot stop does not go on either.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+/// Quitting has waited for the drive as long as it will.
+static RELEASED: AtomicBool = AtomicBool::new(false);
+
+/// Quitting while a job holds the drive would leave the drive held and the disc unmounted:
+/// the tray then will not open until the drive is replugged. So the job is cancelled, the
+/// window goes away at once, and the app exits once the drive is let go.
 fn release_then_exit(app: &AppHandle) -> bool {
     let state = app.state::<Studio>();
-    if state.holding.load(Ordering::SeqCst) == 0 {
+    if !session::working() || RELEASED.load(Ordering::SeqCst) {
         return false;
     }
     state.cancel.store(true, Ordering::Relaxed);
+    QUITTING.store(true, Ordering::Relaxed);
     for w in app.webview_windows().values() {
         let _ = w.hide();
     }
-    let (app, holding) = (app.clone(), state.holding.clone());
+    let app = app.clone();
     std::thread::spawn(move || {
         let began = std::time::Instant::now();
-        while holding.load(Ordering::SeqCst) > 0 && began.elapsed() < RELEASE_WAIT {
-            std::thread::sleep(std::time::Duration::from_millis(50));
+        while session::working() && began.elapsed() < RELEASE_WAIT {
+            std::thread::sleep(Duration::from_millis(50));
         }
         // Counted as released from here on, so the exit this asks for goes through.
-        holding.store(0, Ordering::SeqCst);
+        RELEASED.store(true, Ordering::SeqCst);
         app.exit(0);
     });
     true
@@ -345,7 +328,7 @@ fn set_temp_dir(app: AppHandle, path: Option<String>) -> Result<TempDirInfo, Str
             let probe = ours.join(".write-test");
             std::fs::write(&probe, b"").map_err(|e| format!("所选文件夹无法写入：{e}"))?;
             let _ = std::fs::remove_file(probe);
-            write_atomic(&file, &serde_json::to_vec_pretty(&serde_json::json!({ "path": p })).map_err(|e| e.to_string())?)?;
+            store::write_atomic(&file, &serde_json::to_vec_pretty(&serde_json::json!({ "path": p })).map_err(|e| e.to_string())?)?;
         }
         None => match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
@@ -391,29 +374,26 @@ async fn generate_calibration_iso(app: AppHandle, output_path: String, total_sec
     .await
 }
 
-/// The disc family, from the type the page already holds. Asking the drive again here
-/// fails: for a few seconds after a pass-through session ends, macOS lists the drive
-/// without its disc (seen on the GUD1N between the inspection and the check).
-fn media_of(media_type: &str) -> Result<Media, String> {
-    Media::of_type(media_type).ok_or_else(|| format!("目前只支持 DVD 和 CD 光盘，这张是 {media_type}"))
+/// The disc family, as the drive settled on it.
+fn media_of(s: &Session) -> Result<Media, String> {
+    let media_type = &s.drive.media_type;
+    Media::of_type(media_type).ok_or_else(|| if s.drive.media_present { format!("目前只支持 DVD 和 CD 光盘，这张是 {media_type}") } else { "光驱里没有光盘".into() })
 }
 
 #[tauri::command]
 async fn start_calibration(
     app: AppHandle,
     state: State<'_, Studio>,
-    drive_id: String,
-    media_type: String,
+    drive_key: String,
     max_targets: usize,
     reps: usize,
     range_pct: (f64, f64),
 ) -> Result<CalibrationResult, String> {
     let cancel = fresh_cancel(&state);
-    let held = Holding::new(&state);
     blocking(move || {
-        let _held = held;
-        let media = media_of(&media_type)?;
-        let mut d = drive::open_timed(&drive_id)?;
+        let s = Session::begin(&drive_key, &cancel, &mut waiting(&app))?;
+        let media = media_of(&s)?;
+        let mut d = s.open_timed()?;
         let image_sectors = if media == Media::Cd { disc_check::calibration_sectors(d.as_mut()) } else { None };
         let cfg = LadderConfig { max_targets, reps, range_pct, media, image_sectors, ..Default::default() };
         let a = app.clone();
@@ -431,6 +411,10 @@ async fn start_calibration(
                 let _ = a.emit("calib://diag", e);
             },
         )
+        .map(|mut r| {
+            r.preset.measured_with = app_version();
+            r
+        })
     })
     .await
 }
@@ -440,12 +424,44 @@ async fn start_calibration(
 struct SystemInfo {
     os: String,
     arch: String,
+    /// The system and its major version, such as `Windows 11`.
+    system: String,
+    app_version: String,
 }
 
-/// The platform this build runs on, for issue reports.
+/// This version; a development build says so, being neither the release of that number nor the next.
+fn app_version() -> String {
+    let v = env!("CARGO_PKG_VERSION");
+    if cfg!(debug_assertions) { format!("{v}-dev") } else { v.into() }
+}
+
+/// The system's name and major version: enough to tell setups apart, and nothing about this machine.
+#[cfg(target_os = "windows")]
+fn system_name() -> String {
+    let v = windows_version::OsVersion::current();
+    // Windows 11 still calls itself 10.0; its builds start at 22000.
+    if v.major == 10 && v.build >= 22_000 { "Windows 11".into() } else { format!("Windows {}", v.major) }
+}
+
+#[cfg(target_os = "macos")]
+fn system_name() -> String {
+    let out = std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output();
+    let version = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    format!("macOS {}", version.trim().split('.').next().unwrap_or_default()).trim_end().into()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn system_name() -> String {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let field = |key: &str| release.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+    let (name, version) = (field("NAME="), field("VERSION_ID="));
+    if name.is_empty() { "Linux".into() } else { format!("{name} {version}").trim_end().into() }
+}
+
+/// This version and what it runs on, for issue reports and burn records.
 #[tauri::command]
 fn system_info() -> SystemInfo {
-    SystemInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() }
+    SystemInfo { os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(), system: system_name(), app_version: app_version() }
 }
 
 /// The in-memory trace of recent low-level steps, for issue reports.
@@ -485,7 +501,7 @@ fn user_locales(app: AppHandle, template: String) -> Result<UserLocales, String>
     // Made at once, so there is a folder to open and drop files into.
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut problems = Vec::new();
-    if let Err(e) = write_atomic(&dir.join(LOCALE_TEMPLATE), template.as_bytes()) {
+    if let Err(e) = store::write_atomic(&dir.join(LOCALE_TEMPLATE), template.as_bytes()) {
         problems.push(format!("{LOCALE_TEMPLATE}: {e}"));
     }
     let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -516,31 +532,35 @@ fn user_locales(app: AppHandle, template: String) -> Result<UserLocales, String>
 
 /// Opens the tray. Writes nothing.
 #[tauri::command]
-async fn eject_disc(drive_id: String) -> Result<(), String> {
-    blocking(move || drive::eject(&drive_id)).await
+async fn eject_disc(drive_key: String) -> Result<(), String> {
+    blocking(move || Session::claim(&drive_key, &QUITTING)?.eject()).await
 }
 
 /// What the drive holds, for deciding whether calibrating starts with a burn.
 #[tauri::command]
-async fn inspect_disc(state: State<'_, Studio>, drive_id: String) -> Result<DiscKind, String> {
-    // Reading a CD takes it off the desktop until the read lets go: quitting waits for that.
-    let held = Holding::new(&state);
+async fn inspect_disc(drive_key: String) -> Result<DiscKind, String> {
+    blocking(move || Ok(disc_check::inspect(&Session::begin(&drive_key, &QUITTING, &mut |_, _| {})?))).await
+}
+
+/// Waits for the disc just burned to read again and says what it holds. Only reads.
+#[tauri::command]
+async fn inspect_burned_disc(app: AppHandle, state: State<'_, Studio>, drive_key: String) -> Result<DiscKind, String> {
+    let cancel = fresh_cancel(&state);
     blocking(move || {
-        let _held = held;
-        disc_check::inspect(&drive_id)
+        let wait = &mut waiting(&app);
+        Session::claim(&drive_key, &cancel)?.burned(&cancel, wait)
     })
     .await
 }
 
 /// Reads a burned calibration disc back before it is timed. Only reads.
 #[tauri::command]
-async fn check_calibration_disc(app: AppHandle, state: State<'_, Studio>, drive_id: String, media_type: String) -> Result<DiscCheck, String> {
+async fn check_calibration_disc(app: AppHandle, state: State<'_, Studio>, drive_key: String) -> Result<DiscCheck, String> {
     let cancel = fresh_cancel(&state);
-    let held = Holding::new(&state);
     blocking(move || {
-        let _held = held;
-        let media = media_of(&media_type)?;
-        let mut d = drive::open_timed(&drive_id)?;
+        let s = Session::begin(&drive_key, &cancel, &mut waiting(&app))?;
+        let media = media_of(&s)?;
+        let mut d = s.open_timed()?;
         disc_check::check_calibration_disc(d.as_mut(), media, &cancel, &mut |p| {
             let _ = app.emit("calib://check", p);
         })
@@ -583,7 +603,7 @@ fn solved_scene(
     let shared = design::codebook_for(scene, preset);
     // The picture is solved outside the data ring. A file gone missing shows when burning,
     // not as a preview that stops working.
-    let planned = disc_core::holo::data_area::plan_scene(scene, preset, preset.image_sectors(None)).ok().flatten();
+    let planned = disc_core::holo::data_area::plan_scene(scene, preset, disc_core::drive::standard_image_sectors(preset.media, preset.mini())).ok().flatten();
     let drawn = disc_core::holo::data_area::picture_preset(preset, planned.as_ref());
     let s = turntable::solve(scene, options, &shared.0, &shared.1, &drawn)?;
     *LAST.lock().unwrap() = Some((key, s.clone()));
@@ -626,7 +646,7 @@ fn solved_scene_reloads_an_edited_model() {
 #[tauri::command]
 async fn holo_data_area(data: disc_core::holo::data_area::DataArea, preset: DiscGeometryPreset) -> Result<Option<disc_core::holo::data_area::DataSummary>, String> {
     blocking(move || {
-        let image_sectors = preset.image_sectors(None);
+        let image_sectors = disc_core::drive::standard_image_sectors(preset.media, preset.mini());
         Ok(disc_core::holo::data_area::plan(&data, &preset, image_sectors, disc_core::iso9660::HOLO_VOLUME)?.map(|p| p.summary))
     })
     .await
@@ -693,11 +713,11 @@ async fn holo_build_scene_iso(
     preset: DiscGeometryPreset,
     max_dark_duty_cycle: f64,
     output_iso_path: String,
-    disc_image: Option<u32>,
+    image: disc_core::drive::ImageFor,
 ) -> Result<disc_core::holo::design::DesignSummary, String> {
     let cancel = fresh_cancel(&state);
     blocking(move || {
-        let image_sectors = preset.image_sectors(disc_image);
+        let image_sectors = image.sectors(preset.media, preset.mini())?;
         let s = solved_scene(&scene, &options, &preset)?;
         let shared = disc_core::holo::design::codebook_for(&scene, &preset);
         // Flat pictures at full size.
@@ -1012,65 +1032,26 @@ async fn design_template_open(app: AppHandle, name: String) -> Result<OpenedDesi
     blocking(move || Ok(OpenedDesign { scene: disc_core::holo::project::open_template(&root, &name)?, dir: None, thumbs_current: false })).await
 }
 
+/// Writes the image to the disc the user agreed to, and to no other.
 #[tauri::command]
-async fn burn_iso_to_drive(
-    app: AppHandle,
-    state: State<'_, Studio>,
-    drive_id: String,
-    iso_path: String,
-    speed: u8,
-    verify: bool,
-    overwrite_id: Option<String>,
-) -> Result<(), String> {
+async fn burn_iso_to_drive(app: AppHandle, state: State<'_, Studio>, drive_key: String, disc_id: Option<String>, iso_path: String, speed: u8, verify: bool) -> Result<(), String> {
     let cancel = fresh_cancel(&state);
-    // Quitting mid-burn stops the burner and waits for it, rather than leave it writing alone.
-    let held = Holding::new(&state);
     blocking(move || {
-        let _held = held;
-        // Base both the size check and the erase decision on the same fresh report.
-        let disc = drive::check_burnable(&drive_id, &iso_path, overwrite_id.as_deref())?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err("已取消".into());
-        }
-        if disc == drive::DiscUse::Erasable && drive::erases_before_burn() {
-            drive::erase(&drive_id, &cancel, &mut |p| {
-                let _ = app.emit("burn://progress", p);
-            })?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err("已取消".into());
-            }
-        }
-        // Windows burns inside the app: IMAPI2 is called straight from Rust, so progress
-        // arrives from the drive and no window or helper process is involved.
-        #[cfg(target_os = "windows")]
-        {
-            let reporter = app.clone();
-            return disc_core::drive::windows::burn(&drive_id, &iso_path, speed, verify, cancel, move |percent, phase| {
-                let p = burner::BurnProgress { percent: Some(percent), message: phase.to_string(), ..Default::default() };
-                let _ = reporter.emit("burn://progress", p);
-            });
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let argv = burner::burn_command(&drive_id, &iso_path, speed, verify, disc)?;
-            let mut emit = |p: burner::BurnProgress| {
-                let _ = app.emit("burn://progress", p);
-            };
-            burner::burn(&argv, &cancel, &mut emit)
-        }
+        let s = Session::begin(&drive_key, &cancel, &mut waiting(&app))?;
+        s.burn(disc_id.as_deref(), &iso_path, speed, verify, cancel, move |p| {
+            let _ = app.emit("burn://progress", p);
+        })
     })
     .await
 }
 
-/// Erases a written rewritable disc, with nothing burned after.
+/// Erases the written rewritable disc the user agreed to, and gives the drives as they are after.
 #[tauri::command]
-async fn erase_disc(state: State<'_, Studio>, drive_id: String, overwrite_id: Option<String>) -> Result<(), String> {
+async fn erase_disc(app: AppHandle, state: State<'_, Studio>, drive_key: String, disc_id: Option<String>) -> Result<Drives, String> {
     let cancel = fresh_cancel(&state);
-    let held = Holding::new(&state);
     blocking(move || {
-        let _held = held;
-        drive::check_erasable(&drive_id, overwrite_id.as_deref())?;
-        drive::erase(&drive_id, &cancel, &mut |_| {})
+        Session::begin(&drive_key, &cancel, &mut waiting(&app))?.erase(disc_id.as_deref(), &cancel, &mut waiting(&app))?;
+        Ok(session::known())
     })
     .await
 }
@@ -1091,6 +1072,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_optical_drives,
+            settle_drive,
             get_presets,
             save_preset,
             delete_preset,
@@ -1104,6 +1086,7 @@ pub fn run() {
             generate_calibration_iso,
             start_calibration,
             inspect_disc,
+            inspect_burned_disc,
             eject_disc,
             erase_disc,
             user_locales,

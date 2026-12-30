@@ -1,5 +1,5 @@
 <template>
-  <div class="sel" :class="{ open }">
+  <div class="sel" :class="{ open, warn }">
     <div v-if="filterable" ref="trigger" class="trigger typing" :class="{ disabled }">
       <input
         ref="input"
@@ -83,7 +83,17 @@ export interface UiSelectOption {
 }
 
 const props = withDefaults(
-  defineProps<{ modelValue: string; options: readonly UiSelectOption[]; label: string; placeholder?: string; emptyText?: string; disabled?: boolean; filterable?: boolean }>(),
+  defineProps<{
+    modelValue: string
+    options: readonly UiSelectOption[]
+    label: string
+    placeholder?: string
+    emptyText?: string
+    disabled?: boolean
+    filterable?: boolean
+    /** Marks a choice the user still has to make. */
+    warn?: boolean
+  }>(),
   { placeholder: undefined, emptyText: undefined },
 )
 const emit = defineEmits<{ 'update:modelValue': [string]; preview: [string | null] }>()
@@ -249,12 +259,13 @@ onBeforeUnmount(() => {
 .trigger:hover:not(:disabled) { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
 .typing { cursor: text; }
 .typing.disabled { opacity: var(--oc-opacity-disabled); }
-.typed { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; }
+.typed { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; text-overflow: ellipsis; }
 .typed:focus-visible { box-shadow: none; }
 .typed::placeholder { color: var(--oc-fg-default); }
 .typing:focus-within { box-shadow: var(--oc-focus-ring); }
 .typing:focus-within .typed::placeholder { color: var(--oc-fg-muted); }
 .trigger:disabled { opacity: var(--oc-opacity-disabled); }
+.sel.warn .trigger { background-color: var(--oc-bg-warning-subtle); box-shadow: inset 0 0 0 1px var(--oc-fg-warning); }
 .sel.open .trigger { box-shadow: var(--oc-focus-ring); }
 .value { flex: 1; min-width: 0; }
 .empty { color: var(--oc-fg-muted); }
@@ -265,6 +276,6 @@ onBeforeUnmount(() => {
 .option:disabled { opacity: var(--oc-opacity-disabled); }
 .option.selected { background-color: var(--oc-bg-selected); }
 .option.active:not(:disabled) { background-image: linear-gradient(var(--oc-bg-hover), var(--oc-bg-hover)); }
-.option svg { flex: none; color: var(--oc-fg-accent); }
+.option svg { flex: none; color: var(--oc-fg-primary); }
 .none { padding: var(--oc-space-sm); text-align: center; }
 </style>

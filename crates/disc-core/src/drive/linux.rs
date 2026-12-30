@@ -192,7 +192,16 @@ impl TimedDrive for LinuxDrive {
 
 pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
     let file = std::fs::File::open(id).map_err(|e| format!("打不开 {id}：{e}"))?;
-    Ok(Box::new(LinuxDrive { file, epoch: Instant::now() }))
+    let mut drive = LinuxDrive { file, epoch: Instant::now() };
+    super::wait_ready(
+        || match drive.transfer_once(&[0; 6], None, 5_000) {
+            Ok(_) => Ok(()),
+            Err(SgError::Scsi { sense_key, asc, .. }) => Err(Some((sense_key, asc))),
+            Err(_) => Err(None),
+        },
+        || std::thread::sleep(super::READY_STEP),
+    );
+    Ok(Box::new(drive))
 }
 
 pub fn eject(id: &str) -> Result<(), String> {
@@ -256,6 +265,11 @@ fn probe(info: &mut OpticalDriveInfo, mut read: impl FnMut(&[u8], usize) -> Quer
             mmc::parse_capacity(b)
         }
     });
+    // What a blank disc has free is what the burner goes by; only without that is the format asked.
+    if free.is_none() && super::can_rewrite(kind) {
+        let formats = read(&mmc::READ_FORMAT_CAPACITIES, mmc::FORMAT_CAPACITIES_BYTES).bytes();
+        info.total_sectors = super::rewritable_room(mmc::parse_full_format(&formats).unwrap_or(0), info.total_sectors);
+    }
 
     if kind.starts_with("DVD") {
         let structure = read(&mmc::read_disc_structure(0, 4096), 4096).bytes();
@@ -313,9 +327,7 @@ pub fn list(force: bool) -> Vec<OpticalDriveInfo> {
         if let Ok(file) = std::fs::File::options().read(true).custom_flags(libc::O_NONBLOCK).open(&info.id) {
             let mut drive = LinuxDrive { file, epoch: Instant::now() };
             let cacheable = probe(&mut info, |cmd, len| drive.query(cmd, len));
-            if !info.probing && !info.is_blank && super::can_rewrite(&info.media_type) {
-                info.overwrite_id = seq.map(|n| format!("{}:{n}", info.id));
-            }
+            info.disc_id = seq.filter(|_| info.media_present).map(|n| n.to_string());
             if let Some(n) = seq.filter(|_| cacheable) {
                 next.push((n, info.clone()));
             }
@@ -372,7 +384,9 @@ mod tests {
         // Relevant fields from an SU-208GB's replies for a recorded DVD+RW.
         let d = report(0x001a, |cdb| match cdb[0] {
             0x51 => vec![0, 32, 0x1e, 1, 1, 1, 1, 0x21, 0, 0, 0, 0],
-            0x25 => vec![0, 0x23, 0x05, 0x3f, 0, 0, 8, 0],
+            // Only this much of it formatted, on a disc that holds 2,295,104.
+            0x25 => vec![0, 0x22, 0x3e, 0xbf, 0, 0, 8, 0],
+            0x23 => vec![0, 0, 0, 16, 0, 0x22, 0x3e, 0xc0, 2, 0, 8, 0, 0, 0x23, 0x05, 0x40, 0x98, 0, 0, 0],
             0xad => {
                 let mut b = vec![0; 23];
                 b.extend_from_slice(b"MKM\0\0\0\0\0A02");
@@ -411,7 +425,6 @@ mod tests {
         let blank = report(0x001a, |cdb| if cdb[0] == 0x51 { vec![0, 32, 0x10] } else { vec![] });
         assert!(blank.rewritable && blank.is_blank);
         assert_eq!(blank.disc, DiscUse::Blank);
-        assert!(blank.overwrite_id.is_none());
     }
 
     #[test]
@@ -477,7 +490,8 @@ mod tests {
             }
         });
         assert_eq!(rw.disc, DiscUse::Blank);
-        assert_eq!(rw.image_sectors, crate::media::Media::Dvd.nominal_room());
+        // It answered nothing about its size, so none is made up.
+        assert_eq!(rw.image_sectors, 0);
         assert!(rw_cached);
     }
 

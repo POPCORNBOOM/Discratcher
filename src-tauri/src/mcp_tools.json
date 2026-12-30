@@ -195,9 +195,9 @@
        },
        "description": "All the files and folders, by absolute path; [] for none."
       },
-      "outerMm": {
-       "type": "number",
-       "description": "Where that ring ends, radius; 0 fits it to the files.",
+      "roomBytes": {
+       "type": "integer",
+       "description": "Bytes of files to keep room for, more if the files need it; 0 fits it to the files. How far out that reaches depends on the calibration.",
        "minimum": 0
       }
      },

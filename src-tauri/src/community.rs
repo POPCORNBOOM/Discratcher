@@ -117,7 +117,7 @@ pub async fn community_index(app: AppHandle, latest: Option<bool>) -> Result<Lis
 #[tauri::command]
 pub async fn community_thumb(app: AppHandle, path: String) -> Result<String, String> {
     if !path.starts_with("thumbs/") || path.contains("..") || path.contains('\\') {
-        return Err("缩略图路径无效".into());
+        return Err(disc_core::internal("缩略图路径无效"));
     }
     let kept = root(&app)?.join(&path);
     let bytes = match std::fs::read(&kept) {
@@ -159,7 +159,7 @@ pub async fn community_template_download(app: AppHandle, template: Template) -> 
 /// submission form; `thumb` is a PNG data URL. Returns where it is.
 #[tauri::command]
 pub async fn community_export(app: AppHandle, scene: disc_core::holo::model3d::Scene, name: String, description: String, thumb: String) -> Result<String, String> {
-    let png = thumb.split_once("base64,").map(|(_, b)| b).ok_or("缩略图无效")?;
+    let png = thumb.split_once("base64,").map(|(_, b)| b).ok_or_else(|| disc_core::internal("缩略图不是数据网址"))?;
     let png = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| e.to_string())?;
     let dir = crate::cache_root(&app)?.join("submissions");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

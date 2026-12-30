@@ -8,16 +8,20 @@ import { say, t, type Text } from '../i18n'
 import { useEta } from '../eta'
 import { burnSeconds, COMPOSE_SECONDS, isCd } from '../etaModel'
 import { driveScope, learnedSeconds, recordRun } from '../timings'
-import { notifySuccess } from '../notices'
+import { notifyError, notifySuccess, notifyWarning } from '../notices'
 import { countForStar } from '../starPrompt'
 import { removeTask, setTask } from '../tasks'
-import type { BurnProgress, DiscGeometryPreset } from '../types'
+import type { BurnProgress, BurnRecord, DiscGeometryPreset, Drives, OpticalDriveInfo, Seen } from '../types'
 import type { HoloMode } from '../holo/scene'
 import type { Vec3 } from '../holo/constants'
-import { canBurn, midMismatch } from '../disc'
+import { burnSpeeds, canBurn, driveModelOf, midMismatch, settledSpeed, sizeUnknown } from '../disc'
 import { useStudio } from './studio'
 
 const TASK_KEY = 'process'
+/** How long a drive in the middle of a job may show no disc before there is none, seconds. */
+const REREAD_SECONDS = 30
+/** And before it is taken to have let the disc out. */
+const EJECTED_SECONDS = 20
 /** A quick erase of a written DVD+RW, start to finish; diskutil reports no percentage. */
 const ERASE_SECONDS = 60
 
@@ -36,7 +40,7 @@ export interface ProcessStep {
    * A step that names it is timed, and its estimate learns from earlier steps of the same
    * kind (`timings.ts`).
    */
-  timing?: () => { key: string; scope: string }
+  timing?: () => { key: string; scope: string } | undefined
   /** Stopping here costs the user a disc, so stopping has to be confirmed. */
   dangerous?: () => boolean
   run: (ctx: StepContext) => Promise<unknown>
@@ -46,7 +50,7 @@ export interface ProcessRedo {
   label: Text
   /** Why this one click is enough, said right where the failure is. */
   note: Text
-  /** Burns the disc again: offered only while the disc in the drive is rewritable and burnable. */
+  /** Burns the disc: offered only while the one in the drive still can be. */
   writes?: boolean
   run: () => void
 }
@@ -78,13 +82,14 @@ export interface ProcessRequest {
   writes: boolean
   /** Counts towards the star prompt without writing a disc: measuring a calibration disc. */
   counts?: boolean
-  /** What to do instead of walking away when this fails, when that can still help: one
-   *  offer for the whole job, or one per step that failed. */
-  redo?: ProcessRedo | ((failedStep: number) => ProcessRedo | undefined)
+  /** What to do instead of walking away when this fails, by the step that failed, when that can still help. */
+  redo?: (failedStep: number) => ProcessRedo
   /** Asked when 开始刻录 is pressed: the steps for the disc as it is then, not when the page opened. */
   restep?: () => Promise<Pick<ProcessRequest, 'steps' | 'writeStep'>>
   /** Takes up the calibration selected now; false when it cannot be burned with. */
   recalibrate?: () => boolean
+  /** Burns with the calibration selected, which the page then shows and lets the user change. */
+  usesCalibration?: boolean
   /** Why the disc in the drive cannot take this job's image at all; empty when it can. */
   wrongDisc?: () => string
   steps: ProcessStep[]
@@ -94,7 +99,7 @@ export interface ProcessRequest {
   /** A calibration of the user's own that this job used; offered for sharing after a real burn. */
   shareable?: DiscGeometryPreset
   /** Called once a real burn (not a test burn, not the virtual drive) has finished. */
-  onBurned?: () => void
+  onBurned?: (record?: BurnRecord) => void
   cleanup?: () => Promise<unknown>
   onDone?: () => void
   /** What the calibration was measured on, named by its MID; a mismatch asks before burning. */
@@ -116,10 +121,11 @@ export interface BurnPlan {
   note: Text
   fileName: string
   prepareLabel: Text
-  prepare: (path: string, ctx: StepContext) => Promise<unknown>
+  /** Makes the image at `path`, `sectors` long: what the disc in the drive takes. */
+  prepare: (path: string, ctx: StepContext, sectors: number) => Promise<unknown>
   rateIssue?: string
   shareable?: DiscGeometryPreset
-  onBurned?: () => void
+  onBurned?: (record?: BurnRecord) => void
   onDone?: () => void
   /** Show how to look at the burned hologram on the burn screen. */
   viewing?: ViewingSetup[]
@@ -130,11 +136,6 @@ export interface BurnPlan {
   remake?: () => BurnPlan | null
   /** Work on the burned disc that belongs to the same job, such as measuring it. */
   after?: ProcessStep[]
-  /**
-   * The disc family the image is made for, null while not yet known. Left out, it is the
-   * selected calibration's; a calibration image is made for whatever disc is in the drive.
-   */
-  family?: () => DiscFamily | null
   doneMessage?: Text
 }
 
@@ -157,6 +158,8 @@ export const useProcess = defineStore('process', () => {
   const burned = ref(false)
   /** Share of the disc written so far, 0 to 1; never goes back, like the dye. */
   const written = ref(0)
+  /** What the last write was done with, taken as it began: the disc may be out by the time it is asked for. */
+  const burnRecord = shallowRef<BurnRecord>()
   const burnSettings = reactive({ speed: 4, verify: false })
   /** A question a running step cannot answer itself; the page renders it as a dialog. */
   const pendingAsk = ref<{ question: string; /** Left out when going on as it is would only fail. */ accept?: string; /** Another calibration can be picked instead. */ switches?: boolean } | null>(null)
@@ -165,8 +168,6 @@ export const useProcess = defineStore('process', () => {
   let midAccepted = ''
   // For the MID question asked before the job starts: a double click must not open it twice.
   let starting = false
-  /** Ends the erase step once the burn reports its first write progress. */
-  let eraseDone: (() => void) | null = null
 
   function ask(question: string, accept?: string, switches = false): Promise<boolean> {
     return new Promise((resolve) => {
@@ -228,7 +229,6 @@ export const useProcess = defineStore('process', () => {
   function report(p: number | null, m?: Text) {
     if (status.value !== 'running') return
     if (p != null) percent.value = p
-    if (p != null && stepIndex.value === request.value?.writeStep) written.value = Math.max(written.value, Math.min(1, p / 100))
     if (p != null) {
       // A few quarter marks per step are enough to see how far a failed job got.
       const milestone = Math.floor(Math.max(0, Math.min(100, p)) / 25)
@@ -246,6 +246,12 @@ export const useProcess = defineStore('process', () => {
     }
     if (m) messageText.value = m
     publish()
+  }
+
+  /** The same from the step itself or the burner: in the step that writes, the share of the disc written. */
+  function reportStep(p: number | null, m?: Text) {
+    report(p, m)
+    if (p != null && status.value === 'running' && stepIndex.value === request.value?.writeStep) written.value = Math.max(written.value, Math.min(1, p / 100))
   }
 
   /** The failed job's image is kept, because redo writes it again; leaving the page drops it. */
@@ -266,100 +272,117 @@ export const useProcess = defineStore('process', () => {
     midAccepted = ''
     burned.value = false
     written.value = 0
+    burnRecord.value = undefined
     s.view = 'process'
     if (!req.writes) void start()
   }
 
   const selectedFamily = (): DiscFamily => (s.preset?.media === 'cd' ? 'CD' : 'DVD')
 
+  /**
+   * A burn is these conditions met one after another: the drive has settled with the disc the user
+   * agreed to, nothing is left on it, the image is as long as it holds, and it is written. Each
+   * step sees to all of those before its own, so whatever changed meanwhile is put right where it
+   * is found, and starting again after a failure does only what is missing.
+   */
   function openBurn(plan: BurnPlan) {
-    let path = ''
+    const image = { path: '', sectors: 0 }
+    /** The disc the user agreed to, and whether this job has erased it. */
+    const agreed = { disc: undefined as string | undefined, erased: false }
+    /** The burner has the disc: from here on stopping costs something. */
+    const writing = ref(false)
+    // Each command clears the stop meant for the one before, so a stop is looked for between them.
+    const goOn = () => {
+      if (stopping.value) throw CANCELLED
+    }
     /** The family of the calibration the image is made with, whatever is selected later. */
     let presetFamily = selectedFamily()
-    /** A disc of the other family than the image is made for (a CD for a DVD calibration) is refused. */
+    /** A disc of the other family than its calibration is refused; a calibration image is made for any. */
     const wrongDisc = () => {
       const d = s.drive
-      if (!d || d.disc === 'none' || d.disc === 'unsupported') return ''
+      if (!plan.remake || !d || d.disc === 'none' || d.disc === 'unsupported') return ''
       const disc: DiscFamily = isCd(d) ? 'CD' : 'DVD'
-      if (plan.family) {
-        const image = plan.family()
-        return image && disc !== image ? t('process.discChanged', { disc, image }) : ''
-      }
       return disc !== presetFamily ? t('process.familyMismatch', { disc, preset: presetFamily }) : ''
     }
-    const checkDisc = () => {
+    /** The drive in use, settled with a disc that this job may write to. */
+    const rightDisc = async (): Promise<OpticalDriveInfo> => {
+      const d = await s.settle(REREAD_SECONDS)
+      if (!d) throw t('drive.none')
+      if (!canBurn(d)) throw t(d.disc === 'written' ? 'burn.warnNotBlank' : 'drive.noDisc')
       const wrong = wrongDisc()
       if (wrong) throw wrong
-    }
-    let overwriteId: string | undefined
-    /** The drive the user saw when pressing Start: no other one may be written to. */
-    let driveKey = ''
-    // In-place overwrites use a single write step. A separate erase starts the same
-    // backend call early and hands it to the write step when the phase changes.
-    let burning: Promise<unknown> | null = null
-    const burn = () => {
-      if (!burning) {
-        const p = (async () => {
-          // Again at the write: the disc may have been changed while the image was made.
-          checkDisc()
-          if (s.drive?.key !== driveKey) throw t('process.driveChanged')
-          if (!(await confirmMid(plan.mid, s.drive?.mediaId))) throw t('burn.midDeclined')
-          return call('burn_iso_to_drive', { driveId: s.drive!.id, isoPath: path, speed: burnSettings.speed, verify: burnSettings.verify, overwriteId })
-        })().catch((e) => {
-          burning = null
-          throw e
-        })
-        burning = p
+      if (d.discId !== agreed.disc) {
+        // A blank one the drive only now named was not swapped for anything the user saw.
+        if ((agreed.disc || d.disc === 'erasable') && !(await ask(t(d.disc === 'erasable' ? 'process.discReplacedErase' : 'process.discReplaced'), t('burn.continue')))) throw t('burn.midDeclined')
+        Object.assign(agreed, { disc: d.discId, erased: false })
       }
-      return burning
+      if (!(await confirmMid(plan.mid, d.mediaId))) throw t('burn.midDeclined')
+      goOn()
+      return d
+    }
+    const clearDisc = async () => {
+      const d = await rightDisc()
+      if (!d.eraseFirst || agreed.erased) return d
+      s.take(await call<Drives>('erase_disc', { driveKey: d.key, discId: d.discId }))
+      // It may still count as written, where the burn itself writes over it.
+      Object.assign(agreed, { disc: s.drive?.discId, erased: true })
+      return s.drive!
+    }
+    const imageReady = () => image.sectors > 0 && image.sectors === s.drive?.imageSectors
+    const makeImage = async (ctx: StepContext) => {
+      const d = await clearDisc()
+      if (!d.imageSectors) throw t('burn.warnNoSize')
+      if (imageReady()) return d
+      image.path ||= await call<string>('cache_iso_path', { name: plan.fileName })
+      image.sectors = 0
+      goOn()
+      report(null, plan.prepareLabel)
+      await plan.prepare(image.path, ctx, d.imageSectors)
+      image.sectors = d.imageSectors
+      return d
     }
     const eraseStep: ProcessStep = {
       label: () => t('process.eraseDisc'),
       estimate: () => ERASE_SECONDS,
       timing: () => ({ key: 'erase', scope: driveScope(s.drive) }),
-      // Stopping it costs nothing: the disc is rewritable and the write has not begun.
-      run: () =>
-        new Promise((resolve, reject) => {
-          eraseDone = () => resolve(undefined)
-          burn().then(resolve, reject)
-        }).finally(() => (eraseDone = null)),
+      run: clearDisc,
+    }
+    const prepareStep: ProcessStep = {
+      label: plan.prepareLabel,
+      estimate: () => (imageReady() ? 0 : COMPOSE_SECONDS),
+      timing: () => (imageReady() ? undefined : { key: 'prepare', scope: plan.fileName }),
+      run: makeImage,
     }
     const writeStep: ProcessStep = {
       label: () => t('process.writeDisc'),
       estimate: () => burnSeconds(burnSettings.speed, burnSettings.verify, isCd(s.drive) ? 'cd' : 'dvd'),
       // A burn's length depends on the drive, the disc and the speed asked for, and verifying doubles it.
       timing: () => ({ key: 'burn', scope: burnScope() }),
-      dangerous: () => true,
-      run: burn,
-    }
-    const prepareStep: ProcessStep = {
-      label: plan.prepareLabel,
-      estimate: () => COMPOSE_SECONDS,
-      timing: () => ({ key: 'prepare', scope: plan.fileName }),
+      dangerous: () => writing.value,
       run: async (ctx) => {
-        // Before minutes of making an image for the wrong disc.
-        checkDisc()
-        if (s.drive?.key !== driveKey) throw t('process.driveChanged')
-        if (s.drive?.overwriteId !== overwriteId) throw t('process.discReplaced')
-        if (!(await confirmMid(plan.mid, s.drive?.mediaId))) throw t('burn.midDeclined')
-        path = await call<string>('cache_iso_path', { name: plan.fileName })
-        await plan.prepare(path, ctx)
+        writing.value = false
+        // Nothing of an image made again here shows as written.
+        const d = await makeImage({ ...ctx, report })
+        report(0, writeStep.label)
+        burnRecord.value = await call<{ system: string; appVersion: string }>('system_info')
+          .then(({ system, appVersion }) => ({ appVersion, system, driveModel: driveModelOf(d), mediaId: d.mediaId }))
+          .catch(() => undefined) // Only a note for sharing later.
+        // The speed is a wish: a disc put in since may not take it.
+        burnSettings.speed = settledSpeed(burnSpeeds(d), burnSettings.speed)
+        goOn()
+        // From here on it holds something, however the write ends.
+        writing.value = true
+        agreed.erased = false
+        await call('burn_iso_to_drive', { driveKey: d.key, discId: d.discId, isoPath: image.path, speed: burnSettings.speed, verify: burnSettings.verify })
       },
     }
-    const stepsFor = () => {
-      const separateErase = s.drive?.disc === 'erasable' && !s.drive.overwriteId
-      return [prepareStep, ...(separateErase ? [eraseStep] : []), writeStep, ...(plan.after ?? [])]
-    }
+    const stepsFor = () => [...(s.drive?.eraseFirst ? [eraseStep] : []), prepareStep, writeStep, ...(plan.after ?? [])]
     const steps = stepsFor()
-    // A rewritable disc that stopped partway is worth another write rather than a new disc:
-    // the erase and write steps run again, and the image is still on disk for them.
-    // The steps for the disc as it is now: a disc blank when the page opened is written once
-    // a burn on it failed, and then needs the erase.
+    // The steps for the disc as it is now, once the drive has settled with it. The disc agreed to is
+    // the one the page showed as Start was pressed, not one put in since.
     const restep = async () => {
-      // Keep the disc the user saw when pressing Start or Retry, not a replacement.
-      overwriteId = s.drive?.overwriteId
-      driveKey = s.drive?.key ?? ''
-      await s.refreshDrives(true)
+      Object.assign(agreed, { disc: s.drive?.discId, erased: false })
+      await s.settle()
       const now = stepsFor()
       return { steps: now, writeStep: now.indexOf(writeStep) }
     }
@@ -370,28 +393,24 @@ export const useProcess = defineStore('process', () => {
       const next = plan.remake()
       if (!next) return false
       plan = next
+      image.sectors = 0
       presetFamily = selectedFamily()
       request.value = { ...request.value!, ...fromPlan() }
       return true
     }
-    // Starts again from the erase (or the write when there is none), with the image kept.
+    // Starts again with the image kept: it is made anew only if it does not fit the disc now in.
     const redo: ProcessRedo = {
-      label: () => t('burn.retry'),
-      note: () => t('burn.retryNote'),
+      label: () => t(s.drive?.eraseFirst ? 'burn.retry' : 'burn.retryPlain'),
+      note: () => (s.drive?.rewritable ? t('burn.retryNote') : ''),
       writes: true,
-      run: async () => {
+      run: () => {
         burned.value = false
         written.value = 0
-        // A post-burn check may have failed after the previous write resolved.
-        burning = null
-        request.value = { ...request.value!, ...(await restep()) }
-        const at = request.value.steps.findIndex((x) => x === eraseStep || x === writeStep)
-        void start(Math.max(at, 0))
+        void start(true)
       },
     }
     open({
-      // A failed or declined preparation must never be retried as a ready image.
-      redo: (failedStep) => failedStep > 0 ? redo : undefined,
+      redo: () => redo,
       title: plan.title,
       note: plan.note,
       writes: true,
@@ -403,8 +422,9 @@ export const useProcess = defineStore('process', () => {
       picture: plan.picture,
       restep,
       recalibrate,
+      usesCalibration: !!plan.remake,
       wrongDisc,
-      cleanup: () => (path ? call('remove_cached_iso', { path }) : Promise.resolve()),
+      cleanup: () => (image.path ? call('remove_cached_iso', { path: image.path }) : Promise.resolve()),
       steps,
     })
   }
@@ -420,24 +440,36 @@ export const useProcess = defineStore('process', () => {
         label: () => t('process.eraseDisc'),
         estimate: () => ERASE_SECONDS,
         timing: () => ({ key: 'erase', scope: driveScope(s.drive) }),
-        run: () => call('erase_disc', { driveId: s.drive!.id, overwriteId: s.drive!.overwriteId }),
+        run: async () => s.take(await call<Drives>('erase_disc', { driveKey: s.drive!.key, discId: s.drive!.discId })),
       }],
     })
   }
 
-  async function start(from = 0) {
+  /** `again` starts a failed job over, with the calibration and the image it had. */
+  async function start(again = false) {
     if (starting) return
     starting = true
+    const asked = request.value
     let confirmed = false
     try {
-      if (from === 0 && request.value?.restep) {
-        request.value = { ...request.value, ...(await request.value.restep()) }
-        // A disc only now read may have changed which calibration is selected.
+      if (request.value?.restep) {
+        const shown = s.presetId
+        const now = await request.value.restep()
+        if (request.value !== asked) return
+        request.value = { ...request.value, ...now }
+        // Being read again, or gone: the page says which, and nothing is made for a disc of unknown size.
+        if (!canBurn(s.drive) || sizeUnknown(s.drive)) return
+        // A disc only now read may have changed which calibration is selected: the user has not
+        // compared that one's code with the disc yet.
         await nextTick()
+        if (!again && request.value?.usesCalibration && s.presetId !== shown) {
+          notifyWarning(t('burn.calibrationChanged'))
+          return
+        }
       }
-      const takeUp = () => from > 0 || (request.value?.recalibrate?.() ?? true)
+      const takeUp = () => again || (request.value?.recalibrate?.() ?? true)
       // The image a retry writes was made for its calibration, so only a fresh start can switch.
-      const switches = from === 0 && !!request.value?.recalibrate
+      const switches = !again && !!request.value?.usesCalibration
       // Taken up again after each question: another may have been picked in it.
       const rightDisc = async () => {
         for (let wrong = request.value?.wrongDisc?.(); wrong; wrong = request.value?.wrongDisc?.()) {
@@ -446,6 +478,9 @@ export const useProcess = defineStore('process', () => {
         return true
       }
       confirmed = takeUp() && (await rightDisc()) && (await confirmMid(request.value?.mid, s.drive?.mediaId, switches)) && takeUp()
+    } catch (e) {
+      if (e !== CANCELLED) notifyError(String(e))
+      return
     } finally {
       starting = false
     }
@@ -456,12 +491,13 @@ export const useProcess = defineStore('process', () => {
     failureText.value = ''
     const req = request.value
     const began = Date.now()
+    /** Of the disc as the job began: what a stop costs is told of that one, wherever the drive is by then. */
+    const rewritable = !!s.drive?.rewritable
     let wrote = false
     let failed = false
-    recordDiag('process', from > 0 ? 'resume' : 'start', {
+    recordDiag('process', again ? 'resume' : 'start', {
       ...captureJob(say(req.title), req.steps.length, req.writeStep),
       steps: req.steps.map((x) => say(x.label)),
-      from,
       writes: req.writes,
       speed: burnSettings.speed,
       verify: burnSettings.verify,
@@ -469,13 +505,12 @@ export const useProcess = defineStore('process', () => {
     })
     const ok = await s.run(say(req.title), async () => {
       try {
-        for (let i = from; i < req.steps.length; i++) {
+        for (let i = 0; i < req.steps.length; i++) {
           // A stop landing as one step ends must not start the next: it may be the laser.
           if (stopping.value) throw CANCELLED
           stepIndex.value = i
           percent.value = null
           messageText.value = req.steps[i].label
-          wrote ||= !!req.steps[i].dangerous?.()
           publish()
           const kind = req.steps[i].timing?.()
           const prior = req.steps[i].estimate()
@@ -488,7 +523,8 @@ export const useProcess = defineStore('process', () => {
             step: say(req.steps[i].label),
             phase: kind?.key ?? 'step',
           })
-          await req.steps[i].run({ report, ask })
+          await req.steps[i].run({ report: reportStep, ask })
+          wrote ||= !!req.steps[i].dangerous?.()
           const seconds = performance.now() / 1000 - stepBegan
           if (kind) recordRun({ ...kind, prior, seconds })
           recordDiag('process', 'step-done', {
@@ -527,7 +563,7 @@ export const useProcess = defineStore('process', () => {
         verify: burnSettings.verify,
         drive: captureDrive(s.drive),
       })
-      if (burned.value) req.onBurned?.()
+      if (burned.value) req.onBurned?.(burnRecord.value)
       if (wrote || req.counts) countForStar()
       req.onDone?.()
     } else if (stopping.value && !req.steps[stepIndex.value]?.dangerous?.()) {
@@ -538,8 +574,7 @@ export const useProcess = defineStore('process', () => {
       const failedPercent = percent.value
       // A tool may report 100% on its way out of a failed write: the figure would claim a finished step.
       percent.value = null
-      // The drive is asked now, not when shown: this is the disc the job stopped on.
-      const terminated = s.drive?.rewritable ? 'process.terminatedRw' : 'process.terminatedBad'
+      const terminated = rewritable ? 'process.terminatedRw' : 'process.terminatedBad'
       failureText.value = stopping.value ? () => t(terminated) : s.error
       canReport.value = !stopping.value && reportable(s.error)
       status.value = 'failed'
@@ -569,9 +604,8 @@ export const useProcess = defineStore('process', () => {
   // again as the job ended, so this is the disc as it is now.
   const redo = computed(() => {
     const r = request.value?.redo
-    const offer = status.value === 'failed' ? (typeof r === 'function' ? r(failedStep.value) : r) : undefined
-    if (!offer) return null
-    return !offer.writes || (canBurn(s.drive) && s.drive?.rewritable) ? offer : null
+    const offer = status.value === 'failed' ? r?.(failedStep.value) : undefined
+    return offer && (!offer.writes || canBurn(s.drive)) ? offer : null
   })
 
   function stop() {
@@ -582,6 +616,8 @@ export const useProcess = defineStore('process', () => {
   }
 
   function close() {
+    // Start may still be waiting for the drive.
+    if (starting) call('cancel_job')
     // The image of a failed burn was kept for redo; leaving the page drops it.
     if (keepImage.value) {
       keepImage.value = false
@@ -592,17 +628,27 @@ export const useProcess = defineStore('process', () => {
     if (s.view === 'process') s.back()
   }
 
+  /** What a wait for the drive is for, for the line under the progress. */
+  function waitText(seen: Seen, seconds: number) {
+    if (seen === 'busy') return 'drive.busy'
+    if (seen === 'settling') return 'drive.probing'
+    // Only a disc gone for longer than a drive takes to find it again was really let out.
+    return seen === 'empty' && seconds > EJECTED_SECONDS ? 'cal.reinsert' : 'cal.waitDisc'
+  }
+
   function listen() {
     on<number>('compose://progress', (p) => report(p))
     on<number>('job://progress', (p) => report(p))
     on<BurnProgress>('burn://progress', (p) => {
-      // The first word from the write ends the erase step; the picture only follows the
-      // write step, so nothing the erase reports can reveal it.
-      if (p.phase === 'write') eraseDone?.()
       // The step's own label says what is happening; the tools' English lines do not.
-      report(p.percent)
+      reportStep(p.percent)
+    })
+    on<[Seen, number]>('drive://waiting', ([seen, seconds]) => {
+      report(null, seen === 'ready' ? step.value?.label : () => t(waitText(seen, seconds)))
+      // The page shows the drive as the wait sees it.
+      void s.refreshDrives()
     })
   }
 
-  return { request, burned, written, status, stepIndex, percent, message, failure, canReport, stopping, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, openErase, start, redo, stop, close, listen, pendingAsk, answerAsk }
+  return { request, burned, burnRecord, written, status, stepIndex, percent, message, failure, canReport, stopping, burnSettings, dangerous, totalSeconds, eta, stepSeconds, laterSeconds, burnAheadSeconds, open, openBurn, openErase, start, redo, stop, close, listen, pendingAsk, answerAsk }
 })

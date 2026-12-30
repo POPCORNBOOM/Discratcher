@@ -38,7 +38,7 @@
       <UiButton v-if="update" class="update" variant="ghost" :icon="mdiArrowUpCircleOutline" :disabled="p.status === 'running'" data-tauri-drag-region="false" @click="notesOpen = true"><span class="with-mark">{{ t('update.available', { version: update.version }) }}<VersionMark :version="update.version" /></span></UiButton>
 
       <div class="preset" data-tutorial="titlebar.disc" data-tauri-drag-region="false">
-        <UiSelect class="picker" filterable :label="t('presets.label')" :placeholder="t('presets.none')" :model-value="s.preset?.id ?? ''" :options="presetOptions" :disabled="!!s.job" @update:model-value="s.presetId = $event" @preview="preview" />
+        <UiSelect class="picker" filterable :label="t('presets.label')" :placeholder="t(s.presets.length ? 'select.placeholder' : 'presets.none')" :model-value="s.preset?.id ?? ''" :options="presetOptions" :warn="!s.preset && s.presets.length > 0" :disabled="!!s.job" @update:model-value="s.choosePreset" @preview="preview" />
         <UiButton v-if="s.preset" icon-only variant="ghost" :icon="mdiTrashCanOutline" :aria-label="t('presets.delete', { name: labelOf(s.preset) })" :disabled="!!s.job" @click="confirmDelete = true" />
       </div>
 
@@ -86,6 +86,7 @@
 import { mdiArrowLeft, mdiArrowUpCircleOutline, mdiClose, mdiCloseBoxOutline, mdiContentSaveOutline, mdiDotsGrid, mdiEject, mdiExportVariant, mdiFire, mdiFlowerOutline, mdiFolderOpenOutline, mdiGithub, mdiHomeOutline, mdiMagnify, mdiMessageAlertOutline, mdiNumeric2BoxMultipleOutline, mdiOpenInNew, mdiPlus, mdiRedo, mdiRulerSquareCompass, mdiSchoolOutline, mdiShareVariantOutline, mdiTrashCanOutline, mdiTuneVariant, mdiUndo, mdiWindowMaximize, mdiWindowMinimize, mdiWindowRestore } from '@mdi/js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { call, isWindowMaximized, openInBrowser, windowControl } from '../api'
+import { fitsHere, optionOf } from '../calibrationOptions'
 import { labelOf, REPOSITORY_URL, sizeCm } from '../catalog'
 import { DOT_LOOKS, playDots, showDots, startMockHoloBurn, startMockJob, startMockMidCheck } from '../devJobs'
 import { openDiagnosticsReport } from '../diag'
@@ -125,15 +126,17 @@ const faded = ref(false)
 let fadeTimer = 0
 let closeTimer = 0
 
-/** The disc the next burn will use, chosen from every calibration on this machine. */
+/** The disc the next burn will use, chosen from every calibration on this machine: those for the disc in the drive first. */
 const presetOptions = computed(() => {
   const wantSize = s.view === 'holo' && s.holo?.editing() ? s.holo.discSize() : null
-  return s.presets.map((p) => {
-    const base = !p.stamperCode && !p.mediaId && p.media === 'cd' ? `CD ${(p.createdAt || '').slice(0, 10) || '—'}` : labelOf(p)
+  const fits = fitsHere(s)
+  const first = new Set(fits.map((c) => c.preset.id))
+  return [...fits, ...s.presets.filter((p) => !first.has(p.id)).map((preset) => ({ preset, rating: null }))].map(({ preset: p, rating }) => {
+    const base = optionOf(p, rating)
     const pSize = sizeCm(p)
     const mismatch = wantSize != null && pSize !== wantSize
-    const label = mismatch ? `${base} (${t('presets.sizeMismatchTag', { size: pSize })})` : base
-    return { value: p.id, label, keywords: `${p.stamperCode} ${p.mediaId} ${p.brand ?? ''} ${pSize}cm` }
+    const label = mismatch ? `${base.label} (${t('presets.sizeMismatchTag', { size: pSize })})` : base.label
+    return { ...base, label, keywords: `${base.keywords} ${pSize}cm` }
   })
 })
 const preview = (id: string | null) => (s.discPreview = s.presets.find((p) => p.id === id) ?? null)
@@ -144,7 +147,7 @@ async function removePreset() {
   if (!id) return
   try {
     await call('delete_preset', { id })
-    if (s.presetId === id) s.presetId = ''
+    if (s.presetId === id) s.choosePreset('')
     await s.refreshPresets()
     notifySuccess(t('presets.deleted'))
   } catch (e) {
@@ -353,13 +356,13 @@ onBeforeUnmount(() => {
    room kept for the window buttons (wider on the left on macOS) moves it. */
 .middle { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: flex; justify-content: center; }
 .brand { position: relative; display: inline-flex; align-items: center; gap: var(--oc-space-xs); height: var(--oc-size-md); padding: 0 var(--oc-space-sm); border-radius: var(--oc-radius-control); color: var(--oc-fg-muted); font-size: var(--oc-text-sm); }
-.mark { width: 11px; height: 14px; color: var(--oc-accent); }
+.mark { width: 11px; height: 14px; color: var(--oc-primary); }
 .brand .version-mark { margin-left: -2px; pointer-events: none; }
 .brand.busy { color: var(--oc-fg-default); cursor: pointer; }
 .brand.busy:hover { background-color: var(--oc-bg-hover); }
 .right { display: flex; justify-content: flex-end; align-items: stretch; align-self: stretch; min-width: 0; gap: var(--oc-space-xs); }
 /* A newer release: centred like the picker beside it, and in the accent so it reads as news. */
-.update { align-self: center; background-color: var(--oc-bg-accent-subtle); color: var(--oc-fg-accent); }
+.update { align-self: center; background-color: var(--oc-bg-primary-subtle); color: var(--oc-fg-primary); }
 .preset { display: flex; align-items: center; align-self: center; gap: var(--oc-space-2xs); flex: 0 1 clamp(160px, 22vw, 260px); min-width: 120px; }
 .picker { flex: 1; min-width: 0; }
 .controls { display: flex; align-items: stretch; }
@@ -373,12 +376,12 @@ onBeforeUnmount(() => {
 .flash svg, .line svg { flex: none; }
 .success svg { color: var(--oc-fg-success); }
 .warning svg { color: var(--oc-fg-warning); }
-.danger svg { color: var(--oc-fg-danger); }
+.danger svg { color: var(--oc-fg-error); }
 .panel { position: absolute; top: calc(100% + 4px); z-index: var(--oc-z-overlay); background: var(--oc-bg-surface); border: 1px solid var(--oc-border-default); border-radius: var(--oc-radius-control); box-shadow: var(--oc-shadow-md); cursor: default; }
 .tasks { left: 50%; transform: translateX(-50%); width: 320px; padding: var(--oc-space-sm); display: grid; gap: var(--oc-space-sm); }
 .task { display: grid; gap: var(--oc-space-xs); min-width: 0; color: var(--oc-fg-default); }
 .track { height: 3px; overflow: hidden; border-radius: var(--oc-radius-pill); background: var(--oc-bg-hover); }
-.track i { display: block; height: 100%; background: var(--oc-accent); transition: width var(--oc-duration) linear; }
+.track i { display: block; height: 100%; background: var(--oc-primary); transition: width var(--oc-duration) linear; }
 .history { right: 0; width: max-content; max-width: 420px; max-height: 360px; overflow-y: auto; padding: var(--oc-space-sm); display: grid; gap: var(--oc-space-sm); }
 .line { display: flex; gap: var(--oc-space-2xs); overflow-wrap: anywhere; }
 .line .grow { flex: 1; min-width: 0; }
@@ -387,5 +390,5 @@ onBeforeUnmount(() => {
 .line .report svg { color: var(--oc-fg-muted); }
 .line .report:hover svg { color: var(--oc-fg-default); }
 .titlebar-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; }
-.titlebar-progress i { display: block; height: 100%; background: var(--oc-accent); transition: width var(--oc-duration) linear; }
+.titlebar-progress i { display: block; height: 100%; background: var(--oc-primary); transition: width var(--oc-duration) linear; }
 </style>

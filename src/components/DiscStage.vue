@@ -319,7 +319,7 @@ onBeforeUnmount(() => {
 .lens { position: absolute; left: 0; top: 0; width: 200px; height: 200px; opacity: 0; visibility: hidden; pointer-events: none; will-change: transform; }
 .lens canvas { position: relative; width: 100%; height: 100%; display: block; border-radius: 50%; border: 3px solid var(--oc-lens-rim); box-shadow: var(--oc-lens-shadow); background: var(--oc-lens-glass); box-sizing: border-box; }
 /* A glow that runs round the rim: a blurred band of the accent colours, turning slowly. */
-.lens::before { content: ''; position: absolute; inset: -9px; border-radius: 50%; background: conic-gradient(transparent, var(--oc-accent) 15%, var(--oc-glow-blue) 35%, var(--oc-glow-teal) 50%, var(--oc-accent) 65%, transparent 85%); filter: blur(7px); opacity: 1; animation: lens-flow 3.2s linear infinite; }
+.lens::before { content: ''; position: absolute; inset: -9px; border-radius: 50%; background: conic-gradient(transparent, var(--oc-primary) 15%, var(--oc-glow-blue) 35%, var(--oc-glow-teal) 50%, var(--oc-primary) 65%, transparent 85%); filter: blur(7px); opacity: 1; animation: lens-flow 3.2s linear infinite; }
 @keyframes lens-flow { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .lens::before { animation: none; } }
 /* The handle, running down and to the right from the rim. */

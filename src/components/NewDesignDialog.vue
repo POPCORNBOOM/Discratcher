@@ -116,7 +116,7 @@
 
         <div v-if="inLibrary" class="form">
           <p class="small muted">{{ t('wizard.downloadHint') }}</p>
-          <div v-if="error" class="notice danger">
+          <div v-if="error" class="notice error">
             <UiIcon :path="mdiAlertCircleOutline" />
             <div>{{ error }}</div>
           </div>
@@ -140,7 +140,7 @@
               <textarea v-model="description" class="text-input area" rows="3"></textarea>
             </label>
           </UiAdvanced>
-          <div v-if="error" class="notice danger">
+          <div v-if="error" class="notice error">
             <UiIcon :path="mdiAlertCircleOutline" />
             <div>{{ error }}</div>
           </div>
@@ -476,7 +476,7 @@ onMounted(async () => {
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: var(--oc-space-sm); }
 .card { display: flex; flex-direction: column; gap: var(--oc-space-xs); padding: var(--oc-space-xs); border: 1px solid var(--oc-border-muted); border-radius: var(--oc-radius-control); background: var(--oc-bg-surface); color: var(--oc-fg-default); text-align: left; min-width: 0; cursor: pointer; transition: border-color var(--oc-duration-quick) var(--oc-ease), background-color var(--oc-duration-quick) var(--oc-ease); }
 .card:hover { border-color: var(--oc-border-strong); }
-.card.on { border-color: var(--oc-accent); }
+.card.on { border-color: var(--oc-primary); }
 .card:focus-visible { outline: none; box-shadow: var(--oc-focus-ring); }
 .figure { display: grid; place-items: center; aspect-ratio: 4 / 3; border-radius: calc(var(--oc-radius-control) - 2px); background: var(--oc-bg-base); color: var(--oc-fg-muted); overflow: hidden; }
 .figure img { width: 100%; height: 100%; object-fit: cover; }
@@ -505,9 +505,9 @@ onMounted(async () => {
 
 .form { flex: none; display: flex; flex-direction: column; gap: var(--oc-space-sm); padding-top: var(--oc-space-md); margin-top: var(--oc-space-sm); border-top: 1px solid var(--oc-border-muted); }
 .label { font-size: var(--oc-text-sm); color: var(--oc-fg-muted); }
-.field-error { font-size: var(--oc-text-sm); color: var(--oc-fg-danger); }
+.field-error { font-size: var(--oc-text-sm); color: var(--oc-fg-error); }
 .text-input { width: 100%; min-width: 0; height: var(--oc-size-md); padding: 0 var(--oc-space-sm); border: 1px solid transparent; border-radius: var(--oc-radius-control); background: var(--oc-bg-input); color: var(--oc-fg-default); font: inherit; }
-.text-input:focus { outline: none; border-color: var(--oc-accent); }
+.text-input:focus { outline: none; border-color: var(--oc-primary); }
 .text-input.area { height: auto; padding: var(--oc-space-xs) var(--oc-space-sm); resize: none; line-height: 1.5; }
 .location { display: flex; align-items: center; gap: var(--oc-space-xs); min-width: 0; }
 /* The end of a path names the folder, so it is the start that gives way. */

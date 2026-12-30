@@ -179,7 +179,7 @@ fn civil_from_days(z: i64) -> (i32, u8, u8) {
     (y as i32, m as u8, d as u8)
 }
 
-/// Expand sources: a file becomes one entry named by its file name; a folder is walked recursively and keeps its own name as the top directory. Hidden files (name starting with '.') are skipped. Two sources whose top-level names collide (case-insensitive) is an error in formal Chinese, e.g. "数据中有两个同名项目：{name}". A missing path is an error "找不到文件：{path}". A single file >= 4 GiB is an error "单个文件不能超过 4 GB：{name}". Symlinks are followed for files; do not follow symlinked directories.
+/// Expand sources: a file becomes one entry named by its file name; a folder is walked recursively and keeps its own name as the top directory. Hidden files (name starting with '.') are skipped. A source whose top-level name is taken (case-insensitive) gets a number, "name (2).ext". A missing path is an error "找不到文件：{path}". A single file >= 4 GiB is an error "单个文件不能超过 4 GB：{name}". Symlinks are followed for files; do not follow symlinked directories.
 pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
     let mut entries = Vec::new();
     let mut seen_top: HashSet<String> = HashSet::new();
@@ -222,10 +222,7 @@ pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
             continue;
         }
 
-        let top_key = name.to_lowercase();
-        if !seen_top.insert(top_key) {
-            return Err(format!("数据中有两个同名项目：{name}"));
-        }
+        let name = free_name(name, target_meta.is_dir(), &mut seen_top);
 
         if target_meta.is_dir() {
             walk_dir(path, &name, &mut entries)?;
@@ -239,6 +236,20 @@ pub fn collect(sources: &[DataSource]) -> Result<Vec<DataEntry>, String> {
     }
 
     Ok(entries)
+}
+
+/// `name`, or the first "name (2).ext" not yet in `taken`, which then holds it.
+fn free_name(name: String, folder: bool, taken: &mut HashSet<String>) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((stem, _)) if !folder => name.split_at(stem.len()),
+        _ => (name.as_str(), ""),
+    };
+    let free = std::iter::once(name.clone())
+        .chain((2..).map(|n| format!("{stem} ({n}){ext}")))
+        .find(|n| !taken.contains(&n.to_lowercase()))
+        .unwrap_or_default();
+    taken.insert(free.to_lowercase());
+    free
 }
 
 fn walk_dir(dir: &Path, prefix: &str, out: &mut Vec<DataEntry>) -> Result<(), String> {
@@ -1414,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn collect_rejects_top_level_case_insensitive_collision() {
+    fn collect_numbers_a_top_level_name_that_is_taken() {
         let tmp = TempDir::new("collision");
         let a = tmp.path.join("dir_a");
         let b = tmp.path.join("dir_b");
@@ -1424,13 +1435,18 @@ mod tests {
         let f2 = b.join("track.mp3");
         fs::write(&f1, b"1").unwrap();
         fs::write(&f2, b"2").unwrap();
+        // The name the second would take is one of the sources' own.
+        let f3 = b.join("Track (2).mp3");
+        fs::write(&f3, b"3").unwrap();
+        let (d1, d2) = (a.join("Vol.1"), b.join("vol.1"));
+        for d in [&d1, &d2] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("x"), b"x").unwrap();
+        }
 
-        let err = collect(&[
-            DataSource { path: f1.to_string_lossy().into_owned() },
-            DataSource { path: f2.to_string_lossy().into_owned() },
-        ])
-        .unwrap_err();
-        assert!(err.contains("同名项目"), "unexpected error: {err}");
+        let sources: Vec<_> = [&f1, &f3, &f2, &d1, &d2].map(|p| DataSource { path: p.to_string_lossy().into_owned() }).into();
+        let names: Vec<_> = collect(&sources).unwrap().into_iter().map(|e| e.disc_path).collect();
+        assert_eq!(names, ["Track.mp3", "Track (2).mp3", "track (3).mp3", "Vol.1/x", "vol.1 (2)/x"]);
     }
 
     #[test]

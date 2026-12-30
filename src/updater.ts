@@ -2,7 +2,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { isTauri } from '@tauri-apps/api/core'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
-import { ref, shallowRef } from 'vue'
+import { ref, shallowRef, watch } from 'vue'
 import { t } from './i18n'
 import { notifyError, notifySuccess } from './notices'
 import { useProcess, type StepContext } from './stores/process'
@@ -10,6 +10,7 @@ import { useProcess, type StepContext } from './stores/process'
 const STARTUP_DELAY_MS = 5000
 const DOWNLOAD_SECONDS = 60
 const INSTALL_SECONDS = 10
+const AUTO_KEY = 'discratcher.autoUpdateCheck'
 
 export const canCheckUpdate = isTauri()
 export const appVersion = ref('')
@@ -18,6 +19,24 @@ export const checking = ref(false)
 export const update = shallowRef<Update | null>(null)
 /** Whether its notes are being shown, to download it or not. */
 export const notesOpen = ref(false)
+
+function loadAuto() {
+  try {
+    return localStorage.getItem(AUTO_KEY) !== 'off'
+  } catch {
+    return true
+  }
+}
+/** Whether starting the app looks for a newer release; on until the user turns it off. */
+export const autoCheck = ref(loadAuto())
+watch(autoCheck, (on) => {
+  try {
+    if (on) localStorage.removeItem(AUTO_KEY)
+    else localStorage.setItem(AUTO_KEY, 'off')
+  } catch {
+    // Kept for this session only.
+  }
+})
 
 /**
  * A release's notes in `lang`, made fit to read here: the release's own notes in that language
@@ -85,7 +104,7 @@ export async function startUpdater() {
   if (import.meta.env.DEV) previewUpdate()
   if (!isTauri()) return
   appVersion.value = await getVersion()
-  if (!import.meta.env.DEV) window.setTimeout(() => void checkForUpdate(), STARTUP_DELAY_MS)
+  if (!import.meta.env.DEV) window.setTimeout(() => void (autoCheck.value && checkForUpdate()), STARTUP_DELAY_MS)
 }
 
 async function download(next: Update, ctx: StepContext) {

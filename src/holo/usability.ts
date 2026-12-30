@@ -82,7 +82,7 @@ export function zonesMaterial(initialCropMap: Texture | null = null): ShaderMate
       colourReach: { value: new Vector2(...COLOUR_REACH) },
       lookRad: { value: Math.PI / 2 },
       // The accent, as written (sRGB): the shader's output is not converted.
-      accent: { value: new Color().setHex(themeColor('--oc-accent'), LinearSRGBColorSpace) },
+      accent: { value: new Color().setHex(themeColor('--oc-primary'), LinearSRGBColorSpace) },
       hatch: { value: new Color().setHex(themeColor('--oc-3d-zone-hatch'), LinearSRGBColorSpace) },
     },
     vertexShader: `

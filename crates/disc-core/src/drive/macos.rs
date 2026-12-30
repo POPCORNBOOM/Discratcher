@@ -59,6 +59,11 @@ impl Scsi {
 
     /// Returns (completion ns). Fails on any non-GOOD status, with its sense data.
     pub fn exec(&mut self, cdb: &[u8], data: Option<&mut [u8]>) -> Result<f64, String> {
+        self.send(cdb, data).map_err(|(e, _)| e)
+    }
+
+    /// The same, a failure with the sense key and code where the drive gave them.
+    fn send(&mut self, cdb: &[u8], data: Option<&mut [u8]>) -> Result<f64, (String, Option<(u8, u8)>)> {
         let (dir, ptr, len) = match data {
             Some(d) => (2, d.as_mut_ptr(), d.len() as u32),
             None => (0, std::ptr::null_mut(), 0),
@@ -69,10 +74,10 @@ impl Scsi {
             ds_exec(self.0, cdb.as_ptr(), cdb.len() as u8, dir, ptr, len, 30_000, &mut status, sense.as_mut_ptr(), &mut t)
         };
         if rc != 0 {
-            return Err(super::command_failure(op, super::DRIVE_LOST, &format!("IOKit 0x{:08X}", rc as u32)));
+            return Err((super::command_failure(op, super::DRIVE_LOST, &format!("IOKit 0x{:08X}", rc as u32)), None));
         }
         if status != 0 {
-            return Err(super::sense_failure(op, status, sense[0], sense[1], sense[2]));
+            return Err((super::sense_failure(op, status, sense[0], sense[1], sense[2]), Some((sense[0], sense[1]))));
         }
         Ok(t)
     }
@@ -252,7 +257,8 @@ pub fn open(id: &str) -> Result<Box<dyn TimedDrive>, String> {
         }
         unmount(id);
         match Scsi::open(Some(id)) {
-            Ok(s) => {
+            Ok(mut s) => {
+                super::wait_ready(|| s.send(&[0; 6], None).map(|_| ()).map_err(|(_, sense)| sense), || std::thread::sleep(super::READY_STEP));
                 return Ok(Box::new(MacDrive {
                     t: Some(Transport::Scsi(s)),
                     epoch: Instant::now(),
@@ -281,7 +287,7 @@ pub fn eject(id: &str) -> Result<(), String> {
     if by_diskutil || by_drutil()? {
         Ok(())
     } else if stuck() {
-        Err(STUCK_MESSAGE.into())
+        Err(super::session::STUCK_MESSAGE.into())
     } else {
         Err("光驱没有弹出，可能有别的程序正在使用这张光盘".into())
     }
@@ -382,9 +388,16 @@ pub fn parse_drutil(text: &str) -> Option<OpticalDriveInfo> {
     let writability = field(text, "Writability");
     let is_blank = if writability.is_empty() { used == 0 } else { writability.contains("blank") };
     // "Overwritable" is the whole formatted surface of a rewritable disc, where drutil
-    // reports the written part as used and sometimes nothing free. A rewritable disc
-    // that names none of the three gets its whole size in `decorate`.
-    let total_sectors = free.max(used).max(blocks("Overwritable"));
+    // reports the written part as used and sometimes nothing free.
+    let overwritable = blocks("Overwritable");
+    let total_sectors = if is_blank && free > 0 {
+        // What the burner goes by.
+        free
+    } else if super::can_rewrite(&media_type) {
+        super::rewritable_room(overwritable, free.max(used))
+    } else {
+        free.max(used).max(overwritable)
+    };
     let max_speed_text = parse_speed_multiplier(&field(text, "Max Write"))
         .or_else(|| parse_speed_multiplier(&field(text, "Cur Write")));
     let (write_speeds, max_write_speed) = if media_present {
@@ -409,7 +422,8 @@ pub fn parse_drutil(text: &str) -> Option<OpticalDriveInfo> {
         supported: false,
         disc: Default::default(),
         rewritable: false,
-        overwrite_id: None,
+        disc_id: None,
+        erase_first: false,
         probing: false,
         image_sectors: 0,
     })
@@ -451,8 +465,6 @@ static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 const FAST_TTL: Duration = Duration::from_secs(15);
 const SLOW_TTL: Duration = Duration::from_secs(120);
 const SLOW_ANSWER: Duration = Duration::from_secs(2);
-
-pub const STUCK_MESSAGE: &str = "系统的光驱服务没有响应。重新插拔光驱，还不行就重启电脑";
 
 /// Whether the system's optical drive service has stopped answering: a drutil killed for
 /// taking too long is still there. A busy drive's drutil ends when killed; one waiting in the
@@ -503,6 +515,8 @@ fn ask(tool: &str, args: &[&str]) -> Option<Output> {
 pub struct RegistryMedia {
     /// Device name without the trailing `" Media"` suffix (e.g. `"HL-DT-ST DVDRAM GUD1N"`).
     pub name: String,
+    /// The entry's own id: the kernel makes one for every disc put in, and anew after an erase.
+    pub id: String,
     /// `"BSD Name"` (e.g. `"disk4"`), empty until the BSD client attaches.
     pub bsd_name: String,
     /// `"Type"` (e.g. `"DVD+RW"`, `"DVD-R"`, `"CD-R"`).
@@ -534,8 +548,9 @@ pub fn parse_ioreg_media(text: &str) -> Vec<RegistryMedia> {
             // mounted disc is read, and a blank disc has no BSD name for good: neither is a
             // probe, and taking them for one would block a burn.
             let busy_or_unmatched = meta.split(',').map(str::trim).any(|tok| tok == "!matched");
+            let id = meta.split(',').find_map(|t| t.trim().strip_prefix("id ")).unwrap_or_default().to_string();
             cur = Some((
-                RegistryMedia { name, bsd_name: String::new(), media_type: String::new(), size: 0, probing: false },
+                RegistryMedia { name, id, bsd_name: String::new(), media_type: String::new(), size: 0, probing: false },
                 busy_or_unmatched,
             ));
         } else if let Some((ref mut m, _)) = cur {
@@ -576,7 +591,7 @@ fn registry_media_key(media: &[RegistryMedia]) -> String {
     if media.len() != 1 || media[0].probing || media[0].bsd_name.is_empty() {
         return String::new();
     }
-    format!("{}/{}", media[0].bsd_name, media[0].size)
+    format!("{}/{}/{}", media[0].id, media[0].bsd_name, media[0].size)
 }
 
 fn split_media_name(name: &str) -> (String, String) {
@@ -637,7 +652,8 @@ pub fn apply_probing(mut drives: Vec<OpticalDriveInfo>, media: &[RegistryMedia])
                 supported: false,
                 disc: Default::default(),
                 rewritable: false,
-                overwrite_id: None,
+                disc_id: None,
+                erase_first: false,
                 probing: true,
                 image_sectors: 0,
             });
@@ -765,7 +781,7 @@ fn several_key(drives: &[Burner], media: &[RegistryMedia]) -> String {
     if media.iter().any(|m| m.probing || m.bsd_name.is_empty()) {
         return String::new();
     }
-    let discs = media.iter().map(|m| format!("{}/{}", m.bsd_name, m.size));
+    let discs = media.iter().map(|m| format!("{}/{}/{}", m.id, m.bsd_name, m.size));
     drives.iter().map(|b| b.path.clone()).chain(discs).collect::<Vec<_>>().join("\n")
 }
 
@@ -841,16 +857,26 @@ fn drutil_index(id: &str) -> Result<Option<usize>, String> {
 pub fn list(force: bool) -> Vec<OpticalDriveInfo> {
     let media = registry_media();
     let attached = attached();
-    if attached.len() > 1 {
-        return list_several(&attached, media, force);
-    }
-    let mut v = list_one(media, force);
+    let mut v = if attached.len() > 1 { list_several(&attached, media.clone(), force) } else { list_one(media.clone(), force) };
     if let [only] = attached.as_slice() {
         for d in &mut v {
             d.key = only.path.clone();
         }
     }
+    name_discs(&mut v, &media);
     v
+}
+
+/// Gives each disc the id the registry has for it. A blank disc may have no BSD name to know it
+/// by: it is the one disc left, or stays without an id.
+fn name_discs(drives: &mut [OpticalDriveInfo], media: &[RegistryMedia]) {
+    let by_name = |d: &OpticalDriveInfo| media.iter().find(|m| !m.bsd_name.is_empty() && m.bsd_name == d.id);
+    let left: Vec<&RegistryMedia> = media.iter().filter(|m| !drives.iter().any(|d| by_name(d).is_some_and(|x| x.id == m.id))).collect();
+    let nameless = drives.iter().filter(|d| d.media_present && by_name(d).is_none()).count();
+    for d in drives.iter_mut() {
+        let its = by_name(d).or(if nameless == 1 && left.len() == 1 { Some(left[0]) } else { None });
+        d.disc_id = its.filter(|m| d.media_present && !m.id.is_empty()).map(|m| m.id.clone());
+    }
 }
 
 fn list_one(media: Vec<RegistryMedia>, force: bool) -> Vec<OpticalDriveInfo> {
@@ -1027,6 +1053,18 @@ mod tests {
         }
     }
 
+    /// An 8 cm DVD-RW keeps its own size, and one of which only a small written part is known
+    /// has none, as a 12 cm disc could hold that much too.
+    #[test]
+    fn an_8_cm_dvd_rw_is_not_taken_for_a_12_cm_one() {
+        let rw = |overwritable: u32, used: u32| {
+            parse_drutil(&format!(" Vendor   Product           Rev \n HL-DT-ST DVDRAM GUD1N      1.01\n\n           Type: DVD-RW               Name: /dev/disk8\n   Overwritable:  158:00:00         blocks: {overwritable} /   1.46GB /   1.36GiB\n     Space Free:    0:00:00         blocks:        0 /   0.00MB /   0.00MiB\n     Space Used:   89:00:00         blocks: {used} / 819.20MB / 781.25MiB\n    Writability: overwritable\n")).unwrap().total_sectors
+        };
+        assert_eq!(rw(712_880, 400_000), 712_880);
+        assert_eq!(rw(0, 400_000), 0);
+        assert_eq!(rw(0, 2_297_888), 2_297_888);
+    }
+
     /// A formatted, never-written DVD-RW: drutil reports no free blocks and no used ones,
     /// and the disc still holds nothing. The block counts said this fresh disc was written.
     #[test]
@@ -1081,11 +1119,11 @@ mod tests {
         let entries = parse_ioreg_media(ready);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "HL-DT-ST DVDRAM GUD1N");
-        assert_eq!(entries[0].bsd_name, "disk4");
+        assert_eq!((entries[0].bsd_name.as_str(), entries[0].id.as_str()), ("disk4", "0x100084161"));
         assert_eq!(entries[0].media_type, "DVD+RW");
         assert_eq!(entries[0].size, 4_700_372_992);
         assert!(!entries[0].probing);
-        assert_eq!(registry_media_key(&entries), "disk4/4700372992");
+        assert_eq!(registry_media_key(&entries), "0x100084161/disk4/4700372992");
 
         // While IOKit is still probing: busy > 0, !matched, and no BSD Name yet.
         let probing_unmatched = r#"
@@ -1126,6 +1164,21 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert!(!entries[0].probing);
         assert_eq!(entries[0].media_type, "DVD-R");
+    }
+
+    #[test]
+    fn each_disc_is_named_by_its_registry_id() {
+        let disc = |id: &str, bsd: &str| RegistryMedia { name: String::new(), id: id.into(), bsd_name: bsd.into(), media_type: String::new(), size: 0, probing: false };
+        let drive = |id: &str, media_present| OpticalDriveInfo { id: id.into(), media_present, ..Default::default() };
+        let named = |mut drives: Vec<OpticalDriveInfo>, media: &[RegistryMedia]| {
+            name_discs(&mut drives, media);
+            drives.into_iter().map(|d| d.disc_id.unwrap_or_default()).collect::<Vec<_>>()
+        };
+        assert_eq!(named(vec![drive("disk4", true)], &[disc("0x1", "disk4")]), ["0x1"]);
+        // A blank disc has no BSD name: it is the one left over.
+        assert_eq!(named(vec![drive("disk4", true), drive("", true)], &[disc("0x2", ""), disc("0x1", "disk4")]), ["0x1", "0x2"]);
+        assert_eq!(named(vec![drive("", true), drive("", true)], &[disc("0x1", ""), disc("0x2", "")]), ["", ""]);
+        assert_eq!(named(vec![drive("", false)], &[]), [""]);
     }
 
     #[test]

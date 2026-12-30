@@ -140,7 +140,7 @@
               </div>
             </div>
 
-            <div v-if="c.maxDarkDutyCycle > MAX_SECTOR_DARK" class="notice danger">
+            <div v-if="c.maxDarkDutyCycle > MAX_SECTOR_DARK" class="notice error">
               <UiIcon :path="mdiAlertOctagonOutline" />
               <div>{{ t('carve.dutyWarn') }}</div>
             </div>
@@ -241,6 +241,10 @@
                 </UiButton>
               </div>
             </div>
+            <div class="setting-row">
+              <div class="setting-label">{{ t('settings.autoUpdate') }}</div>
+              <div class="setting-control"><UiSwitch v-model="autoCheck" :aria-label="t('settings.autoUpdate')" /></div>
+            </div>
           </div>
         </section>
       </div>
@@ -273,7 +277,7 @@ import { localeDir, reloadUserLocales } from '../userLocales'
 import { useProcess } from '../stores/process'
 import { useStudio } from '../stores/studio'
 import { accent, ACCENTS, themePreference, type ThemePreference } from '../theme'
-import { appVersion, canCheckUpdate, checkForUpdate, checking, notesOpen, update } from '../updater'
+import { appVersion, autoCheck, canCheckUpdate, checkForUpdate, checking, notesOpen, update } from '../updater'
 
 const TOUR_NAMES: Record<TutorialId, string> = { overview: 'nav.home', models: 'nav.models', calibrate: 'nav.calibrate', design: 'nav.holo' }
 
@@ -401,7 +405,7 @@ onMounted(async () => {
 <style scoped>
 .tours { flex-wrap: wrap; justify-content: flex-end; }
 .danger-text {
-  color: var(--oc-fg-danger);
+  color: var(--oc-fg-error);
 }
 
 .settings {
