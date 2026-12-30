@@ -4,10 +4,9 @@
       <UiMessage v-if="error" class="small field-error" :text="error" />
       <span v-else-if="!video" class="small muted">{{ t('video.opening') }}</span>
     </div>
+    <VideoTrim v-if="video && clip" :video="video" :clip="clip" />
     <p class="small muted">{{ t('video.hint') }}</p>
     <template v-if="video && clip">
-      <UiSlider :model-value="clip.startS" :label="t('video.start')" :min="0" :max="round(video.durationS)" :step="STEP_S" :format="seconds" @update:model-value="setStart" />
-      <UiSlider :model-value="clip.endS" :label="t('video.end')" :min="0" :max="round(video.durationS)" :step="STEP_S" :format="seconds" @update:model-value="setEnd" />
       <UiAdvanced>
         <UiSlider :model-value="frames" :label="t('video.frames')" :min="2" :max="MAX_ANIMATION_FRAMES" :step="1" :format="(n) => String(n)" @update:model-value="picked = $event" />
       </UiAdvanced>
@@ -25,7 +24,7 @@
 // is takes one click.
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { MAX_ANIMATION_FRAMES } from '../holo/animation'
-import { framesIn, MIN_CLIP_S, openVideo, park, seek, type OpenVideo, type VideoClip } from '../holo/video'
+import { framesIn, MIN_CLIP_S, openVideo, park, type OpenVideo, type VideoClip } from '../holo/video'
 import { t } from '../i18n'
 import { worded } from '../messages'
 import UiAdvanced from './UiAdvanced.vue'
@@ -33,13 +32,10 @@ import UiMessage from './UiMessage.vue'
 import UiButton from './UiButton.vue'
 import UiDialog from './UiDialog.vue'
 import UiSlider from './UiSlider.vue'
+import VideoTrim from './VideoTrim.vue'
 
 const props = defineProps<{ path: string; /** The part it shows now, when another is to be picked. */ was?: VideoClip }>()
 const emit = defineEmits<{ close: []; /** The video goes with it, still open: whoever takes it closes it. */ add: [video: OpenVideo, clip: VideoClip]; /** Another file is wanted in its place. */ other: [] }>()
-
-const STEP_S = 0.05
-const round = (s: number) => Math.max(STEP_S, Math.floor(s / STEP_S) * STEP_S)
-const seconds = (s: number) => t('video.seconds', { n: s.toFixed(2) })
 
 const screen = ref<HTMLElement | null>(null)
 const video = shallowRef<OpenVideo | null>(null)
@@ -55,12 +51,11 @@ onMounted(async () => {
     const v = await openVideo(props.path)
     if (gone) return v.close()
     video.value = v
-    const all = round(v.durationS)
+    const all = Math.max(MIN_CLIP_S, Math.floor(v.durationS * 100) / 100)
     // Another file may be shorter.
     clip.value = props.was && props.was.endS <= all ? { startS: props.was.startS, endS: props.was.endS } : { startS: 0, endS: all }
     v.el.style.cssText = ''
     screen.value?.append(v.el)
-    if (clip.value.startS) void show(clip.value.startS)
   } catch (e) {
     error.value = worded(e)
   }
@@ -70,41 +65,12 @@ onBeforeUnmount(() => {
   video.value?.close()
 })
 
-let seeking = false
-let wanted = 0
-/** The moment being set is the one shown; a drag asks for more than can be sought, so the last is. */
-async function show(at: number) {
-  wanted = at
-  if (seeking) return
-  seeking = true
-  try {
-    for (let shown = -1; video.value && shown !== wanted; ) {
-      shown = wanted
-      await seek(video.value.el, Math.max(0, Math.min(shown, video.value.durationS - 0.01)))
-    }
-  } catch {
-    // Only the picture beside the sliders; taking the frames says what is wrong.
-  } finally {
-    seeking = false
-  }
-}
-function setStart(v: number) {
-  const c = clip.value!
-  c.startS = Math.min(v, round(video.value!.durationS) - MIN_CLIP_S)
-  c.endS = Math.max(c.endS, c.startS + MIN_CLIP_S)
-  void show(c.startS)
-}
-function setEnd(v: number) {
-  const c = clip.value!
-  c.endS = Math.max(v, MIN_CLIP_S)
-  c.startS = Math.min(c.startS, c.endS - MIN_CLIP_S)
-  void show(c.endS)
-}
 function add() {
   const v = video.value
   if (!v || !clip.value) return
   // No longer this dialog's to close.
   video.value = null
+  v.el.pause()
   park(v.el)
   emit('add', v, { ...clip.value, frames: frames.value })
 }
