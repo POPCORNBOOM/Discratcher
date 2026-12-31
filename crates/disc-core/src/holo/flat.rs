@@ -307,9 +307,14 @@ impl Flat {
     /// Grey, 0 ..= 255, at the disc point (`x`, `y`), or none where no picture is drawn there.
     #[inline]
     pub fn sample(&self, x: f64, y: f64) -> Option<f32> {
+        self.sample_with_mode(x, y).map(|(grey, _)| grey)
+    }
+
+    #[inline]
+    pub(super) fn sample_with_mode(&self, x: f64, y: f64) -> Option<(f32, super::tones::DvdTone)> {
         let p = self.owners.at(x, y)?;
         let [lx, ly, _] = turn([x, y, 0.0], -self.owners.pictures[p].1);
-        self.parts[p].sample_covered(lx, ly)
+        Some((self.parts[p].sample_covered(lx, ly)?, self.modes[p]))
     }
 
     /// One RGBA texel per solve-grid cell for the preview: the share of light bytes `tone` writes

@@ -1204,8 +1204,7 @@ type FlatLayer<'a> = Option<(&'a super::flat::Flat, crate::carver::Tone)>;
 
 /// Writes a DVD's sectors from `first` on; `skip` names those left as they are.
 fn write_dvd(alloc: &Allocation, cb: &Codebook, flat: FlatLayer, lut: &ScramblerLut, slots: &[FrameSlot], first: u32, out: &mut [u8], skip: impl Fn(u32) -> bool, used: &mut [u64]) {
-    let custom = flat.filter(|(f, _)| f.modes.iter().any(|mode| !mode.original()));
-    let legacy = flat.filter(|(f, _)| f.modes.iter().any(|mode| mode.original()));
+    let mixed = flat.is_some_and(|(f, _)| f.modes.iter().any(|mode| !mode.original()));
     let plain = cb.entries.len();
     let mut acc = crate::carver::block_phase(first / ECC_BLOCK_SECTORS as u32);
     for (lba, s) in (first..).zip(out.chunks_exact_mut(SECTOR_BYTES)) {
@@ -1224,29 +1223,24 @@ fn write_dvd(alloc: &Allocation, cb: &Codebook, flat: FlatLayer, lut: &Scrambler
             }
         }
         // Flat positions' pictures, carved over whatever the slots held there.
-        if let Some((f, tone)) = legacy {
+        if let Some((f, tone)) = flat {
+            // Use the ordinary four-byte samples, duty limits and error diffusion for both modes.
+            let mut eligible = [false; SECTOR_BYTES];
             crate::carver::for_each_sample(alloc.spiral, lba, |r, x, y| {
-                if custom.is_some() && f.owners.at(x, y).is_some_and(|p| !f.modes[p].original()) {
-                    return;
-                }
-                if let Some(grey) = f.sample(x, y) {
-                    crate::carver::tone_run(tone, grey, &mut acc, crate::carver::run_of(s, r));
+                if let Some((grey, mode)) = f.sample_with_mode(x, y) {
+                    let run = crate::carver::run_of(s, r);
+                    crate::carver::tone_run(tone, grey, &mut acc, run);
+                    if !mode.original() {
+                        let start = r * run.len();
+                        eligible[start..start + run.len()].fill(true);
+                    }
                 }
             });
-        }
-        // A custom motif owns a complete sync slot, including at a layer boundary.
-        if let Some((f, tone)) = custom {
-            for slot in slots {
-                let mid = lba as f64 * SECTOR_CHANNEL_BITS as f64 + main_byte_bit(slot.first) as f64 + slot.len as f64 * 8.0;
-                let (radius, theta) = alloc.spiral.locate(mid);
-                let r = radius / (2.0 * alloc.spiral.params.ro);
-                let (x, y) = (r * theta.cos(), r * theta.sin());
-                let Some(owner) = f.owners.at(x, y) else { continue };
-                let mode = f.modes[owner];
-                if mode.original() { continue; }
-                let Some(grey) = f.sample(x, y) else { continue };
-                let offset = lba as u64 * SECTOR_BYTES as u64 + slot.first as u64;
-                mode.fill(grey.max(tone.min_luma), offset, &mut s[slot.first..slot.first + slot.len]);
+            if mixed {
+                for slot in slots {
+                    let range = slot.first..slot.first + slot.len;
+                    super::tones::interleave(&mut s[range.clone()], &eligible[range]);
+                }
             }
         }
         xor_sector(lut, lba, s);
