@@ -285,20 +285,23 @@ pub fn on_ring(x: f64, y: f64, preset: &DiscGeometryPreset) -> bool {
 pub struct Flat {
     pub owners: Arc<FlatOwners>,
     parts: Vec<Arc<Composition>>,
+    pub(super) modes: Vec<super::tones::DvdTone>,
 }
 
 impl Flat {
     /// Reads each owning picture, its long edge cut to `max_edge` when given.
     pub fn load(owners: Arc<FlatOwners>, scene: &Scene, max_edge: Option<u32>) -> Result<Self, String> {
+        let mut modes = Vec::new();
         let parts = owners
             .pictures
             .iter()
             .map(|(id, _)| {
                 let image = scene.pictures().find(|i| &i.id == id).ok_or_else(|| internal(format_args!("no picture {id}")))?;
+                modes.push(image.layer.dvd_tone);
                 composition(std::slice::from_ref(&image.layer), max_edge)
             })
             .collect::<Result<_, String>>()?;
-        Ok(Self { owners, parts })
+        Ok(Self { owners, parts, modes })
     }
 
     /// Grey, 0 ..= 255, at the disc point (`x`, `y`), or none where no picture is drawn there.

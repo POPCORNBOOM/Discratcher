@@ -97,6 +97,10 @@
             <UiSwitch :model-value="!!scene.deadZoneCarriers" @update:model-value="setDeadZoneCarriers">{{ t('holo.deadZoneCarriersOn') }}</UiSwitch>
             <p class="small muted">{{ t('holo.deadZoneCarriersHint') }}</p>
           </UiAdvanced>
+          <UiAdvanced v-if="media === 'dvd' && !selectedImage.colour && !isAnimation(selectedImage) && !reliefOf(selectedImage)" :label="t('holo.dvdTone')">
+            <UiSelect :label="t('holo.dvdTone')" :model-value="selectedImage.dvdTone ?? 'original'" :options="toneOptions" @update:model-value="setDvdTone" />
+            <p v-if="selectedImage.dvdTone && selectedImage.dvdTone !== 'original'" class="small muted">{{ t('holo.dvdToneHint') }}</p>
+          </UiAdvanced>
         </HoloPictureSettings>
       </HoloSettingsPanel>
       </Transition>
@@ -219,6 +223,8 @@ import HoloLegend from '../components/HoloLegend.vue'
 import HoloLightSettings from '../components/HoloLightSettings.vue'
 import HoloSettingsPanel from '../components/HoloSettingsPanel.vue'
 import HoloModelSettings from '../components/HoloModelSettings.vue'
+import UiSelect from '../components/UiSelect.vue'
+import { dvdTones } from '../types'
 import HoloPictureSettings from '../components/HoloPictureSettings.vue'
 import HoloPositions from '../components/HoloPositions.vue'
 import HoloPreview from '../components/HoloPreview.vue'
@@ -1049,6 +1055,15 @@ function invertPicture() {
   if (!editLayer.value) return
   pushHistory()
   editLayer.value.invert = true
+}
+
+const toneOptions = computed(() => dvdTones.map(value => ({ value, label: t(`holo.tone.${value}`) })))
+function setDvdTone(choice: string) {
+  const tone = dvdTones.find(v => v === choice)
+  if (!tone) return
+  const images = pickedPictures.value.filter(i => !i.colour && !isAnimation(i) && !reliefOf(i))
+  if (images.every(i => (i.dvdTone ?? 'original') === tone)) return
+  for (const img of images) img.dvdTone = tone === 'original' ? undefined : tone
 }
 
 async function setPicturesColour(colour: boolean) {
