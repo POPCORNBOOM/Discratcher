@@ -76,7 +76,7 @@ export interface CalibrationRecord {
   rmsDeg: number | null; preset: DiscGeometryPreset | null; points: CalibrationRungRecord[]
 }
 /** One picture on the disc; the native side reads it as artwork::Layer. */
-export const dvdTones = ['original', 'mixed'] as const
+export const dvdTones = ['original', 'mixed', 'joint025', 'wideLight', 'global', 'even24', 'even12', 'even6'] as const
 export interface Layer {
   dvdTone?: (typeof dvdTones)[number]
   id: string; path: string; name: string
