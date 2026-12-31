@@ -36,6 +36,42 @@ pub(crate) fn block_phase(block: u32) -> f32 {
     (f - 0.5) as f32
 }
 
+/// The 2048 payload bytes do not fill the sector. Average codeword centres so a
+/// sample crossing a sync word accounts for the gap on the correct side.
+const DVD_SAMPLES: usize = SECTOR_BYTES / SAMPLE_EVERY_BYTES;
+static SAMPLE_BITS: std::sync::LazyLock<[f64; DVD_SAMPLES]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let start = i * SAMPLE_EVERY_BYTES;
+        (start..start + SAMPLE_EVERY_BYTES)
+            .map(|j| crate::holo::frame::main_byte_bit(j) as f64 + 8.0)
+            .sum::<f64>() / SAMPLE_EVERY_BYTES as f64
+    })
+});
+
+/// Walk the physical centres of four-byte DVD runs, in shares of the disc diameter.
+#[inline]
+pub(crate) fn recorded_samples(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize, f64, f64)) {
+    let bits = SECTOR_CHANNEL_BITS as f64;
+    let base = lba as f64 * bits;
+    let (r0, a0) = spiral.locate(base);
+    let (r1, a1) = spiral.locate(base + bits);
+    let (dr, da) = ((r1 - r0) / bits, (a1 - a0) / bits);
+    let step = (16 * SAMPLE_EVERY_BYTES) as f64;
+    let (ds, dc) = (da * step).sin_cos();
+    let mut next = 0.0;
+    let (mut s, mut c) = (0.0, 1.0);
+    for (i, &bit) in SAMPLE_BITS.iter().enumerate() {
+        // Most runs are contiguous. Restart the phasor only at a gap.
+        if bit != next {
+            (s, c) = (a0 + bit * da).sin_cos();
+        }
+        let r = (r0 + bit * dr) / (2.0 * spiral.params.ro);
+        f(i, r * c, r * s);
+        (s, c) = (s * dc + c * ds, c * dc - s * ds);
+        next = bit + step;
+    }
+}
+
 /// Walk one sector's bytes in runs of `SAMPLE_EVERY_BYTES`, handing `f` each run's index and
 /// where on the disc it lies, as a share of the diameter from the centre (see `artwork`).
 #[inline]
@@ -257,6 +293,30 @@ mod tests {
 
     fn dvd() -> Spiral {
         reference_preset().spiral().unwrap()
+    }
+
+    #[test]
+    fn dvd_samples_follow_recorded_bytes_including_split_groups() {
+        let spiral = dvd();
+        for lba in [0, spiral.params.total_sectors / 2, spiral.params.total_sectors - 1] {
+            let mut count = 0;
+            recorded_samples(&spiral, lba, |i, x, y| {
+                assert_eq!(i, count);
+                count += 1;
+                // Independently lay out the 12-byte header, 172+10 byte rows,
+                // and 32-bit sync before each 91-byte half-row.
+                let at = (4*i..4*i+4).map(|j| {
+                    let d = j + 12;
+                    let code = (d / 172) * 182 + d % 172;
+                    (16 * code + 32 * (1 + code / 91) + 8) as f64
+                }).sum::<f64>() / 4.0;
+                let (r, a) = spiral.locate(lba as f64 * 38688.0 + at);
+                let scale = 2.0 * spiral.params.ro;
+                let error_mm = (x * scale - r * a.cos()).hypot(y * scale - r * a.sin());
+                assert!(error_mm < 0.0001, "lba {lba} run {i} error {error_mm} mm");
+            });
+            assert_eq!(count, 512);
+        }
     }
 
     /// A picture of one grey covering the disc.
