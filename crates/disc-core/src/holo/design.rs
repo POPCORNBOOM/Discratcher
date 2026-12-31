@@ -1204,9 +1204,11 @@ type FlatLayer<'a> = Option<(&'a super::flat::Flat, crate::carver::Tone)>;
 
 /// Writes a DVD's sectors from `first` on; `skip` names those left as they are.
 fn write_dvd(alloc: &Allocation, cb: &Codebook, flat: FlatLayer, lut: &ScramblerLut, slots: &[FrameSlot], first: u32, out: &mut [u8], skip: impl Fn(u32) -> bool, used: &mut [u64]) {
-    let mixed = flat.is_some_and(|(f, _)| f.modes.iter().any(|mode| !mode.original()));
+    use super::tones::{DvdTone, Patterns};
+    let mixed = flat.is_some_and(|(f, _)| f.modes.contains(&DvdTone::Mixed));
     let plain = cb.entries.len();
     let mut acc = crate::carver::block_phase(first / ECC_BLOCK_SECTORS as u32);
+    let mut patterns = flat.filter(|(f, _)| f.modes.iter().any(|m| m.pattern())).map(|(f, _)| Patterns::new(&f.modes, acc));
     for (lba, s) in (first..).zip(out.chunks_exact_mut(SECTOR_BYTES)) {
         if skip(lba) {
             used[plain] += slots.len() as u64;
@@ -1224,22 +1226,38 @@ fn write_dvd(alloc: &Allocation, cb: &Codebook, flat: FlatLayer, lut: &Scrambler
         }
         // Flat positions' pictures, carved over whatever the slots held there.
         if let Some((f, tone)) = flat {
-            // Use the ordinary four-byte samples, duty limits and error diffusion for both modes.
             let mut eligible = [false; SECTOR_BYTES];
-            crate::carver::for_each_sample(alloc.spiral, lba, |r, x, y| {
-                if let Some((grey, mode)) = f.sample_with_mode(x, y) {
-                    let run = crate::carver::run_of(s, r);
-                    crate::carver::tone_run(tone, grey, &mut acc, run);
-                    if !mode.original() {
-                        let start = r * run.len();
-                        eligible[start..start + run.len()].fill(true);
+            let mut samples = [None; SECTOR_BYTES / crate::carver::SAMPLE_EVERY_BYTES];
+            let sample = |r: usize, x, y| {
+                if let Some((owner, grey)) = f.sample_owned(x, y) {
+                    let mode = f.modes[owner];
+                    if mode.pattern() {
+                        samples[r] = Some((owner, grey.max(tone.min_luma)));
+                    } else {
+                        let run = crate::carver::run_of(s, r);
+                        crate::carver::tone_run(tone, grey, &mut acc, run);
+                        if mode == DvdTone::Mixed {
+                            let start = r * run.len();
+                            eligible[start..start + run.len()].fill(true);
+                        }
                     }
                 }
-            });
-            if mixed {
+            };
+            if patterns.is_some() {
+                crate::carver::recorded_samples(alloc.spiral, lba, sample);
+            } else {
+                crate::carver::for_each_sample(alloc.spiral, lba, sample);
+            }
+            if mixed || patterns.is_some() {
                 for slot in slots {
                     let range = slot.first..slot.first + slot.len;
-                    super::tones::interleave(&mut s[range.clone()], &eligible[range]);
+                    let dest = &mut s[range.clone()];
+                    if mixed {
+                        super::tones::interleave(dest, &eligible[range]);
+                    }
+                    if let Some(writer) = &mut patterns {
+                        writer.paint(dest, &samples, slot, lba, alloc.spiral, f, tone);
+                    }
                 }
             }
         }

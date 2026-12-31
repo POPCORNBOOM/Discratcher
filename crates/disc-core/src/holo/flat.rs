@@ -307,14 +307,14 @@ impl Flat {
     /// Grey, 0 ..= 255, at the disc point (`x`, `y`), or none where no picture is drawn there.
     #[inline]
     pub fn sample(&self, x: f64, y: f64) -> Option<f32> {
-        self.sample_with_mode(x, y).map(|(grey, _)| grey)
+        self.sample_owned(x, y).map(|(_, grey)| grey)
     }
 
     #[inline]
-    pub(super) fn sample_with_mode(&self, x: f64, y: f64) -> Option<(f32, super::tones::DvdTone)> {
+    pub(super) fn sample_owned(&self, x: f64, y: f64) -> Option<(usize, f32)> {
         let p = self.owners.at(x, y)?;
         let [lx, ly, _] = turn([x, y, 0.0], -self.owners.pictures[p].1);
-        Some((self.parts[p].sample_covered(lx, ly)?, self.modes[p]))
+        Some((p, self.parts[p].sample_covered(lx, ly)?))
     }
 
     /// One RGBA texel per solve-grid cell for the preview: the share of light bytes `tone` writes
@@ -420,6 +420,36 @@ mod tests {
         let scene = Scene::of(vec![flat_pos("f", 0.0, 30.0).holding(vec![Item::Picture(image(&path))])]);
         let f = Flat::load(solve(&scene).flat, &scene, None).unwrap();
         assert_eq!(f.sample(0.0, -0.38), Some(0.0));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn pattern_slots_preserve_uncovered_bytes_across_sync_gaps() {
+        use crate::holo::tones::{DvdTone::*, Patterns};
+        let d = dir("patterns");
+        let scene = Scene::of(vec![flat_pos("f", 0., 90.).holding(vec![Item::Picture(image(&picture(&d)))])]);
+        let mut f = Flat::load(solve(&scene).flat, &scene, None).unwrap();
+        let spiral = crate::spiral::Spiral::new(reference_preset().spiral_params()).unwrap();
+        let slots = crate::holo::frame::frame_slots();
+        let tone = crate::carver::Tone::from_duty(1.);
+        let samples: Vec<_> = (0..512).map(|i| (i % 7 != 0).then_some((0, 115.))).collect();
+        for mode in [Joint025, WideLight, Global, Even24, Even12, Even6] {
+            f.modes[0] = mode;
+            let render = || {
+                let mut writer = Patterns::new(&f.modes, 0.);
+                let mut sector = [0; 2048];
+                for slot in &slots {
+                    let bytes = &mut sector[slot.first..slot.first + slot.len];
+                    writer.paint(bytes, &samples, slot, 16, &spiral, &f, tone);
+                }
+                sector
+            };
+            let sector = render();
+            assert_eq!(sector, render());
+            for (i, byte) in sector.iter().enumerate() {
+                assert_eq!(*byte != 0, samples[i / 4].is_some(), "{mode:?} byte {i}");
+            }
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 
