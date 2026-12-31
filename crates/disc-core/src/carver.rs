@@ -72,29 +72,8 @@ pub(crate) fn recorded_samples(spiral: &Spiral, lba: u32, mut f: impl FnMut(usiz
     }
 }
 
-/// Walk one sector's bytes in runs of `SAMPLE_EVERY_BYTES`, handing `f` each run's index and
-/// where on the disc it lies, as a share of the diameter from the centre (see `artwork`).
-#[inline]
-pub(crate) fn for_each_sample(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize, f64, f64)) {
-    let bits = SECTOR_CHANNEL_BITS as f64;
-    let half_step = 0.5 / SECTOR_BYTES as f64;
-    let (r0, th0) = spiral.locate((lba as f64 + half_step) * bits);
-    let (r1, th1) = spiral.locate((lba as f64 + 1.0 - half_step) * bits);
-    let chunks = SECTOR_BYTES / SAMPLE_EVERY_BYTES;
-    let (dr, dth) = ((r1 - r0) / (chunks - 1) as f64, (th1 - th0) / (chunks - 1) as f64);
-    let ro2 = 2.0 * spiral.params.ro;
-    // Phasor stepping: the angle moves a fraction of a radian per sector, and this loop
-    // runs billions of times on a full disc, so no sin/cos per sample.
-    let (mut s, mut c) = th0.sin_cos();
-    let (ds, dc) = dth.sin_cos();
-    for i in 0..chunks {
-        let r = r0 + i as f64 * dr;
-        f(i, r * c / ro2, r * s / ro2);
-        let (ns, nc) = (s * dc + c * ds, c * dc - s * ds);
-        s = ns;
-        c = nc;
-    }
-}
+// Keep the default sampler and the explicit physical path identical.
+pub(crate) use recorded_samples as for_each_sample;
 
 /// Write `grey` (0 ..= 255) as dark and light bytes into one run, dithered.
 /// `acc` carries the error diffusion along the track.
