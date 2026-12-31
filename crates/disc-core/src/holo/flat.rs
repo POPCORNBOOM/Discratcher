@@ -318,7 +318,7 @@ impl Flat {
             let x = ((c % n) as f64 + 0.5) / n as f64 - 0.5;
             let y = ((c / n) as f64 + 0.5) / n as f64 - 0.5;
             if let Some(g) = self.sample(x, y) {
-                let light = g.max(tone.min_luma);
+                let light = tone.light(g);
                 px[0] = light.round().clamp(0.0, 255.0) as u8;
                 px[1] = 255;
             }

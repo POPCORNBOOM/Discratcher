@@ -144,6 +144,25 @@
               <UiIcon :path="mdiAlertOctagonOutline" />
               <div>{{ t('carve.dutyWarn') }}</div>
             </div>
+            <UiAdvanced>
+              <div class="setting-row">
+                <div class="setting-label">{{ t('carve.maxLight') }}</div>
+                <div class="setting-control">
+                  <span class="mono muted">{{ Math.round(c.maxLightDutyCycle * 100) }}%</span>
+                  <UiSlider
+                    v-model="c.maxLightDutyCycle"
+                    class="control-wide"
+                    hide-label
+                    :label="t('carve.maxLight')"
+                    :min="0.5"
+                    :max="1"
+                    :step="0.01"
+                    :ends="[t('carve.maxLightLow'), t('carve.maxLightHigh')]"
+                  />
+                </div>
+              </div>
+              <div class="small muted">{{ t('carve.lightHint') }}</div>
+            </UiAdvanced>
           </div>
         </section>
 

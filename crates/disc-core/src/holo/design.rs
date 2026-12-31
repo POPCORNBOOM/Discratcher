@@ -501,7 +501,7 @@ pub const CARVE_LEVELS: usize = 9;
 pub fn carve_bytes(p: f64) -> Vec<u8> {
     let mut bytes = vec![0u8; CORE_BYTES];
     let mut acc = 0.0f32;
-    let tone = crate::carver::Tone { min_luma: 0.0 };
+    let tone = crate::carver::Tone::from_duty(1.0);
     crate::carver::tone_run(tone, (p.clamp(0.0, 1.0) * 255.0) as f32, &mut acc, &mut bytes);
     bytes
 }

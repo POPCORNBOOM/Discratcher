@@ -20,15 +20,19 @@ const DESIGN_LOCATION_KEY = 'discratcher.holo.designLocation'
 const DRIVE_KEY = 'discratcher.drive'
 
 function loadBurnSafety() {
-  const defaults = { maxDarkDutyCycle: 0.65 }
+  const defaults = { maxDarkDutyCycle: 0.65, maxLightDutyCycle: 1 }
   try {
     const raw = localStorage.getItem(BURN_SAFETY_KEY)
     if (!raw) return defaults
-    const parsed = JSON.parse(raw) as Partial<typeof defaults>
-    const duty = typeof parsed.maxDarkDutyCycle === 'number' && Number.isFinite(parsed.maxDarkDutyCycle)
-      ? Math.min(1, Math.max(0.5, Math.round(parsed.maxDarkDutyCycle * 100) / 100))
-      : defaults.maxDarkDutyCycle
-    return { maxDarkDutyCycle: duty }
+    const parsed = JSON.parse(raw)
+    const limit = (value: unknown, fallback: number) =>
+      typeof value === 'number' && Number.isFinite(value)
+        ? Math.min(1, Math.max(0.5, Math.round(value * 100) / 100))
+        : fallback
+    return {
+      maxDarkDutyCycle: limit(parsed.maxDarkDutyCycle, defaults.maxDarkDutyCycle),
+      maxLightDutyCycle: parsed.lightProtection === false ? 1 : limit(parsed.maxLightDutyCycle, defaults.maxLightDutyCycle),
+    }
   } catch {
     return defaults
   }

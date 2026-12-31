@@ -1800,6 +1800,7 @@ const sceneOptions = () => ({
   distanceMm: scene.value.distanceMm ?? DEFAULT_DISTANCE_MM,
   grid: GRID,
   maxDarkDutyCycle: s.config.maxDarkDutyCycle,
+  maxLightDutyCycle: s.config.maxLightDutyCycle,
 })
 
 /**
@@ -2111,7 +2112,7 @@ watch(scene, sceneChanged, { deep: true })
 
 watch(() => s.preset, sceneChanged, { deep: true })
 // Flat pictures are previewed with the burn safety they will be burned with.
-watch(() => s.config.maxDarkDutyCycle, () => {
+watch([() => s.config.maxDarkDutyCycle, () => s.config.maxLightDutyCycle], () => {
   if (visiblePictures.value.length) sceneChanged()
 })
 

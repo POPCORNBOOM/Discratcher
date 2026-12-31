@@ -19,12 +19,25 @@ const SAMPLE_EVERY_BYTES: usize = 4;
 pub struct Tone {
     /// Luma floor in 0..=255, so the drive's servo does not lose the track on large black areas.
     pub min_luma: f32,
+    pub max_luma: f32,
 }
 
 impl Tone {
     pub fn from_duty(duty: f64) -> Self {
-        let duty = duty.clamp(0.50, 1.0);
-        Self { min_luma: (255.0 * (1.0 - duty)).round() as f32 }
+        Self::from_limits(duty, 1.0)
+    }
+
+    /// Bound both endpoints independently. A limit of 1 leaves that endpoint unchanged.
+    pub fn from_limits(dark: f64, light: f64) -> Self {
+        let limit = |v: f64| if v.is_finite() { v.clamp(0.5, 1.0) } else { 1.0 };
+        Self {
+            min_luma: (255.0 * (1.0 - limit(dark))).round() as f32,
+            max_luma: (255.0 * limit(light)).round() as f32,
+        }
+    }
+
+    pub(crate) fn light(self, grey: f32) -> f32 {
+        grey.max(self.min_luma).min(self.max_luma)
     }
 }
 
@@ -64,7 +77,7 @@ pub(crate) fn for_each_sample(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize
 /// `acc` carries the error diffusion along the track.
 #[inline]
 pub(crate) fn tone_run(tone: Tone, grey: f32, acc: &mut f32, run: &mut [u8]) {
-    let p = grey.max(tone.min_luma) / 255.0;
+    let p = tone.light(grey) / 255.0;
     for b in run {
         *acc += p;
         let white = *acc >= 0.5;
@@ -245,7 +258,7 @@ pub(crate) fn track_threshold(frame: u64, slot: u8) -> f32 {
 /// The byte recorded for `grey` (0 ..= 255) at a symbol of a CD.
 #[inline]
 pub(crate) fn cd_tone(tone: Tone, grey: f32, frame: u64, slot: u8) -> u8 {
-    let white = track_threshold(frame, slot) < grey.max(tone.min_luma) / 255.0;
+    let white = track_threshold(frame, slot) < tone.light(grey) / 255.0;
     if white { ecma130::LIGHT_BYTE } else { ecma130::DARK_BYTE }
 }
 
@@ -299,6 +312,24 @@ mod tests {
         assert_eq!(Tone::from_duty(0.10).min_luma, 128.0, "clamped to 0.50");
         assert_eq!(Tone::from_duty(1.0).min_luma, 0.0);
         assert_eq!(Tone::from_duty(2.0).min_luma, 0.0, "clamped to 1.0");
+    }
+
+    #[test]
+    fn light_limit_is_independent_on_dvd_and_cd() {
+        for dark in [0.5, 0.65, 1.0] {
+            let tone = Tone::from_limits(dark, 0.8);
+            assert_eq!(tone.light(0.), Tone::from_duty(dark).light(0.));
+            assert_eq!(tone.light(150.), 150.);
+            let mut run = [0; 4096];
+            tone_run(tone, 255., &mut 0., &mut run);
+            let dvd = run.iter().filter(|&&b| b == LIGHT_BYTE).count();
+            let cd = (0..4096u64).filter(|&i| cd_tone(tone, 255., i / 32, (i % 32) as u8) == ecma130::LIGHT_BYTE).count();
+            for n in [dvd, cd] {
+                assert!((n as f32 / 4096. - 0.8).abs() < 0.002);
+            }
+        }
+        assert_eq!(Tone::from_limits(0.5, 0.1).light(255.), 128.);
+        assert_eq!(Tone::from_duty(0.65).light(255.), 255.);
     }
 
     /// At full duty nothing is held back from black, and greys are still dithered.
