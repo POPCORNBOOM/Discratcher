@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS DRW-24D5MT 2.00",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZE5788-DVR-J47F4",
+  "brand": "Verbatim#43533 DVD-R",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99150163667031,
+  "outerRadiusMm": 57.9648870941972,
+  "pitchLinear": 0.000038510672441832715,
+  "pitchQuadratic": -0.0000739357024897961,
+  "pitchCubic": 0.00003178009091137882,
+  "basePitchUm": 0.738134190297514,
+  "rmsResidualDeg": 0.5568714621804607,
+  "measuredSpanMm": [
+    25.12551259597385,
+    56.996071720618126
+  ],
+  "createdAt": "2026-12-17T06:29:09.693Z",
+  "color": "",
+  "id": "issue-163"
+}

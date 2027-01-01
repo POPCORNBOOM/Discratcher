@@ -1,0 +1,23 @@
+{
+  "driveModel": "PLDS DVD-RW DH16AESH 3L31",
+  "mediaId": "",
+  "stamperCode": "MOSERBAER-CDR52XSDA 003 010101",
+  "brand": "HongQi",
+  "media": "cd",
+  "totalSectors": 359633,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.830111605070844,
+  "outerRadiusMm": 57.95587330550891,
+  "pitchLinear": -0.0000043724958533079856,
+  "pitchQuadratic": 0.000012121388286705372,
+  "pitchCubic": -0.000009051253316316616,
+  "basePitchUm": 1.4972462583621382,
+  "rmsResidualDeg": 0.12725311675490708,
+  "measuredSpanMm": [
+    25.91124115090794,
+    56.76314121423894
+  ],
+  "createdAt": "2026-12-29T15:51:51.752Z",
+  "color": "",
+  "id": "issue-211"
+}

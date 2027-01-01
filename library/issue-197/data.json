@@ -1,0 +1,22 @@
+{
+  "driveModel": "PIONEER DVD-RW DVRTD11RS 1.05",
+  "mediaId": "MKM A02",
+  "stamperCode": "MKM A02 14AA0311",
+  "brand": "Verbatim 43488",
+  "color": "#b8c3e0",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.980261265379625,
+  "outerRadiusMm": 57.99226201724355,
+  "pitchLinear": 0.00007760631089386002,
+  "pitchQuadratic": -0.00018862705990469855,
+  "pitchCubic": 0.0001242470902724732,
+  "basePitchUm": 0.7400115506033634,
+  "rmsResidualDeg": 0.3405917448951256,
+  "measuredSpanMm": [
+    25.11605450206607,
+    57.022577591429304
+  ],
+  "createdAt": "2026-12-26T12:19:17.678Z",
+  "id": "issue-197"
+}

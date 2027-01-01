@@ -1,0 +1,22 @@
+{
+  "driveModel": "Slimtype eBAU108  6 L PL0M",
+  "mediaId": "MCC 004",
+  "stamperCode": "ZE0437-DVR-T47D",
+  "brand": "Verbatim威宝",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.952943633613764,
+  "outerRadiusMm": 57.97928998546639,
+  "pitchLinear": 0.00008010451549853667,
+  "pitchQuadratic": -0.000203634661467999,
+  "pitchCubic": 0.00014141733911476946,
+  "basePitchUm": 0.7399592527276426,
+  "rmsResidualDeg": 0.25193184594313445,
+  "measuredSpanMm": [
+    25.08989383883884,
+    57.00944502507296
+  ],
+  "createdAt": "2026-12-17T10:00:40.529Z",
+  "color": "",
+  "id": "issue-165"
+}

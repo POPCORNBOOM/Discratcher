@@ -1,0 +1,23 @@
+{
+  "driveModel": "PHILIPS DVD-RW SC00",
+  "mediaId": "",
+  "stamperCode": "CWLHT-1744 DP74",
+  "brand": "lamana 杂牌",
+  "media": "cd",
+  "totalSectors": 359630,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.279581316329256,
+  "outerRadiusMm": 58.27043918141981,
+  "pitchLinear": 0.0000692901888331025,
+  "pitchQuadratic": -0.00016637572688188895,
+  "pitchCubic": 0.00010791538069641252,
+  "basePitchUm": 1.5049132565137835,
+  "rmsResidualDeg": 0.12959375000262552,
+  "measuredSpanMm": [
+    26.34760423942693,
+    57.31657928353744
+  ],
+  "createdAt": "2026-12-23T15:07:56.503Z",
+  "color": "",
+  "id": "issue-186"
+}

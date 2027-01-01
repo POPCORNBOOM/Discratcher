@@ -1,0 +1,22 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GUD1N 1.01",
+  "mediaId": "RITEKF1",
+  "stamperCode": "DR5F6O-PW104",
+  "brand": "铼德",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.063108308352408,
+  "outerRadiusMm": 58.227353759873345,
+  "pitchLinear": -5.335693163053256E-7,
+  "pitchQuadratic": -7.814943657886802E-7,
+  "pitchCubic": 0.0000022176199603303222,
+  "basePitchUm": 0.745308182082072,
+  "rmsResidualDeg": 0.13221676095165733,
+  "measuredSpanMm": [
+    26.13199349178625,
+    57.253498705799245
+  ],
+  "createdAt": "2026-12-20T12:01:40.680Z",
+  "color": "",
+  "id": "issue-179"
+}

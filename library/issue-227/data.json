@@ -1,0 +1,23 @@
+{
+  "driveModel": "MATSHITA BD-MLT UJ240AS 1.00",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZD9921DVRJ47F4",
+  "brand": "Verbatim",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99399071221204,
+  "outerRadiusMm": 57.96731650105836,
+  "pitchLinear": -0.000038917609546588666,
+  "pitchQuadratic": 0.00011032709904907109,
+  "pitchCubic": -0.0000858216176596318,
+  "basePitchUm": 0.7381820822088069,
+  "rmsResidualDeg": 0.6363263438431227,
+  "measuredSpanMm": [
+    25.12796521991761,
+    56.99847219372269
+  ],
+  "createdAt": "2026-12-31T17:37:47.833Z",
+  "color": "#b5b888",
+  "measuredWith": "0.3.16",
+  "id": "issue-227"
+}

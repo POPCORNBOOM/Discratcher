@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS SDRW-08D6S-U A1C3",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZE5788-DVR-J47F4 88AB0520",
+  "brand": "Verbatim 62244",
+  "color": "#968bb8",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.991499512511854,
+  "outerRadiusMm": 57.964888836236845,
+  "pitchLinear": 0.00005275916636776891,
+  "pitchQuadratic": -0.00011089450145955368,
+  "pitchCubic": 0.000057376037103985304,
+  "basePitchUm": 0.7381333657883261,
+  "rmsResidualDeg": 0.3364719039146003,
+  "measuredSpanMm": [
+    25.125508082472766,
+    56.996076656023114
+  ],
+  "createdAt": "2026-12-14T11:09:08.465Z",
+  "id": "issue-145"
+}

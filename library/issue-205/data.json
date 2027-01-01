@@ -1,0 +1,23 @@
+{
+  "driveModel": "hp DVD A  DS8A8SH KH61",
+  "mediaId": "",
+  "stamperCode": "CDR-UG-80E H190521",
+  "brand": "百诗嫚",
+  "media": "cd",
+  "totalSectors": 359633,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.911610424621763,
+  "outerRadiusMm": 57.917467750337096,
+  "pitchLinear": 0.0000037481926341086575,
+  "pitchQuadratic": -0.000004347672600341413,
+  "pitchCubic": -8.88222724829888E-7,
+  "basePitchUm": 1.4926024580559802,
+  "rmsResidualDeg": 0.10159861068082277,
+  "measuredSpanMm": [
+    25.986077609348825,
+    56.96563261426447
+  ],
+  "createdAt": "2026-12-28T10:40:42.794Z",
+  "color": "",
+  "id": "issue-205"
+}

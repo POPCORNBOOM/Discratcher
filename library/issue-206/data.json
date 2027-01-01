@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS DRW-24F1ST   a 1.00",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZEO648-DVR-J47CI",
+  "brand": "Verbatim",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99140241268377,
+  "outerRadiusMm": 57.96491185385179,
+  "pitchLinear": 0.00006428596934955867,
+  "pitchQuadratic": -0.0001568294300207908,
+  "pitchCubic": 0.00010342158835802498,
+  "basePitchUm": 0.7381335006264216,
+  "rmsResidualDeg": 0.1988483963194352,
+  "measuredSpanMm": [
+    25.12541538422088,
+    56.996057998187894
+  ],
+  "createdAt": "2026-09-16T18:22:15.916Z",
+  "color": "",
+  "id": "issue-206"
+}

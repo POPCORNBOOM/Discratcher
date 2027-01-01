@@ -1,0 +1,22 @@
+{
+  "driveModel": "TSSTcorp CDDVDW SN-208BB SN02",
+  "mediaId": "RITEKF1",
+  "stamperCode": "DR5F6O-PW104 LC 1OS",
+  "brand": "frontech",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.063109154007012,
+  "outerRadiusMm": 58.22736947285042,
+  "pitchLinear": 0.0000018405645293376504,
+  "pitchQuadratic": -0.000014855578170676938,
+  "pitchCubic": 0.0000182534389270642,
+  "basePitchUm": 0.7453081393586107,
+  "rmsResidualDeg": 0.3038072025690478,
+  "measuredSpanMm": [
+    25.204633819851576,
+    57.25349955361117
+  ],
+  "createdAt": "2026-12-28T05:31:19.164Z",
+  "color": "",
+  "id": "issue-204"
+}

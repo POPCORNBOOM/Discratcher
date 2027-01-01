@@ -1,0 +1,22 @@
+{
+  "driveModel": "Ploneer BDR-TD 05 TDB 1.60",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CDMR47G-TYMSMO1-136 0815",
+  "brand": "飞利浦",
+  "totalSectors": 2298496,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.934105440218957,
+  "outerRadiusMm": 57.99355056678066,
+  "pitchLinear": 0.00005137743758832334,
+  "pitchQuadratic": -0.00015082328349131876,
+  "pitchCubic": 0.00012040008635164177,
+  "basePitchUm": 0.7395458883099573,
+  "rmsResidualDeg": 0.6632149975812928,
+  "measuredSpanMm": [
+    25.073222171779697,
+    57.022937030841085
+  ],
+  "createdAt": "2026-12-17T23:03:53.669Z",
+  "color": "#8e8ca7",
+  "id": "issue-170"
+}

@@ -1,0 +1,22 @@
+{
+  "driveModel": "TSSTcorp CDDVDW SU-228GB AS00",
+  "mediaId": "",
+  "stamperCode": "zb6173m06s08",
+  "brand": "VPL魏派乐",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99151910170703,
+  "outerRadiusMm": 57.96495820635995,
+  "pitchLinear": 0.00011746139837401104,
+  "pitchQuadratic": -0.00028672746087976753,
+  "pitchCubic": 0.00019027033358897129,
+  "basePitchUm": 0.7381296763317557,
+  "rmsResidualDeg": 0.27315270701064476,
+  "measuredSpanMm": [
+    25.125523378921915,
+    56.99610163874003
+  ],
+  "createdAt": "2026-12-15T11:44:21.524Z",
+  "color": "#2e2770",
+  "id": "issue-153"
+}

@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS DRW-24D1ST   a 1.01",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-CFMWM05-0074 L425",
+  "brand": "紫光七星",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.17385357279766,
+  "outerRadiusMm": 57.90814124942093,
+  "pitchLinear": 0.0001632720430987257,
+  "pitchQuadratic": -0.00041785863411624623,
+  "pitchCubic": 0.0002914589944710696,
+  "basePitchUm": 0.7340526251859617,
+  "rmsResidualDeg": 0.27455787254900216,
+  "measuredSpanMm": [
+    25.293606471472,
+    56.943677105510695
+  ],
+  "createdAt": "2026-12-23T15:41:54.079Z",
+  "color": "",
+  "id": "issue-187"
+}

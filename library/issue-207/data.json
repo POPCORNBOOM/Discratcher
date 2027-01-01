@@ -1,0 +1,23 @@
+{
+  "driveModel": "HL-DT-ST DVD+-RW GHA2N A103",
+  "mediaId": "",
+  "stamperCode": "10129105",
+  "brand": "宏碁 Acer",
+  "media": "cd",
+  "totalSectors": 359633,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.911814451305386,
+  "outerRadiusMm": 57.91764406707,
+  "pitchLinear": 0.00005540384334961645,
+  "pitchQuadratic": -0.00019672438994536632,
+  "pitchCubic": 0.0001845311959751669,
+  "basePitchUm": 1.4925934401979992,
+  "rmsResidualDeg": 0.5459368353824826,
+  "measuredSpanMm": [
+    25.986263756946393,
+    56.96567384069613
+  ],
+  "createdAt": "2026-12-28T16:56:59.073Z",
+  "color": "",
+  "id": "issue-207"
+}

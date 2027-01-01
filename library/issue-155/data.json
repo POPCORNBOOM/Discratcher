@@ -1,0 +1,22 @@
+{
+  "driveModel": "Dell DVD+/-RW DW316 A1C0",
+  "mediaId": "RITEKF1",
+  "stamperCode": "DR5F6O-PW104",
+  "brand": "联想thinkplus",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.063109673280504,
+  "outerRadiusMm": 58.22733935678728,
+  "pitchLinear": -5.241280183231118E-7,
+  "pitchQuadratic": 0.000005412162790772888,
+  "pitchCubic": -0.000006884237784162368,
+  "basePitchUm": 0.7453079762380342,
+  "rmsResidualDeg": 0.18352389570447433,
+  "measuredSpanMm": [
+    25.204632582709444,
+    57.25349535126387
+  ],
+  "createdAt": "2026-12-15T17:06:25.446Z",
+  "color": "",
+  "id": "issue-155"
+}

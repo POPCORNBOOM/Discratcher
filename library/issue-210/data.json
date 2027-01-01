@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD-RW DH16AFSH DL31",
+  "mediaId": "",
+  "stamperCode": "DVD-R 6P161",
+  "brand": "Verbatim",
+  "color": "#8c89a5",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99082807465503,
+  "outerRadiusMm": 57.96455738509054,
+  "pitchLinear": 0.00003674776445266132,
+  "pitchQuadratic": -0.00007492637667117597,
+  "pitchCubic": 0.000038022173584708974,
+  "basePitchUm": 0.7381322215959837,
+  "rmsResidualDeg": 0.4843088900893209,
+  "measuredSpanMm": [
+    25.124863419426884,
+    56.99573070482807
+  ],
+  "createdAt": "2026-12-29T15:44:24.307Z",
+  "id": "issue-210"
+}

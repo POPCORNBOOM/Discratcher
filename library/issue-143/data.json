@@ -1,0 +1,22 @@
+{
+  "driveModel": "MATSHITA DVD-RAM UJ8A0ASW 1.01",
+  "mediaId": "",
+  "stamperCode": "ZE5788-DVR-J47F4",
+  "brand": "Verbatim#43523",
+  "color": "#9690d2",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.991460627731737,
+  "outerRadiusMm": 57.964893657925366,
+  "pitchLinear": -0.00003925685431922768,
+  "pitchQuadratic": 0.00006964795915429256,
+  "pitchCubic": -0.00004670918950137523,
+  "basePitchUm": 0.7381430171106362,
+  "rmsResidualDeg": 0,
+  "measuredSpanMm": [
+    23.991460627731737,
+    57.964893657925366
+  ],
+  "createdAt": "2026-12-13T12:07:32.941Z",
+  "id": "issue-143"
+}

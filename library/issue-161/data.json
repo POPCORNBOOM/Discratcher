@@ -1,0 +1,22 @@
+{
+  "driveModel": "hp DVD A  DS8ACSH LHS3",
+  "mediaId": "MKM A02",
+  "stamperCode": "14AA0315",
+  "brand": "PHILIPS",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.98025308335739,
+  "outerRadiusMm": 57.99219420297011,
+  "pitchLinear": -0.000022962263399841023,
+  "pitchQuadratic": 0.00008846196431010481,
+  "pitchCubic": -0.00008519060794147658,
+  "basePitchUm": 0.7400177877026409,
+  "rmsResidualDeg": 0.7294472975293199,
+  "measuredSpanMm": [
+    25.835121171446954,
+    57.02257639211675
+  ],
+  "createdAt": "2026-12-16T10:24:10.746Z",
+  "color": "",
+  "id": "issue-161"
+}

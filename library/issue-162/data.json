@@ -1,0 +1,22 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GH24NSB0 LM01",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZE4286-DVR-J47F4",
+  "brand": "Verbatim",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99128350712302,
+  "outerRadiusMm": 57.96478205852526,
+  "pitchLinear": 0.00006953459758631684,
+  "pitchQuadratic": -0.0001745072005163126,
+  "pitchCubic": 0.00011871959738568992,
+  "basePitchUm": 0.7381305452706375,
+  "rmsResidualDeg": 0.21121910571584293,
+  "measuredSpanMm": [
+    25.12529655726782,
+    56.9959240487895
+  ],
+  "createdAt": "2026-12-16T17:00:00.077Z",
+  "color": "#6b45b3",
+  "id": "issue-162"
+}

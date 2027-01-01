@@ -1,0 +1,23 @@
+{
+  "driveModel": "Slimtype DVD A  DS8ACSH LW11",
+  "mediaId": "",
+  "stamperCode": "R-80-69-11-39",
+  "brand": "XUYUDA-旭宇达",
+  "color": "#bdbdbd",
+  "media": "cd",
+  "totalSectors": 359633,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.05588942851966,
+  "outerRadiusMm": 57.97841110209829,
+  "pitchLinear": 0.000027036598622584835,
+  "pitchQuadratic": -0.00006555328383661399,
+  "pitchCubic": 0.00004556871696722098,
+  "basePitchUm": 1.492518000852464,
+  "rmsResidualDeg": 0.3706696939293177,
+  "measuredSpanMm": [
+    26.636971987720234,
+    57.02762727656827
+  ],
+  "createdAt": "2020-07-15T23:05:38.835Z",
+  "id": "issue-152"
+}

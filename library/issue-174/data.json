@@ -1,0 +1,22 @@
+{
+  "driveModel": "Ploneer BDR-TD 05 TDB 1.60",
+  "mediaId": "MCC 004",
+  "stamperCode": "PR25014-P16",
+  "brand": "百诗嫚",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.098029046212748,
+  "outerRadiusMm": 58.02561511982912,
+  "pitchLinear": 2.417962116919313E-7,
+  "pitchQuadratic": 0.000002035647030670637,
+  "pitchCubic": -0.0000034314726672135664,
+  "basePitchUm": 0.7395410701304621,
+  "rmsResidualDeg": 0.28925625481084655,
+  "measuredSpanMm": [
+    25.22781277713759,
+    57.05714344243216
+  ],
+  "createdAt": "2026-12-18T18:22:57.938Z",
+  "color": "#b1afcb",
+  "id": "issue-174"
+}

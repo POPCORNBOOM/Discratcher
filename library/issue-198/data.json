@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS DRW-24D5MT 2.00",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "ZE5788-DVR-J47F4 88AB0520",
+  "brand": "Verbatim威宝",
+  "color": "#5a5771",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.99149806343836,
+  "outerRadiusMm": 57.96494091277176,
+  "pitchLinear": 0.00005089351712502448,
+  "pitchQuadratic": -0.0001326610460726177,
+  "pitchCubic": 0.00009208150173611664,
+  "basePitchUm": 0.7381342367592039,
+  "rmsResidualDeg": 0.552751176153359,
+  "measuredSpanMm": [
+    25.125503752352877,
+    56.99608193704626
+  ],
+  "createdAt": "2026-12-27T04:14:20.331Z",
+  "id": "issue-198"
+}

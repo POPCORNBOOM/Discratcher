@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS SDRW-08U9M-U A112",
+  "mediaId": "MCC 004",
+  "stamperCode": "ZE2136-DVR-T47D",
+  "brand": "Verbatim威宝",
+  "color": "#483583",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.9518583343966,
+  "outerRadiusMm": 57.97887606699229,
+  "pitchLinear": 0.00005094904057873977,
+  "pitchQuadratic": -0.00012078616148451954,
+  "pitchCubic": 0.00007681719510170863,
+  "basePitchUm": 0.7399628429959081,
+  "rmsResidualDeg": 0.5695233103768769,
+  "measuredSpanMm": [
+    25.088862609081247,
+    57.00904655594599
+  ],
+  "createdAt": "2026-12-13T10:38:02.313Z",
+  "id": "issue-139"
+}

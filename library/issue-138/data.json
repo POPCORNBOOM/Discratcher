@@ -1,0 +1,23 @@
+{
+  "driveModel": "PIONEER DVD-RW  DVR-221L 1.00",
+  "mediaId": "",
+  "stamperCode": "RFD80M-80298 80 1M",
+  "brand": "铼德五彩cd-r 蓝色印刷面(其他四种颜色RFD80M-79243）",
+  "media": "cd",
+  "totalSectors": 359629,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.930204896262065,
+  "outerRadiusMm": 57.828648355380665,
+  "pitchLinear": 0.00024671151403194276,
+  "pitchQuadratic": -0.0006190448786450438,
+  "pitchCubic": 0.0004219744373363087,
+  "basePitchUm": 1.4864661135257842,
+  "rmsResidualDeg": 0.2922877506871444,
+  "measuredSpanMm": [
+    25.999586555614727,
+    56.87919144480143
+  ],
+  "createdAt": "2026-12-13T08:02:34.457Z",
+  "color": "#179120",
+  "id": "issue-138"
+}

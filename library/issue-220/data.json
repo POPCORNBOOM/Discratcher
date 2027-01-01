@@ -1,0 +1,22 @@
+{
+  "driveModel": "TSSTcorp CDDVDW SE-208DB TS00",
+  "mediaId": "MCC 004",
+  "stamperCode": "ZE6369-DVR-T47D",
+  "brand": "Verbatim DVD+R AZO 16x",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.954081809478996,
+  "outerRadiusMm": 57.98144235478244,
+  "pitchLinear": 0.00000994941705403512,
+  "pitchQuadratic": -0.00003709504767915187,
+  "pitchCubic": 0.00002089437612689978,
+  "basePitchUm": 0.7400188205663252,
+  "rmsResidualDeg": 0.10894955789723348,
+  "measuredSpanMm": [
+    25.8,
+    54.4
+  ],
+  "createdAt": "2026-12-30T19:48:02",
+  "color": "",
+  "id": "issue-220"
+}

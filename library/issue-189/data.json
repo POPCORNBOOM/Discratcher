@@ -1,0 +1,23 @@
+{
+  "driveModel": "PIONEER DVD-RW  DVR-219L 1.01",
+  "mediaId": "",
+  "stamperCode": "uki disc",
+  "brand": "三棱uki",
+  "media": "cd",
+  "totalSectors": 359630,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 25.2797550305843,
+  "outerRadiusMm": 58.27112653976867,
+  "pitchLinear": 0.00012560356134757553,
+  "pitchQuadratic": -0.00031479388696817524,
+  "pitchCubic": 0.0002145116087389728,
+  "basePitchUm": 1.5049437915897272,
+  "rmsResidualDeg": 0.14479863093897982,
+  "measuredSpanMm": [
+    26.347798455264236,
+    57.31723327902792
+  ],
+  "createdAt": "2026-12-23T06:26:22.333Z",
+  "color": "",
+  "id": "issue-189"
+}

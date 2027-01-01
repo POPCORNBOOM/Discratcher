@@ -1,0 +1,22 @@
+{
+  "driveModel": "ASUS SDRW-08D2S-U A814",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-CFMSM11 003 011015",
+  "brand": "e-Power (中環代工)",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.911579856252263,
+  "outerRadiusMm": 57.90312800557515,
+  "pitchLinear": -0.000012811746706233095,
+  "pitchQuadratic": 0.00004092895771011984,
+  "pitchCubic": -0.00003460413261708181,
+  "basePitchUm": 0.7381491233498535,
+  "rmsResidualDeg": 0.29421997844850134,
+  "measuredSpanMm": [
+    25.04768028568464,
+    56.93442708375933
+  ],
+  "createdAt": "2026-11-27T16:50:14.743Z",
+  "color": "",
+  "id": "issue-200"
+}

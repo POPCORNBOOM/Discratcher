@@ -1,0 +1,22 @@
+{
+  "driveModel": "Dell DVD+/-RW DW316 A1C1",
+  "mediaId": "MXL RG04",
+  "stamperCode": "maxell",
+  "brand": "maxell",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.074339415217835,
+  "outerRadiusMm": 58.18534861993223,
+  "pitchLinear": 0.00009968011991033982,
+  "pitchQuadratic": -0.00025150453053207313,
+  "pitchCubic": 0.0001723761860193942,
+  "basePitchUm": 0.7438616385781275,
+  "rmsResidualDeg": 0.30186253149846815,
+  "measuredSpanMm": [
+    25.213198027218255,
+    57.21264820311266
+  ],
+  "createdAt": "2026-12-15T08:59:37.286Z",
+  "color": "#b900ff",
+  "id": "issue-150"
+}

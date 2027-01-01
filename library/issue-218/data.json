@@ -1,0 +1,23 @@
+{
+  "driveModel": "Slimtype DVD A  DU8A5SH NX12",
+  "mediaId": "",
+  "stamperCode": "RTD80M-0016",
+  "brand": "Medion",
+  "media": "cd",
+  "totalSectors": 359629,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.937726406986393,
+  "outerRadiusMm": 57.928328409426065,
+  "pitchLinear": 0.00001576015858167875,
+  "pitchQuadratic": -0.00005785358253066007,
+  "pitchCubic": 0.000053498328623128155,
+  "basePitchUm": 1.4925918226986477,
+  "rmsResidualDeg": 0.113644061652545,
+  "measuredSpanMm": [
+    26.01110890306517,
+    56.97663659819325
+  ],
+  "createdAt": "2026-12-30T18:25:35.896Z",
+  "color": "",
+  "id": "issue-218"
+}

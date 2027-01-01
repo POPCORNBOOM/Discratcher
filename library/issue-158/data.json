@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD+-RW DU-8A5LH 6D5N",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "cmdr47g-cfmwm05-0074",
+  "brand": "飞利浦",
+  "totalSectors": 2298496,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.17385257994964,
+  "outerRadiusMm": 57.91445219307353,
+  "pitchLinear": 0.0001273024358216695,
+  "pitchQuadratic": -0.0003285196020467593,
+  "pitchCubic": 0.0002288085927731008,
+  "basePitchUm": 0.7340551790707683,
+  "rmsResidualDeg": 0.3310189279277041,
+  "measuredSpanMm": [
+    25.293993092849195,
+    56.949777759563354
+  ],
+  "createdAt": "2026-12-16T01:10:36.269Z",
+  "color": "",
+  "id": "issue-158"
+}

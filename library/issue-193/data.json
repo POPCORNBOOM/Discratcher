@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD-RW DS8A9SH EL3A",
+  "mediaId": "CMC MAG M01",
+  "stamperCode": "CPDR47GCSMW03-1239 393T1607",
+  "brand": "HP",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.157941850699466,
+  "outerRadiusMm": 57.88112060286587,
+  "pitchLinear": 0.0002595460396453273,
+  "pitchQuadratic": -0.0006514202209322396,
+  "pitchCubic": 0.0004437477795037791,
+  "basePitchUm": 0.7343106180946388,
+  "rmsResidualDeg": 0.8533278256339796,
+  "measuredSpanMm": [
+    25.277280329772776,
+    56.91697612963823
+  ],
+  "createdAt": "2026-12-25T09:02:57.420Z",
+  "color": "",
+  "id": "issue-193"
+}

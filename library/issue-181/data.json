@@ -1,0 +1,22 @@
+{
+  "driveModel": "hp DVDRAM GU70N U703",
+  "mediaId": "CMC MAG. AM3",
+  "stamperCode": "CMDR47G-CFMSM11-003 010701",
+  "brand": "HP DVD-R 16X",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.91158098285337,
+  "outerRadiusMm": 57.932257161817624,
+  "pitchLinear": -0.000010785277705496864,
+  "pitchQuadratic": 0.000034737988586732695,
+  "pitchCubic": -0.00003003953863685987,
+  "basePitchUm": 0.73814925092284,
+  "rmsResidualDeg": 0.5730811205501198,
+  "measuredSpanMm": [
+    25.049233331550703,
+    56.962846417566126
+  ],
+  "createdAt": "2026-12-21T18:15:05.713Z",
+  "color": "",
+  "id": "issue-181"
+}

@@ -1,0 +1,22 @@
+{
+  "driveModel": "Slimtype DVD A  DU8A5SH NX12",
+  "mediaId": "SONY16D1",
+  "stamperCode": "8186 414 -R E D 26127",
+  "brand": "Sony",
+  "color": "#7f33ff",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.93380297744192,
+  "outerRadiusMm": 57.987000993267394,
+  "pitchLinear": 0.0000037675782257283944,
+  "pitchQuadratic": -0.000015478185177016356,
+  "pitchCubic": 0.000015231354073363845,
+  "basePitchUm": 0.7395480653081865,
+  "rmsResidualDeg": 0.11549305606561176,
+  "measuredSpanMm": [
+    25.072547552820673,
+    57.01665599904109
+  ],
+  "createdAt": "2026-12-29T21:32:36.922Z",
+  "id": "issue-213"
+}

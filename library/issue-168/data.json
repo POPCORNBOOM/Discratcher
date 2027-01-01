@@ -1,0 +1,22 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GH40N NM02",
+  "mediaId": "RITEK F16",
+  "stamperCode": "VR5F16-00337",
+  "brand": "Maxell DVD+R",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 24.03038098936463,
+  "outerRadiusMm": 58.053373541846184,
+  "pitchLinear": 0.000005422185095898766,
+  "pitchQuadratic": -0.000014240498979503848,
+  "pitchCubic": 0.000010215698710188351,
+  "basePitchUm": 0.7412599926265605,
+  "rmsResidualDeg": 0.08646304190034294,
+  "measuredSpanMm": [
+    25.165773666582098,
+    57.083097876485425
+  ],
+  "createdAt": "2026-12-18T07:03:50.837Z",
+  "color": "",
+  "id": "issue-168"
+}

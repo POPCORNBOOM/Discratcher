@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD+-RW DU-8A5LH 6D11",
+  "mediaId": "MCC 03RG20",
+  "stamperCode": "MAP627EL 18004546",
+  "brand": "Verbatim威宝",
+  "totalSectors": 2297888,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.991502764600277,
+  "outerRadiusMm": 57.96491968228257,
+  "pitchLinear": 0.00006520524555932896,
+  "pitchQuadratic": -0.00015248568113455983,
+  "pitchCubic": 0.00009532261531651246,
+  "basePitchUm": 0.7381326545296933,
+  "rmsResidualDeg": 0.1447616225913852,
+  "measuredSpanMm": [
+    25.125511185298535,
+    56.996076922759435
+  ],
+  "createdAt": "2026-12-22T04:01:58.679Z",
+  "color": "",
+  "id": "issue-182"
+}

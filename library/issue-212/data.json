@@ -1,0 +1,22 @@
+{
+  "driveModel": "PLDS DVD-RW DH16AESH 3L31",
+  "mediaId": "RITEK 004",
+  "stamperCode": "VW47H-01062",
+  "brand": "铼德",
+  "totalSectors": 2295104,
+  "channelBitLengthNm": 133.3,
+  "innerRadiusMm": 23.94167488615857,
+  "outerRadiusMm": 58.143774008016905,
+  "pitchLinear": -0.00012289644352622104,
+  "pitchQuadratic": 0.0002865099154170501,
+  "pitchCubic": -0.00017987237036354176,
+  "basePitchUm": 0.7451860228265271,
+  "rmsResidualDeg": 0.6195703307964596,
+  "measuredSpanMm": [
+    25.08696828006543,
+    57.16988975445451
+  ],
+  "createdAt": "2026-12-29T18:00:17.041Z",
+  "color": "",
+  "id": "issue-212"
+}

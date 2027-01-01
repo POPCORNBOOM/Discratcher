@@ -1,0 +1,30 @@
+{
+  "driveModel": "HL-DT-ST DVDRAM GUB0N LP00",
+  "mediaId": "",
+  "stamperCode": "H190521",
+  "brand": "绿联CD-R 700MB 1-52X 80Min",
+  "color": "#fefffe",
+  "media": "cd",
+  "totalSectors": 359633,
+  "channelBitLengthNm": 277.66208524226016,
+  "innerRadiusMm": 24.91162103412748,
+  "outerRadiusMm": 57.91739659327936,
+  "pitchLinear": -0.00008064812235269143,
+  "pitchQuadratic": 0.0002472937856212214,
+  "pitchCubic": -0.0002017694192378067,
+  "basePitchUm": 1.4926117562661054,
+  "rmsResidualDeg": 0.3787611289943633,
+  "measuredSpanMm": [
+    25.98608503357243,
+    56.965629599761115
+  ],
+  "createdAt": "2027-01-01T03:53:18.002Z",
+  "measuredWith": "0.3.16",
+  "burnRecord": {
+    "appVersion": "0.3.16",
+    "system": "Windows 11",
+    "driveModel": "HL-DT-ST DVDRAM GUB0N LP00",
+    "mediaId": ""
+  },
+  "id": "issue-229"
+}
