@@ -58,3 +58,11 @@ test('this version reads back as it was', () => {
   assert.equal(tiltOf(now.positions[0]), 6)
   assert.deepEqual(scenes.validateScene(JSON.parse(JSON.stringify(now))), now)
 })
+
+test('DVD contrast survives a scene round trip on each picture', async () => {
+  const { dvdTones } = await vite.ssrLoadModule('/src/types.ts')
+  const items = dvdTones.map((dvdTone, i) => picture('pic' + i, { dvdTone }))
+  const scene = { version: 4, positions: [{ id: 'p', phiDeg: 0, items }] }
+  const [q] = scenes.validateScene(JSON.parse(JSON.stringify(scene))).positions
+  assert.deepEqual(q.items.map(item => item.dvdTone ?? 'original'), dvdTones)
+})

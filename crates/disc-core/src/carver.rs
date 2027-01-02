@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Luma is re-sampled every this many bytes, about 76 channel bits or 10 µm of track.
 /// Source pixels are far larger, so sampling each byte would only burn time.
-const SAMPLE_EVERY_BYTES: usize = 4;
+pub(crate) const SAMPLE_EVERY_BYTES: usize = 4;
 #[derive(Clone, Copy, Debug)]
 pub struct Tone {
     /// Luma floor in 0..=255, so the drive's servo does not lose the track on large black areas.

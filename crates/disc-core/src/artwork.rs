@@ -24,6 +24,8 @@ pub fn open_image(path: &Path) -> Result<image::DynamicImage, String> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Layer {
+    #[serde(default, skip_serializing_if = "crate::holo::tones::DvdTone::original")]
+    pub dvd_tone: crate::holo::tones::DvdTone,
     pub path: String,
     /// Centre, as a share of the diameter from the disc centre; y points down.
     pub x: f64,
@@ -109,6 +111,7 @@ impl Layer {
     /// A layer with every effect off, for the rest to be filled in.
     pub fn plain() -> Self {
         Layer {
+            dvd_tone: Default::default(),
             path: String::new(),
             x: 0.0,
             y: 0.0,
