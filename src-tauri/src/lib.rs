@@ -689,7 +689,7 @@ async fn holo_scene_weights(
         let flat = if s.flat.pictures.is_empty() {
             vec![]
         } else {
-            let tone = disc_core::carver::Tone::from_duty(options.max_dark_duty_cycle);
+            let tone = options.tone();
             disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, Some(1024))?.preview_layer(tone)
         };
         Ok(tauri::ipc::Response::new(disc_core::holo::turntable::weight_layers(&s.solved, &flat)))
@@ -738,7 +738,7 @@ async fn holo_build_scene_iso(
         let shared = disc_core::holo::design::codebook_for(&scene, &preset);
         // Flat pictures at full size.
         let flat = if s.flat.pictures.is_empty() { None } else { Some(disc_core::holo::flat::Flat::load(s.flat.clone(), &scene, None)?) };
-        let tone = disc_core::carver::Tone::from_duty(options.max_dark_duty_cycle);
+        let tone = options.tone();
         let data = disc_core::holo::data_area::plan_scene(&scene, &preset, image_sectors)?;
         disc_core::holo::design::build_iso(&preset, image_sectors, &shared.0, &s.solved, flat.as_ref().map(|f| (f, tone)), data.as_ref(), &output_iso_path, &cancel, &|p| {
             let _ = app.emit("compose://progress", p);

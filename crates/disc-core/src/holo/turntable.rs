@@ -91,11 +91,18 @@ pub struct Options {
     /// The darkest a picture is carved (`carver::Tone::from_duty`), for where one shows under what
     /// moves.
     pub max_dark_duty_cycle: f64,
+    pub max_light_duty_cycle: f64,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { distance_mm: design::DEFAULT_DISTANCE_MM, grid: 512, stride: 1, max_dark_duty_cycle: 1.0 }
+        Options { distance_mm: design::DEFAULT_DISTANCE_MM, grid: 512, stride: 1, max_dark_duty_cycle: 1.0, max_light_duty_cycle: 1.0 }
+    }
+}
+
+impl Options {
+    pub fn tone(&self) -> crate::carver::Tone {
+        crate::carver::Tone::from_limits(self.max_dark_duty_cycle, self.max_light_duty_cycle)
     }
 }
 
@@ -442,7 +449,7 @@ fn merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &Option
     // The grey left bare under what moves, as the share of light bytes carved there.
     let mut under = vec![f32::NAN; n * n];
     let mut views: Vec<Vec<[f32; 2]>> = if moves(pos) { vec![vec![[0.0; 2]; n * n]; VIEWS] } else { vec![] };
-    let min_grey = crate::carver::Tone::from_duty(opts.max_dark_duty_cycle).min_luma;
+    let tone = opts.tone();
 
     // Top first; a picture closes the cells it covers to all that lies below.
     let mut closed = vec![false; n * n];
@@ -489,7 +496,7 @@ fn merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &Option
                         if *shows == Shows::Nothing {
                             *shows = Shows::Picture(i);
                         } else if !pic.colour {
-                            *under = grey.max(min_grey) / 255.0;
+                            *under = tone.light(grey) / 255.0;
                         }
                     });
                 } else {
@@ -891,7 +898,7 @@ fn kept_merge(pos: &Position, pictures: &[&flat::Picture], lamp_mm: V3, opts: &O
     };
     let modified: Vec<_> = pos.items.iter().flat_map(model3d::Item::paths).map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).collect();
     let light = serde_json::to_string(&(pos.phi_deg, tilt_of(pos), pos.neutral, lamp_mm, opts.distance_mm, opts.grid, opts.stride, preset, resp.options)).map_err(internal)?;
-    let all = serde_json::to_string(&(same, modified, opts.max_dark_duty_cycle)).map_err(internal)?;
+    let all = serde_json::to_string(&(same, modified, opts.max_dark_duty_cycle, opts.max_light_duty_cycle)).map_err(internal)?;
     let before = {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = cache.iter().find(|c| c.0 == light && c.1 == all) {
