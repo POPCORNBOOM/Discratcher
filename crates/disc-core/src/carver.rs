@@ -36,29 +36,44 @@ pub(crate) fn block_phase(block: u32) -> f32 {
     (f - 0.5) as f32
 }
 
-/// Walk one sector's bytes in runs of `SAMPLE_EVERY_BYTES`, handing `f` each run's index and
-/// where on the disc it lies, as a share of the diameter from the centre (see `artwork`).
+/// The 2048 payload bytes do not fill the sector. Average codeword centres so a
+/// sample crossing a sync word accounts for the gap on the correct side.
+const DVD_SAMPLES: usize = SECTOR_BYTES / SAMPLE_EVERY_BYTES;
+static SAMPLE_BITS: std::sync::LazyLock<[f64; DVD_SAMPLES]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let start = i * SAMPLE_EVERY_BYTES;
+        (start..start + SAMPLE_EVERY_BYTES)
+            .map(|j| crate::holo::frame::main_byte_bit(j) as f64 + 8.0)
+            .sum::<f64>() / SAMPLE_EVERY_BYTES as f64
+    })
+});
+
+/// Walk the physical centres of four-byte DVD runs, in shares of the disc diameter.
 #[inline]
-pub(crate) fn for_each_sample(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize, f64, f64)) {
+pub(crate) fn recorded_samples(spiral: &Spiral, lba: u32, mut f: impl FnMut(usize, f64, f64)) {
     let bits = SECTOR_CHANNEL_BITS as f64;
-    let half_step = 0.5 / SECTOR_BYTES as f64;
-    let (r0, th0) = spiral.locate((lba as f64 + half_step) * bits);
-    let (r1, th1) = spiral.locate((lba as f64 + 1.0 - half_step) * bits);
-    let chunks = SECTOR_BYTES / SAMPLE_EVERY_BYTES;
-    let (dr, dth) = ((r1 - r0) / (chunks - 1) as f64, (th1 - th0) / (chunks - 1) as f64);
-    let ro2 = 2.0 * spiral.params.ro;
-    // Phasor stepping: the angle moves a fraction of a radian per sector, and this loop
-    // runs billions of times on a full disc, so no sin/cos per sample.
-    let (mut s, mut c) = th0.sin_cos();
-    let (ds, dc) = dth.sin_cos();
-    for i in 0..chunks {
-        let r = r0 + i as f64 * dr;
-        f(i, r * c / ro2, r * s / ro2);
-        let (ns, nc) = (s * dc + c * ds, c * dc - s * ds);
-        s = ns;
-        c = nc;
+    let base = lba as f64 * bits;
+    let (r0, a0) = spiral.locate(base);
+    let (r1, a1) = spiral.locate(base + bits);
+    let (dr, da) = ((r1 - r0) / bits, (a1 - a0) / bits);
+    let step = (16 * SAMPLE_EVERY_BYTES) as f64;
+    let (ds, dc) = (da * step).sin_cos();
+    let mut next = 0.0;
+    let (mut s, mut c) = (0.0, 1.0);
+    for (i, &bit) in SAMPLE_BITS.iter().enumerate() {
+        // Most runs are contiguous. Restart the phasor only at a gap.
+        if bit != next {
+            (s, c) = (a0 + bit * da).sin_cos();
+        }
+        let r = (r0 + bit * dr) / (2.0 * spiral.params.ro);
+        f(i, r * c, r * s);
+        (s, c) = (s * dc + c * ds, c * dc - s * ds);
+        next = bit + step;
     }
 }
+
+// Keep the default sampler and the explicit physical path identical.
+pub(crate) use recorded_samples as for_each_sample;
 
 /// Write `grey` (0 ..= 255) as dark and light bytes into one run, dithered.
 /// `acc` carries the error diffusion along the track.
@@ -257,6 +272,30 @@ mod tests {
 
     fn dvd() -> Spiral {
         reference_preset().spiral().unwrap()
+    }
+
+    #[test]
+    fn dvd_samples_follow_recorded_bytes_including_split_groups() {
+        let spiral = dvd();
+        for lba in [0, spiral.params.total_sectors / 2, spiral.params.total_sectors - 1] {
+            let mut count = 0;
+            recorded_samples(&spiral, lba, |i, x, y| {
+                assert_eq!(i, count);
+                count += 1;
+                // Independently lay out the 12-byte header, 172+10 byte rows,
+                // and 32-bit sync before each 91-byte half-row.
+                let at = (4*i..4*i+4).map(|j| {
+                    let d = j + 12;
+                    let code = (d / 172) * 182 + d % 172;
+                    (16 * code + 32 * (1 + code / 91) + 8) as f64
+                }).sum::<f64>() / 4.0;
+                let (r, a) = spiral.locate(lba as f64 * 38688.0 + at);
+                let scale = 2.0 * spiral.params.ro;
+                let error_mm = (x * scale - r * a.cos()).hypot(y * scale - r * a.sin());
+                assert!(error_mm < 0.0001, "lba {lba} run {i} error {error_mm} mm");
+            });
+            assert_eq!(count, 512);
+        }
     }
 
     /// A picture of one grey covering the disc.
